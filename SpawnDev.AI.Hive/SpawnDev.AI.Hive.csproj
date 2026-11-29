@@ -6,7 +6,7 @@
 		<Nullable>enable</Nullable>
 		<LangVersion>latest</LangVersion>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
-		<!-- Not packable yet: SpawnDev.Swarm and SpawnDev.RTC 2.5.0 exist only on the local feed (D:\users\SpawnDevPackages).
+		<!-- Not packed yet (a SpawnDev.AI.Hive package is a later decision). SpawnDev.Swarm 0.1.0 and SpawnDev.RTC 2.5.0 are on nuget.org (2026-11-29).
 		     This project is the ONLY place in SpawnDev.AI that references Swarm; SpawnDev.AI and SpawnDev.AI.Server stay free of it,
 		     so their nuget.org-only restore (the release gate, and the Pages workflow) is unaffected. -->
 		<IsPackable>false</IsPackable>
@@ -19,10 +19,10 @@
 
 	<ItemGroup>
 		<!-- PackageReference only (never a ProjectReference to the Swarm repo). -->
-		<PackageReference Include="SpawnDev.Swarm" Version="0.1.0-local.5" />
-		<!-- Pinned: Swarm's handshake needs RTC's verified DTLS fingerprint API, first in 2.5.0 (local feed: 2.5.0-local.1, which
-		     brings SpawnDev.SIPSorcery 10.0.12-local.2). Keep this equal to the version Swarm was built against. -->
-		<PackageReference Include="SpawnDev.RTC" Version="2.5.0-local.2" />
+		<PackageReference Include="SpawnDev.Swarm" Version="0.1.0" />
+		<!-- Pinned: Swarm's handshake needs RTC's verified DTLS fingerprint API, first in 2.5.0 (which brings
+		     SpawnDev.SIPSorcery 10.0.12). Keep this equal to the version Swarm was built against. -->
+		<PackageReference Include="SpawnDev.RTC" Version="2.5.0" />
 	</ItemGroup>
 
 </Project>

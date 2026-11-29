@@ -24,7 +24,7 @@
 	     Kestrel, and drives installed Chrome with Playwright. RTC.Server is local-feed only, like Swarm: this project is never in a nuget.org-only restore. -->
 	<ItemGroup>
 		<FrameworkReference Include="Microsoft.AspNetCore.App" />
-		<PackageReference Include="SpawnDev.RTC.Server" Version="2.5.0-local.2" />
+		<PackageReference Include="SpawnDev.RTC.Server" Version="2.5.0" />
 		<!-- Pinned to what SpawnDev.AI.TestRunner resolves today (its 1.* floats). -->
 		<PackageReference Include="Microsoft.Playwright" Version="1.65.1" />
 	</ItemGroup>
