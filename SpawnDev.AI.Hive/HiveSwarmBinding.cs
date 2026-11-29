@@ -33,10 +33,11 @@ public readonly record struct HiveSwarmFrame(Guid RequestId, uint FrameSeq, Swar
 /// that does not decode, or a Request id already in flight, is a protocol violation: <see cref="ProtocolError"/> is set and the session closed.
 /// </para>
 /// <para>
-/// ⚠️ Flow control in v1 is the SENDER's only: Swarm's <c>SendAsync</c> waits on the channel's buffered amount, not on the receiver. A client
-/// whose frame callbacks are slower than the network fills Swarm's bounded inbox (<see cref="SwarmSession.MaxQueuedMessages"/> per channel,
-/// each fragment one message) and Swarm closes the session with <see cref="SwarmCloseReason.Overrun"/>. Keep the callbacks short or hand the
-/// frames off; the reserved Window message (<see cref="HiveSwarmWire.WindowType"/>) is the planned per-request credit.
+/// Flow control (Swarm 0.1.0-local.4+): per-channel session credit. A frame's credit returns only after its handler returns
+/// (<see cref="SwarmSession.ReceiveWindowFrames"/>), so a client whose frame callbacks are slow makes the peer's <c>SendAsync</c> wait, the
+/// transport's send await it, and the generator stop at its next write: real backpressure, browser included. It is per CHANNEL, not per
+/// request: one slow request holds up the others on its channel. The reserved Window message (<see cref="HiveSwarmWire.WindowType"/>) is
+/// for per-request windows if that ever matters.
 /// </para>
 /// </remarks>
 public sealed class HiveSwarmBinding
