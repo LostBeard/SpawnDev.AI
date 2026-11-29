@@ -121,18 +121,32 @@ internal static class HiveChecks
         Check(Resident(idA) && Resident(idB) && st.Assigned.Any(a => a.Id == idA && a.Pinned) && st.Assigned.Any(a => a.Id == idB && !a.Pinned),
             $"A pinned and B loaded are both resident ({bytesA >> 20} MB + {bytesB >> 20} MB)");
         long? oldBudget = residency.BudgetBytes;
+        long oldReserve = residency.ReserveBytes;
         try
         {
             // A budget that dropping B alone cannot meet: the trim drops every idle model it can, and a pinned one is not idle.
-            residency.BudgetBytes = Math.Max(1, acc.AllocatedDeviceBytes - bytesB - bytesA / 2);
-            await residency.TrimAsync();
+            // ModelResidency measures against HELD bytes (allocated minus the idle pool memory it can reclaim) and keeps
+            // ReserveBytes free, so the budget is built the same way; built from AllocatedDeviceBytes, the idle pools left
+            // by the earlier loads made it roomy and nothing was trimmed (2026-11-29, first run).
+            // An explicit reserve: ILGPU reports free = max(0, budget - allocated), so an over-budget device reads 0 free,
+            // and TrimAsync's "free < ReserveBytes" never fires with the default reserve of 0 (measured 2026-11-29: budget
+            // 343 MB, allocated 2874 MB, an idle 2187 MB model, nothing dropped; reported to ML). The test is about pinning.
+            residency.ReserveBytes = 1 << 20;
+            long Held() => acc.AllocatedDeviceBytes - acc.ReclaimableDeviceBytes();
+            residency.BudgetBytes = Math.Max(1, Held() - bytesB - bytesA / 2 + residency.ReserveBytes);
+            void Diag(string when) => Console.WriteLine($"[hive-test] {when}: budget {residency.BudgetBytes >> 20} MB, allocated {acc.AllocatedDeviceBytes >> 20} MB, " +
+                $"reclaimable {acc.ReclaimableDeviceBytes() >> 20} MB, reserve {residency.ReserveBytes >> 20} MB, resident [" +
+                string.Join(", ", residency.Resident.Select(r => $"{r.Key} {r.Bytes >> 20} MB leases {r.Leases}")) + "]");
+            Diag("before trim 1");
+            int dropped1 = await residency.TrimAsync();
+            Diag($"after trim 1 (dropped {dropped1})");
             Check(Resident(idA) && !Resident(idB), $"a pinned model survives a budget squeeze that drops the unpinned one (A {Resident(idA)}, B {Resident(idB)})");
             Check(await registry.UnpinAsync(refA), "Unpin drops the pin");
-            residency.BudgetBytes = Math.Max(1, acc.AllocatedDeviceBytes - bytesA / 2);
+            residency.BudgetBytes = Math.Max(1, Held() - bytesA / 2 + residency.ReserveBytes);
             await residency.TrimAsync();
             Check(!Resident(idA), "red-check: unpinned, the same squeeze drops A");
         }
-        finally { residency.BudgetBytes = oldBudget; }
+        finally { residency.BudgetBytes = oldBudget; residency.ReserveBytes = oldReserve; }
         st = registry.GetState();
         Check(st.Assigned.Count == 2 && st.Assigned.All(a => !a.Resident), "squeezed-out models stay assigned and report not resident");
 
