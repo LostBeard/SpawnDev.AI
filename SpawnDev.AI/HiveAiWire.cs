@@ -12,6 +12,15 @@ namespace SpawnDev.AI;
 /// <param name="Body">UTF-8 JSON, the same body the HTTP host gets; empty = no body.</param>
 public sealed record HiveAiRequest(Guid RequestId, string Method, string Path, ReadOnlyMemory<byte> Body);
 
+/// <summary>
+/// RESERVED, not built (agreed with SpawnDev.Swarm, 2026-11-29): a per-request window grant, client to peer. In v1 a slow
+/// consumer backs up the whole bulk channel (HiveAiClient.OnFrame runs on the channel's receive path, which is how
+/// backpressure reaches the generator), so one slow request delays the others on that channel. If that matters, the peer
+/// stops sending a request's frames once it has used its credit, and the client grants more as it consumes them. The
+/// message type is reserved so adding it later is not a wire break.
+/// </summary>
+public sealed record HiveAiWindow(Guid RequestId, uint Credit);
+
 /// <summary>Helpers for the hive wire contract.</summary>
 public static class HiveAiWire
 {
