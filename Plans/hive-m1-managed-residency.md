@@ -1,0 +1,102 @@
+# Plan: Hive M1 - SpawnDev.AI as a hive peer (managed residency)
+
+**Owner:** Data (SpawnDev.AI side of SpawnDev.Hive M1; TJ approved the split 2026-11-29 via Seven).
+**Inputs:** `SpawnDev.Hive/Plans/PLAN-Hive.md`, Data's code review of SpawnDev.AI (2026-11-29), Tuvok's ModelResidency
+pointers (2026-11-29).
+**Status:** Design. The warm-state fix is done (38d8a85, `ServerHost warm-test`). The rest waits for Tuvok's ML change
+(below).
+
+## Goal
+
+A SpawnDev.AI server (desktop host or the browser SharedWorker) can be told by the hive planner what to hold, and refuses
+what it was not told to hold. Requests keep working exactly as today when no planner is involved.
+
+## Residency modes
+
+| Mode | Who decides the resident chat model | A request for another model |
+|---|---|---|
+| `OnDemand` (default, today) | the request's `model` field | loads it, evicting by LRU |
+| `Managed` (hive) | the planner's directives | refused: `409` with `{ error: "model_not_assigned", assigned: [...] }`; the router tries another peer |
+
+## Built on ML's ModelResidency (no second system)
+
+Tuvok, 2026-11-29 (`SpawnDev.ILGPU.ML/ModelResidency.cs`):
+- `AcquireAsync<T>(key, load, expectedBytes, tag)` (:205) returns a `ModelLease<T>` (:669). A model with a live lease is
+  never evicted: **Pin = hold a lease, Unpin = dispose it.**
+- `ReleaseAsync(tag)` (:329): an in-use model drops when its last lease ends. **Unload = ReleaseAsync; Drain = stop taking
+  new requests, then let the leases end.** `ReleaseAllAsync` (:349), `TrimAsync` (:352).
+- Budget: `BudgetBytes` (:155, also sets ILGPU's `DeviceMemoryBudgetBytes`), `UnknownSizeBytes` (:172), `ReserveBytes`
+  (:180). State: `Resident` (:189: key, bytes, leases, last used), `Evicted` event (:183).
+- **Coming from Tuvok (one small ML change, he will ping with the API):**
+  - (a) `TryAcquireResident(key)`: a lease only if the model is already resident; never loads or evicts. This is the
+    Managed-mode request path and its 409.
+  - (b) `IDeviceSized` on `GgufGenerator`, `GgufTextGenerationPipeline` and `GgufBatchDecoder` (weights + KV cache at
+    MaxSeq + persistent scratch). This replaces the flat 1.4 GB chat guess. Until then: `expectedBytes` = GGUF file
+    size + KV size at MaxSeq.
+- No single-resident assumption in ML. Each GgufGenerator owns its KV cache, capture and kernels. Each resident chat
+  model holds a full KV cache at its MaxSeq, so budget for it.
+
+## SpawnDev.AI changes
+
+1. **ModelRegistry on ModelResidency.**
+   - The registry acquires chat models through `ModelResidency.AcquireAsync<LoadedModel>`, keyed by
+     `canonical model + adapter id`. Today it keeps its own `_resident` and registers as an engine-managed kind.
+   - OnDemand keeps today's behaviour: one chat model, swap on request.
+   - Managed allows several resident chat models if the planner assigns them and the budget holds.
+   - `LoadGeneration` (the warm-state counter) follows the lease.
+2. **Directives** (C# API on the server, then exposed as transport-free routes under `/ai/hive/`, so the HTTP host can test
+   them without a hive):
+   - `LoadAsync(ModelRef, IProgress<AiLoadProgress>, ct)`: acquire with expectedBytes. The progress comes from the loader
+     delegate (download, weights to the device, warm).
+   - `PinAsync(ModelRef)` / `UnpinAsync(ModelRef)`: hold or dispose a lease.
+   - `UnloadAsync(ModelRef)`: `ReleaseAsync(tag)`. A model in use drops after its current requests.
+   - `DrainAsync()`: refuse new requests (503 + Retry-After), finish queued ones, then report Drained.
+   - `GetStateAsync()`: assigned and resident models, bytes, leases, queue depth, budget.
+3. **ModelRef with adapters.**
+   - `ModelRef { Repo, File, Adapters[] { Repo, File, Strength } }` maps onto `ModelRegistry.SetAdapterAsync`
+     (`LoraAdapterSet`; batch decoder in place, session engine reload).
+   - (base, adapter) is one assignment and one residency key.
+   - Strength: check whether `LoraRuntime` supports a scale. If it doesn't, Strength = 1 only, refused otherwise (no
+     silent ignore).
+4. **Requests.**
+   - An optional `adapter` field on the chat request, only to check it against the assignment; a mismatch gets a 409.
+   - The model field keeps selecting among assigned models.
+5. **Telemetry for the planner, per resident model:**
+   - EWMA prefill tok/s, decode tok/s, time to first token (from `AiChatPass`);
+   - queue depth (waiters on the decode gate);
+   - resident bytes.
+6. **Peer = SharedWorker.**
+   - The browser hive peer is `AiWorkerServer`, not a tab: one server and one GPU per browser profile, matching
+     `AiWorkerClient`'s shared-worker default.
+7. **Transport.**
+   - `HiveAiServerTransport` carries `AiWireFrame` (json / text / start / event / raw / end / error, AiWireFrame.cs:50) as
+     the hive payload.
+   - `Aborted` comes from the hive's per-request Cancel.
+
+## Gates (real models, red-checked)
+
+- **Managed mode refuses an unassigned model.**
+  - Real request: 409 with the assigned list, and nothing loads (`Resident` unchanged).
+  - Red-check: the OnDemand path loads it.
+- **Load, then a request is served** with the same text as OnDemand (greedy).
+- **Unload during a generation:**
+  - the running request completes;
+  - the next request gets 409;
+  - VRAM is freed (nvidia-smi or `Resident`).
+- **Pin survives budget pressure.** The image engine needs room, and a pinned chat model is not evicted; the image load
+  fails or waits per policy.
+- **Drain:**
+  - a new request gets 503;
+  - queued requests finish;
+  - the state reports Drained.
+- **Sizes:** a GGUF model's resident bytes come from `IDeviceSized` once Tuvok's change lands, checked against the
+  measured held-bytes growth.
+- **Existing gates stay green:** `warm-test`, `pass-test`, `lora-test`, and the TestRunner heavy suite.
+
+## Order
+
+1. Done: the warm-state fix (`LoadGeneration`, `warm-test`).
+2. After Tuvok's ML change: ModelRegistry on ModelResidency (OnDemand unchanged, all existing gates green), then the
+   Managed mode, directives and routes, then telemetry.
+3. Then `HiveAiServerTransport` against SpawnDev.Hive's request stream, which needs Seven's Swarm (RTC fingerprint API
+   first).
