@@ -511,83 +511,12 @@ public sealed class AiWorkerClient
         IReadOnlyList<string>? toolsJson = null, CancellationToken ct = default, Action<AiChatUsage>? onUsage = null)
     {
         options ??= new AiGenerationOptions();
-        var body = JsonSerializer.Serialize(new
-        {
-            model,
-            messages = messages.Select(m => new { role = m.Role, content = m.Content }),
-            // Embedded as parsed JSON, not as strings: the router requires a real array of tool objects
-            // and would read an array of quoted strings as no tools at all - silently, since absent tools
-            // is a legitimate state.
-            tools = toolsJson?.Select(t => JsonSerializer.Deserialize<JsonElement>(t)).ToList(),
-            stream = true,
-            options = new
-            {
-                num_predict = options.MaxOutputTokens,
-                temperature = options.Temperature,
-                top_p = options.TopP,
-                top_k = options.Strategy == "top_k" ? options.TopK : (int?)null,
-                repeat_penalty = options.RepetitionPenalty != 1.0f ? options.RepetitionPenalty : (float?)null,
-                min_p = options.MinP != 0f ? options.MinP : (float?)null,
-                presence_penalty = options.PresencePenalty != 0f ? options.PresencePenalty : (float?)null,
-                repeat_last_n = options.RepeatLastN,
-                seed = options.Seed,
-            },
-        }, J);
-
-        string doneReason = "stop"; string? error = null;
-        await SendAsync("POST", "/api/chat", body, ct: ct, onFrame: f =>
-        {
-            switch (f.T)
-            {
-                case "event" when f.Data != null:
-                    using (var doc = JsonDocument.Parse(f.Data))
-                    {
-                        var root = doc.RootElement;
-                        if (root.TryGetProperty("message", out var msg)
-                            && msg.TryGetProperty("content", out var c)
-                            && c.GetString() is { Length: > 0 } delta)
-                            onDelta?.Invoke(delta);
-                        if (root.TryGetProperty("done", out var d) && d.ValueKind == JsonValueKind.True)
-                        {
-                            if (root.TryGetProperty("done_reason", out var dr))
-                                doneReason = dr.GetString() ?? "stop";
-                            if (onUsage != null) onUsage(ReadUsage(root));
-                        }
-                    }
-                    break;
-                // A TOOL-ENABLED turn comes back as ONE non-streamed message, not as events. Without
-                // this the call would succeed, deliver nothing to onDelta, and report "stop" - a reply
-                // that silently vanished.
-                case "json" when f.Status is >= 200 and < 300 && f.Data != null:
-                    using (var doc = JsonDocument.Parse(f.Data))
-                    {
-                        var root = doc.RootElement;
-                        if (root.TryGetProperty("message", out var m)
-                            && m.TryGetProperty("content", out var mc)
-                            && mc.GetString() is { Length: > 0 } whole)
-                            onDelta?.Invoke(whole);
-                        if (root.TryGetProperty("done_reason", out var dr2))
-                            doneReason = dr2.GetString() ?? "stop";
-                        if (onUsage != null) onUsage(ReadUsage(root));
-                    }
-                    break;
-                case "json" or "error" when f.Status is not (>= 200 and < 300) && f.Status != 0:
-                    error = f.Data;
-                    break;
-            }
-        });
-        if (error != null) throw new HttpRequestException($"/api/chat: {error}");
-        return doneReason;
-    }
-
-    /// <summary>Ollama's final-frame usage: counts, and the *_duration fields (nanoseconds) when the server sent them.</summary>
-    private static AiChatUsage ReadUsage(JsonElement root)
-    {
-        static int Int(JsonElement r, string n) => r.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt32() : 0;
-        static double? Ms(JsonElement r, string n) => r.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt64() / 1_000_000.0 : null;
-        var total = Ms(root, "total_duration");
-        var timings = total is { } tot ? new AiChatTimings(Ms(root, "load_duration") ?? 0, Ms(root, "prompt_eval_duration"), Ms(root, "eval_duration"), tot) : null;
-        return new AiChatUsage(Int(root, "prompt_eval_count"), Int(root, "eval_count"), timings);
+        // The body and the frame reading are AiChatWire's, shared with HiveAiClient.
+        var body = JsonSerializer.Serialize(AiChatWire.ChatRequest(model, messages, options, toolsJson), J);
+        var reader = new AiChatStreamReader(onDelta, onUsage);
+        await SendAsync("POST", "/api/chat", body, ct: ct, onFrame: reader.OnFrame);
+        if (reader.Error != null) throw new HttpRequestException($"/api/chat: {reader.Error}");
+        return reader.DoneReason;
     }
 
     /// <summary>

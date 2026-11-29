@@ -1,0 +1,149 @@
+using System.Text.Json;
+
+namespace SpawnDev.AI.Server;
+
+/// <summary>
+/// An <see cref="IAiServerTransport"/> whose every write becomes exactly one <see cref="AiWireFrame"/>: the shape of every non-HTTP host
+/// (the browser worker's callback, a hive peer channel). Subclasses decide only where a frame goes (<see cref="EmitAsync"/>); the
+/// write-to-frame mapping and the request serving with its error mapping (<see cref="ServeAsync"/>) live here once, so the hosts cannot drift.
+/// </summary>
+public abstract class AiWireFrameTransport : IAiServerTransport
+{
+    private static readonly JsonSerializerOptions J = new(JsonSerializerDefaults.Web);
+
+    /// <param name="aborted">The request's <see cref="IAiServerTransport.Aborted"/>.</param>
+    /// <param name="endAfterTerminal">
+    /// True: an "end" frame closes every response, after a single json/text/error frame too (the worker's shape: its client completes when
+    /// the call returns, not on a frame). False: the terminal frame itself ends the response (<see cref="HiveAiWire.IsTerminal"/>), so
+    /// nothing is written after it (the hive shape, where the client completes on the terminal frame).
+    /// </param>
+    protected AiWireFrameTransport(CancellationToken aborted, bool endAfterTerminal)
+    {
+        Aborted = aborted;
+        EndAfterTerminal = endAfterTerminal;
+    }
+
+    /// <inheritdoc/>
+    public CancellationToken Aborted { get; }
+
+    /// <summary>See the constructor's <c>endAfterTerminal</c>.</summary>
+    public bool EndAfterTerminal { get; }
+
+    /// <summary>
+    /// Carry response headers in the frame's "h" field (default true). False drops them, which is how a frame looked before the field
+    /// existed; a gate turns it off to prove the field is what carries Retry-After across the hop (its red-check).
+    /// </summary>
+    public bool CarryHeaders { get; set; } = true;
+
+    /// <summary>A json / text / error frame was written.</summary>
+    public bool Terminal { get; private set; }
+
+    /// <summary>An event stream was started.</summary>
+    public bool StreamStarted { get; private set; }
+
+    /// <summary>Deliver one frame. Called once per write, in write order; the next write waits for it.</summary>
+    protected abstract Task EmitAsync(AiWireFrame frame);
+
+    /// <inheritdoc/>
+    public Task WriteJsonAsync(int statusCode, object payload) => WriteJsonCoreAsync(statusCode, payload, null);
+
+    /// <inheritdoc/>
+    public Task WriteJsonAsync(int statusCode, object payload, IReadOnlyDictionary<string, string> headers)
+        => WriteJsonCoreAsync(statusCode, payload, CarryHeaders && headers.Count > 0 ? new Dictionary<string, string>(headers) : null);
+
+    private Task WriteJsonCoreAsync(int statusCode, object payload, Dictionary<string, string>? headers)
+    {
+        Terminal = true;
+        return EmitAsync(new AiWireFrame { T = "json", Status = statusCode, Data = JsonSerializer.Serialize(payload, J), Headers = headers });
+    }
+
+    /// <inheritdoc/>
+    public Task WriteTextAsync(int statusCode, string text)
+    {
+        Terminal = true;
+        return EmitAsync(new AiWireFrame { T = "text", Status = statusCode, Data = text });
+    }
+
+    /// <inheritdoc/>
+    public Task StartEventStreamAsync(AiEventStreamKind kind)
+    {
+        StreamStarted = true;
+        return EmitAsync(new AiWireFrame { T = "start", Kind = kind == AiEventStreamKind.Sse ? "sse" : "ndjson" });
+    }
+
+    /// <inheritdoc/>
+    public Task WriteEventAsync(string? eventName, object payload)
+        => EmitAsync(new AiWireFrame { T = "event", Name = eventName, Data = JsonSerializer.Serialize(payload, J) });
+
+    /// <inheritdoc/>
+    public Task WriteRawAsync(string text) => EmitAsync(new AiWireFrame { T = "raw", Data = text });
+
+    /// <summary>An "error" frame (status 500, the exception's message). Skipped when a terminal frame already ended the response (hive shape).</summary>
+    public Task ErrorAsync(Exception ex)
+    {
+        if (Terminal && !EndAfterTerminal) return Task.CompletedTask;
+        Terminal = true;
+        return EmitAsync(new AiWireFrame { T = "error", Status = 500, Data = ex.Message });
+    }
+
+    /// <summary>The "end" frame: always with <see cref="EndAfterTerminal"/>, otherwise only when no terminal frame ended the response (a stream, or nothing written).</summary>
+    public Task EndAsync()
+    {
+        if (Terminal && !EndAfterTerminal) return Task.CompletedTask;
+        return EmitAsync(new AiWireFrame { T = "end" });
+    }
+
+    /// <summary>
+    /// Serve one request over a frame transport: route it, answer an unknown route and a <see cref="FileNotFoundException"/> with a 404 json frame,
+    /// any other exception with an error frame, then end the response (<see cref="EndAsync"/>). The worker server and the hive host both serve
+    /// through this, so their error mapping is one piece of code.
+    /// </summary>
+    /// <param name="t">The response's transport.</param>
+    /// <param name="getRouter">The router (the worker initializes its engines lazily here, so an init failure is an error frame too).</param>
+    /// <param name="method">HTTP-style method.</param>
+    /// <param name="path">Route path.</param>
+    /// <param name="readBody">Parses the request body (a malformed body is an error frame too); null = no body.</param>
+    /// <remarks>Throws only when the transport's own <see cref="EmitAsync"/> throws (a closed channel): there is then no one left to tell.</remarks>
+    public static async Task ServeAsync(AiWireFrameTransport t, Func<Task<AiApiRouter>> getRouter, string method, string path, Func<JsonElement?> readBody)
+    {
+        try
+        {
+            try
+            {
+                var router = await getRouter().ConfigureAwait(false);
+                var body = readBody();
+                bool handled = await router.TryHandleAsync(method, path, body, t).ConfigureAwait(false);
+                if (!handled)
+                    await t.WriteJsonAsync(404, new { error = $"unknown route {method} {path}" }).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                // After a terminal frame (hive shape) nothing more can be said: ErrorAsync skips, and a 404 would be a second terminal frame.
+                if (ex is FileNotFoundException && (!t.Terminal || t.EndAfterTerminal))
+                    await t.WriteJsonAsync(404, new { error = ex.Message }).ConfigureAwait(false);
+                else
+                    await t.ErrorAsync(ex).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            await t.EndAsync().ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>A JSON body from its UTF-8 bytes (null when empty), parsed without decoding to a string.</summary>
+    public static JsonElement? ParseBody(ReadOnlyMemory<byte> utf8)
+    {
+        if (utf8.IsEmpty) return null;
+        using var doc = JsonDocument.Parse(utf8);
+        return doc.RootElement.Clone();
+    }
+
+    /// <summary>A JSON body from a string (null when empty or whitespace), as the worker gets it.</summary>
+    public static JsonElement? ParseBody(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.Clone();
+    }
+}

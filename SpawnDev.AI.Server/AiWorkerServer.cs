@@ -393,32 +393,12 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     public async Task HandleRequestAsync(string method, string path, string? bodyJson, Action<string> onFrame,
         CancellationToken ct = default)
     {
+        // The shared frame serving (AiWireFrameTransport.ServeAsync): the hive host answers through the same code, so the unknown-route 404,
+        // the FileNotFoundException 404 and the error frame are one mapping for both.
         var transport = new FrameTransport(onFrame, ct);
-        try
-        {
-            await EnsureInitializedAsync().ConfigureAwait(false);
-            JsonElement? body = null;
-            if (!string.IsNullOrWhiteSpace(bodyJson))
-            {
-                using var doc = JsonDocument.Parse(bodyJson);
-                body = doc.RootElement.Clone();
-            }
-            bool handled = await _router!.TryHandleAsync(method, path, body, transport).ConfigureAwait(false);
-            if (!handled)
-                await transport.WriteJsonAsync(404, new { error = $"unknown route {method} {path}" }).ConfigureAwait(false);
-        }
-        catch (FileNotFoundException ex)
-        {
-            await transport.WriteJsonAsync(404, new { error = ex.Message }).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            transport.Error(ex);
-        }
-        finally
-        {
-            transport.End();
-        }
+        await AiWireFrameTransport.ServeAsync(transport,
+            async () => { await EnsureInitializedAsync().ConfigureAwait(false); return _router!; },
+            method, path, () => AiWireFrameTransport.ParseBody(bodyJson)).ConfigureAwait(false);
     }
 
     private async Task EnsureInitializedAsync()
@@ -575,21 +555,14 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     }
 
     /// <summary>The callback skin of <see cref="IAiServerTransport"/>: every write becomes one
-    /// <see cref="AiWireFrame"/> pushed through the marshalled callback.</summary>
-    private sealed class FrameTransport : IAiServerTransport
+    /// <see cref="AiWireFrame"/> pushed through the marshalled callback (the mapping is <see cref="AiWireFrameTransport"/>'s, shared with the
+    /// hive transport). Every response ends with an "end" frame, after a single json/text/error frame too, as it always has.</summary>
+    public sealed class FrameTransport : AiWireFrameTransport
     {
-        private static readonly JsonSerializerOptions J = new(JsonSerializerDefaults.Web);
         private readonly Action<string> _onFrame;
-        private readonly CancellationToken _aborted;
-        private bool _terminal;
-        public FrameTransport(Action<string> onFrame, CancellationToken aborted)
-        {
-            _onFrame = onFrame;
-            _aborted = aborted;
-        }
 
         /// <summary>
-        /// The caller's token, marshalled across the worker boundary by SpawnJS.WebWorkers.
+        /// <paramref name="aborted"/> is the caller's token, marshalled across the worker boundary by SpawnJS.WebWorkers.
         /// </summary>
         /// <remarks>
         /// ⚠️ This was hardcoded to <see cref="CancellationToken.None"/>, with a note saying
@@ -606,50 +579,14 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
         /// fire in the one place a stalled generation is actually seen.
         /// </para>
         /// </remarks>
-        public CancellationToken Aborted => _aborted;
+        public FrameTransport(Action<string> onFrame, CancellationToken aborted) : base(aborted, endAfterTerminal: true)
+            => _onFrame = onFrame;
 
-        public Task WriteJsonAsync(int statusCode, object payload)
+        /// <inheritdoc/>
+        protected override Task EmitAsync(AiWireFrame frame)
         {
-            _terminal = true;
-            _onFrame(new AiWireFrame { T = "json", Status = statusCode, Data = JsonSerializer.Serialize(payload, J) }.ToJson());
+            _onFrame(frame.ToJson());
             return Task.CompletedTask;
-        }
-
-        public Task WriteTextAsync(int statusCode, string text)
-        {
-            _terminal = true;
-            _onFrame(new AiWireFrame { T = "text", Status = statusCode, Data = text }.ToJson());
-            return Task.CompletedTask;
-        }
-
-        public Task StartEventStreamAsync(AiEventStreamKind kind)
-        {
-            _onFrame(new AiWireFrame { T = "start", Kind = kind == AiEventStreamKind.Sse ? "sse" : "ndjson" }.ToJson());
-            return Task.CompletedTask;
-        }
-
-        public Task WriteEventAsync(string? eventName, object payload)
-        {
-            _onFrame(new AiWireFrame { T = "event", Name = eventName, Data = JsonSerializer.Serialize(payload, J) }.ToJson());
-            return Task.CompletedTask;
-        }
-
-        public Task WriteRawAsync(string text)
-        {
-            _onFrame(new AiWireFrame { T = "raw", Data = text }.ToJson());
-            return Task.CompletedTask;
-        }
-
-        public void Error(Exception ex)
-        {
-            _terminal = true;
-            _onFrame(new AiWireFrame { T = "error", Status = 500, Data = ex.Message }.ToJson());
-        }
-
-        public void End()
-        {
-            if (!_terminal) { /* streamed responses end explicitly */ }
-            _onFrame(new AiWireFrame { T = "end" }.ToJson());
         }
     }
 }

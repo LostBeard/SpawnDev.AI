@@ -67,6 +67,21 @@ if (args.Length > 0 && args[0] == "hive-test")
     return;
 }
 
+// Gate: `hive-transport-test [model] [cuda|opencl|cpu]` - the hive peer transport (HiveAiServerTransport / HiveAiServerHost / HiveAiClient) over an
+// in-memory two-channel pipe with out-of-order delivery: same bytes as the worker transport, reordering, Cancel, close, Retry-After, backpressure (HiveTransportChecks.cs).
+if (args.Length > 0 && args[0] == "hive-transport-test")
+{
+    Environment.ExitCode = await HiveTransportChecks.RunAsync(args);
+    return;
+}
+
+// Gate: `hive-transport-unit` - the model-free half of hive-transport-test (frame format, reorder buffer, error mapping, /v1/models, 503). CPU, nothing loads.
+if (args.Length > 0 && args[0] == "hive-transport-unit")
+{
+    Environment.ExitCode = await HiveTransportChecks.RunUnitAsync(args);
+    return;
+}
+
 // Probe: `speaker-mem [cpu|cuda|opencl]` - AiSpeakerEngine's working pool, what a release frees, and what re-allocating costs (SpeakerMemProbe.cs).
 if (args.Length > 0 && args[0] == "speaker-mem")
 {

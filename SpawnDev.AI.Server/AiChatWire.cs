@@ -1,0 +1,100 @@
+using System.Text.Json;
+
+namespace SpawnDev.AI.Server;
+
+/// <summary>
+/// The client half of the Ollama /api/chat surface over <see cref="AiWireFrame"/>s, shared by every frame client
+/// (<see cref="AiWorkerClient"/>, <see cref="HiveAiClient"/>) so the request body and the frame reading are written once.
+/// </summary>
+internal static class AiChatWire
+{
+    /// <summary>The /api/chat request body (stream = true). Serialize it as the transport needs (a string for the worker, UTF-8 for a hive channel).</summary>
+    public static object ChatRequest(string model, IReadOnlyList<AiChatMessage> messages, AiGenerationOptions options, IReadOnlyList<string>? toolsJson) => new
+    {
+        model,
+        messages = messages.Select(m => new { role = m.Role, content = m.Content }),
+        // Embedded as parsed JSON, not as strings: the router requires a real array of tool objects
+        // and would read an array of quoted strings as no tools at all - silently, since absent tools
+        // is a legitimate state.
+        tools = toolsJson?.Select(t => JsonSerializer.Deserialize<JsonElement>(t)).ToList(),
+        stream = true,
+        options = new
+        {
+            num_predict = options.MaxOutputTokens,
+            temperature = options.Temperature,
+            top_p = options.TopP,
+            top_k = options.Strategy == "top_k" ? options.TopK : (int?)null,
+            repeat_penalty = options.RepetitionPenalty != 1.0f ? options.RepetitionPenalty : (float?)null,
+            min_p = options.MinP != 0f ? options.MinP : (float?)null,
+            presence_penalty = options.PresencePenalty != 0f ? options.PresencePenalty : (float?)null,
+            repeat_last_n = options.RepeatLastN,
+            seed = options.Seed,
+        },
+    };
+
+    /// <summary>Ollama's final-frame usage: counts, and the *_duration fields (nanoseconds) when the server sent them.</summary>
+    public static AiChatUsage ReadUsage(JsonElement root)
+    {
+        static int Int(JsonElement r, string n) => r.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt32() : 0;
+        static double? Ms(JsonElement r, string n) => r.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt64() / 1_000_000.0 : null;
+        var total = Ms(root, "total_duration");
+        var timings = total is { } tot ? new AiChatTimings(Ms(root, "load_duration") ?? 0, Ms(root, "prompt_eval_duration"), Ms(root, "eval_duration"), tot) : null;
+        return new AiChatUsage(Int(root, "prompt_eval_count"), Int(root, "eval_count"), timings);
+    }
+}
+
+/// <summary>Reads one /api/chat response's frames in order: deltas to <c>onDelta</c>, the done reason, usage, and a protocol error.</summary>
+internal sealed class AiChatStreamReader(Action<string>? onDelta, Action<AiChatUsage>? onUsage)
+{
+    /// <summary>The final frame's done_reason ("stop" until one says otherwise).</summary>
+    public string DoneReason { get; private set; } = "stop";
+
+    /// <summary>The body of an error response (non-2xx json, or an error frame), else null.</summary>
+    public string? Error { get; private set; }
+
+    /// <summary>The status of an error response.</summary>
+    public int ErrorStatus { get; private set; }
+
+    public void OnFrame(AiWireFrame f)
+    {
+        switch (f.T)
+        {
+            case "event" when f.Data != null:
+                using (var doc = JsonDocument.Parse(f.Data))
+                {
+                    var root = doc.RootElement;
+                    if (root.TryGetProperty("message", out var msg)
+                        && msg.TryGetProperty("content", out var c)
+                        && c.GetString() is { Length: > 0 } delta)
+                        onDelta?.Invoke(delta);
+                    if (root.TryGetProperty("done", out var d) && d.ValueKind == JsonValueKind.True)
+                    {
+                        if (root.TryGetProperty("done_reason", out var dr))
+                            DoneReason = dr.GetString() ?? "stop";
+                        if (onUsage != null) onUsage(AiChatWire.ReadUsage(root));
+                    }
+                }
+                break;
+            // A TOOL-ENABLED turn comes back as ONE non-streamed message, not as events. Without
+            // this the call would succeed, deliver nothing to onDelta, and report "stop" - a reply
+            // that silently vanished.
+            case "json" when f.Status is >= 200 and < 300 && f.Data != null:
+                using (var doc = JsonDocument.Parse(f.Data))
+                {
+                    var root = doc.RootElement;
+                    if (root.TryGetProperty("message", out var m)
+                        && m.TryGetProperty("content", out var mc)
+                        && mc.GetString() is { Length: > 0 } whole)
+                        onDelta?.Invoke(whole);
+                    if (root.TryGetProperty("done_reason", out var dr2))
+                        DoneReason = dr2.GetString() ?? "stop";
+                    if (onUsage != null) onUsage(AiChatWire.ReadUsage(root));
+                }
+                break;
+            case "json" or "error" when f.Status is not (>= 200 and < 300) && f.Status != 0:
+                Error = f.Data;
+                ErrorStatus = f.Status;
+                break;
+        }
+    }
+}
