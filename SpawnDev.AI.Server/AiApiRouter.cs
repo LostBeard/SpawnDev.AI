@@ -87,11 +87,13 @@ public sealed class AiApiRouter
             case ("GET", "/api/tags"): await ApiTags(t); return true;
             case ("GET", "/v1/models"): await V1Models(t); return true;
             case ("POST", "/api/show"): await ApiShow(Body(body), t); return true;
-            case ("POST", "/v1/chat/completions"): await RefusalsAsBadRequest(t, Protocol.OpenAi, tt => V1ChatCompletions(Body(body), tt)); return true;
-            case ("POST", "/api/chat"): await RefusalsAsBadRequest(t, Protocol.Ollama, tt => ApiChat(Body(body), tt)); return true;
-            case ("POST", "/api/generate"): await RefusalsAsBadRequest(t, Protocol.Ollama, tt => ApiGenerate(Body(body), tt)); return true;
-            case ("POST", "/v1/messages"): await RefusalsAsBadRequest(t, Protocol.Anthropic, tt => V1Messages(Body(body), tt)); return true;
-            case ("POST", "/v1/messages/count_tokens"): await V1CountTokens(Body(body), t); return true;
+            case ("POST", "/v1/chat/completions"): await ChatRoute(Body(body), t, Protocol.OpenAi, tt => RefusalsAsBadRequest(tt, Protocol.OpenAi, ttt => V1ChatCompletions(Body(body), ttt))); return true;
+            case ("POST", "/api/chat"): await ChatRoute(Body(body), t, Protocol.Ollama, tt => RefusalsAsBadRequest(tt, Protocol.Ollama, ttt => ApiChat(Body(body), ttt))); return true;
+            case ("POST", "/api/generate"): await ChatRoute(Body(body), t, Protocol.Ollama, tt => RefusalsAsBadRequest(tt, Protocol.Ollama, ttt => ApiGenerate(Body(body), ttt))); return true;
+            case ("POST", "/v1/messages"): await ChatRoute(Body(body), t, Protocol.Anthropic, tt => RefusalsAsBadRequest(tt, Protocol.Anthropic, ttt => V1Messages(Body(body), ttt))); return true;
+            case ("POST", "/v1/messages/count_tokens"): await ChatRoute(Body(body), t, Protocol.Anthropic, tt => V1CountTokens(Body(body), tt)); return true;
+            case ("GET", "/ai/hive/state"): await t.WriteJsonAsync(200, _engine.Registry.GetState()); return true;
+            case ("POST", _) when path.StartsWith("/ai/hive/", StringComparison.Ordinal): return await HiveRoute(path["/ai/hive/".Length..], Body(body), t);
             case ("POST", "/v1/images/generations") when Images != null: await V1ImagesGenerations(Body(body), t); return true;
             case ("POST", "/mcp") when Tools != null: await Mcp(Body(body), t); return true;
             case ("POST", "/api/transcribe") when Speech != null: await ApiTranscribe(Body(body), t); return true;
@@ -306,12 +308,114 @@ public sealed class AiApiRouter
         }
     }
 
+    /// <summary>
+    /// The residency refusals of a chat route (SpawnDev.Hive, <see cref="ModelRegistry.Mode"/>), the same on every protocol so a hive router reads one shape:
+    /// a Managed server asked for a model it does not hold answers <c>409 { "error": "model_not_assigned", "model": ..., "assigned": [...] }</c>; a draining
+    /// server answers <c>503 { "error": "draining", "retry_after": seconds }</c> with a Retry-After header. Checked before the route starts (an Ollama stream
+    /// starts before it acquires the model); a refusal that still comes after a stream started (an Unload between the check and the acquire) is the
+    /// protocol's error event.
+    /// </summary>
+    private async Task ChatRoute(JsonElement req, IAiServerTransport t, Protocol protocol, Func<IAiServerTransport, Task> handler)
+    {
+        var tracked = new StartTrackingTransport(t);
+        try
+        {
+            await _engine.Registry.CheckServableAsync(GetString(req, "model") ?? "", t.Aborted);
+            await handler(tracked);
+        }
+        catch (Exception ex) when (ex is ModelNotAssignedException or ModelDrainingException)
+        {
+            if (!tracked.Started)
+            {
+                if (ex is ModelNotAssignedException na)
+                    await t.WriteJsonAsync(409, new { error = "model_not_assigned", model = na.Model, assigned = na.Assigned, message = na.Message });
+                else
+                {
+                    int retry = ((ModelDrainingException)ex).RetryAfterSeconds;
+                    await t.WriteJsonAsync(503, new { error = "draining", retry_after = retry, message = ex.Message },
+                        new Dictionary<string, string> { ["Retry-After"] = retry.ToString(System.Globalization.CultureInfo.InvariantCulture) });
+                }
+                return;
+            }
+            string code = ex is ModelNotAssignedException ? "model_not_assigned" : "draining";
+            switch (protocol)
+            {
+                case Protocol.Anthropic: await t.WriteEventAsync("error", new { type = "error", error = new { type = code, message = ex.Message } }); break;
+                case Protocol.OpenAi: await t.WriteEventAsync(null, new { error = new { message = ex.Message, type = code } }); break;
+                default: await t.WriteEventAsync(null, new { error = ex.Message }); break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The hive directives (POST /ai/hive/{directive}; <see cref="ModelRegistry"/>'s Managed mode). JSON in, <c>{ "loaded": id or null, "state": AiHiveState }</c>
+    /// out (GET /ai/hive/state returns the state alone). A model body is <c>{ "model": "qwen3:1.7b", "adapters": [ { "name": "tutor" | "path": "D:/adapters/tutor",
+    /// "strength": 0.5 } ] }</c> (<see cref="ModelRef"/>; strength defaults to 1).
+    /// <list type="bullet">
+    /// <item><c>mode</c> <c>{ "mode": "managed" | "ondemand" }</c>: switch modes (<see cref="ModelRegistry.SetModeAsync"/>).</item>
+    /// <item><c>load</c> (model body): assign and load; answers once it is resident, with its id in <c>loaded</c>.</item>
+    /// <item><c>pin</c> / <c>unpin</c> (model body): hold / drop the lease that keeps it resident under memory pressure.</item>
+    /// <item><c>unload</c> (model body): unassign; a model in use drops after its running request.</item>
+    /// <item><c>drain</c> <c>{}</c>: refuse new requests (503), answer once the queued and running ones finished (state.drained = true).</item>
+    /// <item><c>resume</c> <c>{}</c>: take requests again.</item>
+    /// </list>
+    /// Errors: 404 an unknown model or adapter, 400 a bad body or a directive outside Managed mode, both <c>{ "error": message }</c>.
+    /// </summary>
+    private async Task<bool> HiveRoute(string directive, JsonElement req, IAiServerTransport t)
+    {
+        var registry = _engine.Registry;
+        try
+        {
+            string? loaded = null;
+            switch (directive)
+            {
+                case "mode":
+                    var mode = GetString(req, "mode")?.ToLowerInvariant() switch
+                    {
+                        "managed" => ResidencyMode.Managed,
+                        "ondemand" or "on_demand" => ResidencyMode.OnDemand,
+                        _ => throw new ArgumentException("body needs 'mode': managed or ondemand"),
+                    };
+                    await registry.SetModeAsync(mode, t.Aborted); break;
+                case "load": loaded = await registry.LoadAsync(ReadModelRef(req), null, t.Aborted); break;
+                case "pin": await registry.PinAsync(ReadModelRef(req), t.Aborted); break;
+                case "unpin": await registry.UnpinAsync(ReadModelRef(req), t.Aborted); break;
+                case "unload": await registry.UnloadAsync(ReadModelRef(req), t.Aborted); break;
+                case "drain": await registry.DrainAsync(t.Aborted); break;
+                case "resume": registry.Resume(); break;
+                default: return false;
+            }
+            await t.WriteJsonAsync(200, new { loaded, state = registry.GetState() });
+        }
+        catch (FileNotFoundException ex) { await t.WriteJsonAsync(404, new { error = ex.Message }); }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or NotSupportedException)
+        { await t.WriteJsonAsync(400, new { error = ex.Message }); }
+        return true;
+    }
+
+    private static ModelRef ReadModelRef(JsonElement req)
+    {
+        string model = GetString(req, "model") ?? throw new ArgumentException("body needs 'model'");
+        List<AdapterRef>? adapters = null;
+        if (req.TryGetProperty("adapters", out var arr) && arr.ValueKind == JsonValueKind.Array)
+        {
+            adapters = new();
+            foreach (var a in arr.EnumerateArray())
+            {
+                string nameOrPath = GetString(a, "name") ?? GetString(a, "path") ?? throw new ArgumentException("each adapter needs 'name' or 'path'");
+                adapters.Add(new AdapterRef(nameOrPath, GetFloat(a, "strength") ?? 1f));
+            }
+        }
+        return new ModelRef(model, adapters);
+    }
+
     /// <summary>A transport that records whether a response has started (a status or a stream was written).</summary>
     private sealed class StartTrackingTransport(IAiServerTransport inner) : IAiServerTransport
     {
         public bool Started { get; private set; }
         public CancellationToken Aborted => inner.Aborted;
         public Task WriteJsonAsync(int statusCode, object payload) { Started = true; return inner.WriteJsonAsync(statusCode, payload); }
+        public Task WriteJsonAsync(int statusCode, object payload, IReadOnlyDictionary<string, string> headers) { Started = true; return inner.WriteJsonAsync(statusCode, payload, headers); }
         public Task WriteTextAsync(int statusCode, string text) { Started = true; return inner.WriteTextAsync(statusCode, text); }
         public Task StartEventStreamAsync(AiEventStreamKind kind) { Started = true; return inner.StartEventStreamAsync(kind); }
         public Task WriteEventAsync(string? eventName, object payload) { Started = true; return inner.WriteEventAsync(eventName, payload); }

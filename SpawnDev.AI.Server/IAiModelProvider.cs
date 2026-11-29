@@ -33,4 +33,13 @@ public interface IAiModelProvider
         => lora == null
             ? LoadAsync(name, accelerator, maxSeqLen, enableWebGPUDecodeCapture, ct)
             : throw new NotSupportedException($"{GetType().Name} does not load LoRA adapters.");
+
+    /// <summary>
+    /// What a load of <paramref name="name"/> at <paramref name="maxSeqLen"/> is expected to hold on the device, for <see cref="SpawnDev.ILGPU.ML.ModelResidency"/>
+    /// to make room before the model's FIRST load (after it, the model's measured <see cref="LoadedModel.DeviceBytes"/> is used). 0 = unknown. The default is
+    /// the size <see cref="ShowAsync"/> reports (the GGUF file, or a hub model's configured size); <see cref="OllamaCacheModelProvider"/> adds the KV cache
+    /// from the GGUF header (<see cref="ModelRegistry.EstimateKvBytes"/>).
+    /// </summary>
+    async Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, CancellationToken ct = default)
+        => (await ShowAsync(name, ct).ConfigureAwait(false))?.SizeBytes ?? 0;
 }

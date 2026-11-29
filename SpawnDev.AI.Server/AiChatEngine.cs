@@ -130,7 +130,7 @@ public sealed class AiChatEngine : IAiChatService
 
     public async Task<int> CountTokensAsync(string model, IReadOnlyList<AiChatMessage> messages, CancellationToken ct = default)
     {
-        using var lease = await _registry.AcquireAsync(FirstOrDefaultModel(model), ct).ConfigureAwait(false);
+        await using var lease = await _registry.AcquireAsync(FirstOrDefaultModel(model), ct).ConfigureAwait(false);
         var lm = lease.Model;
         var (promptIds, _) = ChatTemplates.BuildChatPrompt(lm.Gguf, lm.Tokenizer, ToTuples(messages));
         return promptIds.Length;
@@ -145,7 +145,7 @@ public sealed class AiChatEngine : IAiChatService
     /// </summary>
     public async Task<int[]> TokenizeAsync(string model, string text, CancellationToken ct = default)
     {
-        using var lease = await _registry.AcquireAsync(FirstOrDefaultModel(model), ct).ConfigureAwait(false);
+        await using var lease = await _registry.AcquireAsync(FirstOrDefaultModel(model), ct).ConfigureAwait(false);
         return lease.Model.Tokenizer.Encode(text ?? "");
     }
 
@@ -156,7 +156,7 @@ public sealed class AiChatEngine : IAiChatService
     /// </summary>
     public async Task<string> DecodeAsync(string model, int[] ids, CancellationToken ct = default)
     {
-        using var lease = await _registry.AcquireAsync(FirstOrDefaultModel(model), ct).ConfigureAwait(false);
+        await using var lease = await _registry.AcquireAsync(FirstOrDefaultModel(model), ct).ConfigureAwait(false);
         return lease.Model.Tokenizer.Decode(ids ?? Array.Empty<int>());
     }
 
@@ -318,7 +318,7 @@ public sealed class AiChatEngine : IAiChatService
         IReadOnlyList<string>? toolsJson, Func<string, Task>? onDelta, CancellationToken ct)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        using var lease = await _registry.AcquireAsync(request.Model, ct).ConfigureAwait(false);
+        await using var lease = await _registry.AcquireAsync(request.Model, ct).ConfigureAwait(false);
         double loadMs = sw.Elapsed.TotalMilliseconds;
         var lm = lease.Model;
         // 🔴 `thinking` DEFAULTS TO TRUE in ChatTemplates, and not passing it is why gemma4:12b replied
@@ -534,7 +534,7 @@ public sealed class AiChatEngine : IAiChatService
     {
         try
         {
-            using var lease = await _registry.AcquireAsync(request.Model, ct).ConfigureAwait(false);
+            await using var lease = await _registry.AcquireAsync(request.Model, ct).ConfigureAwait(false);
             var lm = lease.Model;
             var (promptIds, stopIds) = ChatTemplates.BuildChatPrompt(lm.Gguf, lm.Tokenizer, ToTuples(request.Messages),
                 toolsJson: toolsJson);

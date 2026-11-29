@@ -59,6 +59,13 @@ if (args.Length > 0 && args[0] == "warm-test")
     return;
 }
 
+// Gate: `hive-test [modelA] [modelB] [cuda|opencl|cpu]` - ModelRegistry's Managed mode and the hive directives (Load / Pin / Unload / Drain, 409 / 503) (HiveChecks.cs).
+if (args.Length > 0 && args[0] == "hive-test")
+{
+    Environment.ExitCode = await HiveChecks.RunAsync(args);
+    return;
+}
+
 // Probe: `speaker-mem [cpu|cuda|opencl]` - AiSpeakerEngine's working pool, what a release frees, and what re-allocating costs (SpeakerMemProbe.cs).
 if (args.Length > 0 && args[0] == "speaker-mem")
 {
@@ -298,6 +305,12 @@ sealed class HttpAiServerTransport : IAiServerTransport
         _ctx.Response.StatusCode = statusCode;
         _ctx.Response.ContentType = "application/json";
         await _ctx.Response.WriteAsync(JsonSerializer.Serialize(payload, J), Aborted);
+    }
+
+    public Task WriteJsonAsync(int statusCode, object payload, IReadOnlyDictionary<string, string> headers)
+    {
+        foreach (var (name, value) in headers) _ctx.Response.Headers[name] = value;
+        return WriteJsonAsync(statusCode, payload);
     }
 
     public async Task WriteTextAsync(int statusCode, string text)

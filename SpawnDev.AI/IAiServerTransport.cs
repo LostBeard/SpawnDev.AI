@@ -24,6 +24,12 @@ public interface IAiServerTransport
     /// <summary>Write a complete JSON response with an HTTP-style status code (200/404/...).</summary>
     Task WriteJsonAsync(int statusCode, object payload);
 
+    /// <summary>
+    /// <see cref="WriteJsonAsync(int, object)"/> with response headers (a 503's <c>Retry-After</c>). A transport without headers (a worker MessagePort)
+    /// writes the JSON alone, which is the default; the router repeats what a header says in the body for it.
+    /// </summary>
+    Task WriteJsonAsync(int statusCode, object payload, IReadOnlyDictionary<string, string> headers) => WriteJsonAsync(statusCode, payload);
+
     /// <summary>Write a plain-text response (liveness probes).</summary>
     Task WriteTextAsync(int statusCode, string text);
 

@@ -44,6 +44,20 @@ public sealed class OllamaCacheModelProvider : IAiModelProvider
     public Task<string?> ResolveAsync(string name, CancellationToken ct = default)
         => Task.FromResult(_store.Resolve(name)?.Name);
 
+    /// <summary>The GGUF file's size plus its KV cache at <paramref name="maxSeqLen"/> (<see cref="ModelRegistry.EstimateKvBytes"/>), read from the header; the file size alone when the header is unreadable.</summary>
+    public async Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, CancellationToken ct = default)
+    {
+        var m = _store.Resolve(name);
+        if (m == null) return 0;
+        try
+        {
+            await using var hs = File.OpenRead(m.GgufPath);
+            var gm = await GGUFParser.ParseHeaderAsync(hs, ct).ConfigureAwait(false);
+            return m.GgufSize + ModelRegistry.EstimateKvBytes(gm, maxSeqLen);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException) { return m.GgufSize; }   // the load reports an unreadable file itself
+    }
+
     /// <summary>
     /// Which decoder a loaded model uses. <see cref="GgufEngine.Auto"/> (default): the batch decoder for qwen2 / qwen3 / llama (without rope_freqs)
     /// on CUDA, OpenCL and WebGPU (MEASURED by SpawnDev.ILGPU.ML 5.8.1-local.4, Qwen2.5-0.5B: WebGPU 64.0 -> 254.6 tok/s, CUDA 97.7 -> 166.7, OpenCL

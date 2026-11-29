@@ -3,6 +3,7 @@ using SpawnDev.ILGPU.ML;
 using SpawnDev.ILGPU.ML.GGUF;
 using SpawnDev.ILGPU.ML.Pipelines;
 using SpawnDev.ILGPU.ML.Preprocessing;
+using SpawnDev.ILGPU.ML.Training;
 
 namespace SpawnDev.AI.Server;
 
@@ -10,7 +11,7 @@ namespace SpawnDev.AI.Server;
 /// A model loaded onto the accelerator: the session, the reusable generator, the tokenizer, and the
 /// detected chat format. One per resident model.
 /// </summary>
-public sealed class LoadedModel : IDisposable
+public sealed class LoadedModel : IDisposable, IDeviceSized
 {
     public required AiModelInfo Info { get; init; }
     public required GGUFModel Gguf { get; init; }
@@ -23,43 +24,87 @@ public sealed class LoadedModel : IDisposable
     /// <summary>An owned backing resource disposed with the model (a hub model stream in the browser).</summary>
     public IDisposable? OwnedStream { get; init; }
 
-    /// <summary>The label of the LoRA adapter this model generates with (<see cref="ModelRegistry.SetAdapterAsync(string, SpawnDev.ILGPU.ML.Training.LoraAdapterSet?, string?, CancellationToken)"/>), or null for the base model.</summary>
+    /// <summary>The label of the LoRA adapter this model generates with (<see cref="ModelRegistry.SetAdapterAsync(string, LoraAdapterSet?, string?, CancellationToken)"/>), or null for the base model.</summary>
     public string? AdapterLabel { get; internal set; }
 
     /// <summary>A LoRA runtime swapped onto the resident batch decoder by the registry (the generator owns the one it was created with).</summary>
-    internal SpawnDev.ILGPU.ML.Training.LoraRuntime? SwappedLora { get; set; }
+    internal LoraRuntime? SwappedLora { get; set; }
+
+    /// <summary>
+    /// Bytes this model holds on the device (SpawnDev.ILGPU.ML <see cref="IDeviceSized"/>): the generator's weights, KV cache at its max sequence length,
+    /// scratch and the adapters it was created with, plus an adapter the registry swapped in. <see cref="ModelResidency"/> reads it after the load and at
+    /// every lease end, so the budget counts what the model really holds instead of a flat guess.
+    /// </summary>
+    public long DeviceBytes => Generator.DeviceBytes + (SwappedLora?.DeviceBytes ?? 0);
 
     /// <summary>Disposes the generator (and with it the session and stream it owns) and any other owned resource.</summary>
     public void Dispose() { Generator.Dispose(); SwappedLora?.Dispose(); SwappedLora = null; OwnedStream?.Dispose(); }
 }
 
-/// <summary>
-/// Loads models on demand from an <see cref="IAiModelProvider"/> and serializes generation.
-/// <see cref="InferenceSession"/> is single-decode-at-a-time (one mutable KV cursor, no locks), so
-/// all generation goes through a single gate - which is also what real Ollama does on one GPU. v1
-/// keeps ONE model resident and swaps when a request asks for a different one (these models are
-/// GBs; one-at-a-time bounds GPU/VRAM memory).
-/// </summary>
-public sealed class ModelRegistry : IAsyncDisposable
+/// <summary>Who decides which chat models are resident (<see cref="ModelRegistry.Mode"/>). JSON: "OnDemand" / "Managed".</summary>
+[System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter<ResidencyMode>))]
+public enum ResidencyMode
 {
+    /// <summary>The request's model field: a request for another model loads it and swaps the one resident model out (the default; what Ollama does on one GPU).</summary>
+    OnDemand,
+    /// <summary>
+    /// The hive planner's directives (<see cref="ModelRegistry.LoadAsync(ModelRef, IProgress{AiLoadProgress}?, CancellationToken)"/>, Pin, Unload, Drain): a request
+    /// is served only by a model that was assigned AND is resident, and refused with <see cref="ModelNotAssignedException"/> otherwise. Nothing loads for a request.
+    /// </summary>
+    Managed,
+}
+
+/// <summary>
+/// Loads models from an <see cref="IAiModelProvider"/> and serializes generation.
+/// <see cref="InferenceSession"/> is single-decode-at-a-time (one mutable KV cursor, no locks), so
+/// all generation goes through a single gate - which is also what real Ollama does on one GPU.
+/// <para>
+/// The models live in a SpawnDev.ILGPU.ML <see cref="ModelResidency"/> (its own one, or a shared one passed to the constructor), acquired as
+/// <c>ModelLease&lt;LoadedModel&gt;</c>: a model with a live lease is never dropped, and its size is its <see cref="LoadedModel.DeviceBytes"/>.
+/// In <see cref="ResidencyMode.OnDemand"/> (the default) ONE chat model is resident and a request for a different one swaps it (these models are
+/// GBs; one at a time bounds device memory). In <see cref="ResidencyMode.Managed"/> the planner's directives decide (ModelRegistry.Hive.cs).
+/// </para>
+/// <para>One registry per residency: the keys (<c>chat:</c> + model) are not unique across registries, and one key is one model.</para>
+/// </summary>
+public sealed partial class ModelRegistry : IAsyncDisposable
+{
+    private const string KeyPrefix = "chat:";
     private readonly IAiModelProvider _provider;
     private readonly Accelerator _accelerator;
     private readonly int _maxSeqLen;
-    private readonly SemaphoreSlim _gate = new(1, 1); // serialize decode (and model swaps)
-    private LoadedModel? _resident;
+    private readonly ModelResidency _residency;
+    private readonly bool _ownsResidency;
+    private readonly SemaphoreSlim _gate = new(1, 1); // serialize decode (and model swaps / loads)
+    private int _waiting;                             // callers waiting on _gate (the queue depth)
+    private string? _slotKey;                         // OnDemand: the key of the one chat model; under _gate
     private long _loadGeneration;
-    // LoRA adapter per canonical model name: applied at every load of that model and on the resident one when set.
-    private readonly Dictionary<string, (SpawnDev.ILGPU.ML.Training.LoraAdapterSet Set, string Label)> _adapters = new(StringComparer.OrdinalIgnoreCase);
+    // LoRA adapter per canonical model name: applied at every OnDemand load of that model and on the resident one when set.
+    private readonly Dictionary<string, (LoraAdapterSet Set, string Label)> _adapters = new(StringComparer.OrdinalIgnoreCase);
 
     public ModelRegistry(IAiModelProvider provider, Accelerator accelerator, int maxSeqLen = 8192)
+        : this(provider, accelerator, maxSeqLen, null) { }
+
+    /// <summary>
+    /// A registry whose chat models live in <paramref name="residency"/>: pass the application's shared <see cref="ModelResidency"/> so chat models
+    /// and the other kinds share one budget (then do NOT also register a "chat" holder with it). Null = a residency of its own, with no budget, which
+    /// keeps the one OnDemand model exactly as before; a holder registered for the registry (<see cref="IsLoaded"/> / <see cref="EvictAsync"/>) then
+    /// stands for it in the application's residency.
+    /// </summary>
+    public ModelRegistry(IAiModelProvider provider, Accelerator accelerator, int maxSeqLen, ModelResidency? residency)
     {
         _provider = provider;
         _accelerator = accelerator;
         _maxSeqLen = maxSeqLen;
+        _ownsResidency = residency == null;
+        _residency = residency ?? new ModelResidency(accelerator);
+        _residency.Evicted += OnEvicted;
     }
 
     /// <summary>The model provider backing this registry (listing / metadata endpoints).</summary>
     public IAiModelProvider Provider => _provider;
+
+    /// <summary>The residency the chat models live in (its <see cref="ModelResidency.Resident"/> lists them as <c>chat:</c> + model).</summary>
+    public ModelResidency Residency => _residency;
 
     /// <summary>
     /// Enable WebGPU decode capture/replay on loaded generators (the 1.5 -&gt; 34 tok/s browser lever:
@@ -69,9 +114,10 @@ public sealed class ModelRegistry : IAsyncDisposable
     public bool EnableWebGPUDecodeCapture { get; set; } = true;
 
     /// <summary>
-    /// Called at the START of every <see cref="AcquireAsync"/> (before this registry loads/uses its model)
+    /// Called at the START of every OnDemand <see cref="AcquireAsync"/> (before this registry loads/uses its model)
     /// to evict the OTHER model kind (the image pipeline) from the shared GPU - one large model resident per
     /// device. Prevents the LLM + SD-Turbo co-residence OOM / WebGPU device-loss (page crash). No-op if null.
+    /// Not called in Managed mode, where a request never loads.
     /// </summary>
     public Func<Task>? EvictOtherKind { get; set; }
 
@@ -79,47 +125,120 @@ public sealed class ModelRegistry : IAsyncDisposable
     /// A serialized lease on a loaded model. Hold it for the duration of ONE generation, then dispose to
     /// release the gate. The model is loaded (or swapped in) before the lease is returned.
     /// </summary>
-    public sealed class Lease : IDisposable
+    public sealed class Lease : IDisposable, IAsyncDisposable
     {
-        private readonly SemaphoreSlim _gate;
-        private bool _released;
-        public LoadedModel Model { get; }
-        internal Lease(LoadedModel model, SemaphoreSlim gate) { Model = model; _gate = gate; }
-        public void Dispose() { if (!_released) { _released = true; _gate.Release(); } }
+        private readonly ModelRegistry _owner;
+        private readonly ModelLease<LoadedModel> _lease;
+        private int _released;
+        public LoadedModel Model => _lease.Model;
+        internal Lease(ModelRegistry owner, ModelLease<LoadedModel> lease) { _owner = owner; _lease = lease; }
+
+        /// <summary>Ends the lease, then releases the gate. A model unloaded while this lease used it (<see cref="UnloadAsync"/>) is dropped here, before the next request runs.</summary>
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _released, 1) != 0) return;
+            try { await _lease.DisposeAsync().ConfigureAwait(false); }
+            finally { _owner._gate.Release(); _owner.EndRequest(); }
+        }
+
+        /// <summary>
+        /// <see cref="DisposeAsync"/> without awaiting it. It completes synchronously (the gate is released before this returns) unless the model was
+        /// unloaded while leased, in which case the gate is released once the model is dropped. Prefer <c>await using</c>.
+        /// </summary>
+        public void Dispose() => _ = DisposeAsync().AsTask();
     }
 
     /// <summary>
-    /// Acquire the generation gate and ensure <paramref name="modelName"/> is the resident model (loading
-    /// or swapping as needed). Throws <see cref="FileNotFoundException"/> if the provider can't serve it.
+    /// Acquire the generation gate and the model for <paramref name="modelName"/>. OnDemand: loads it or swaps it in (throws
+    /// <see cref="FileNotFoundException"/> if the provider can't serve it). Managed: only a model that is assigned and resident; otherwise
+    /// <see cref="ModelNotAssignedException"/> and nothing loads. While draining (<see cref="DrainAsync"/>): <see cref="ModelDrainingException"/>.
     /// </summary>
     public async Task<Lease> AcquireAsync(string modelName, CancellationToken ct = default)
     {
-        // Free the OTHER kind's GPU model (the image pipeline) BEFORE we take our gate / load - one large
-        // model resident per device. Called gate-free here so it cannot deadlock against the image gate.
-        if (EvictOtherKind != null) await EvictOtherKind().ConfigureAwait(false);
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        BeginRequest();
         try
         {
-            var canonical = await _provider.ResolveAsync(modelName, ct).ConfigureAwait(false)
-                ?? throw new FileNotFoundException($"Model '{modelName}' is not available from this provider.");
+            if (Mode == ResidencyMode.Managed) return await AcquireAssignedAsync(modelName, ct).ConfigureAwait(false);
 
-            if (_resident == null || !string.Equals(_resident.Info.Name, canonical, StringComparison.OrdinalIgnoreCase))
+            // Free the OTHER kind's GPU model (the image pipeline) BEFORE we take our gate / load - one large
+            // model resident per device. Called gate-free here so it cannot deadlock against the image gate.
+            if (EvictOtherKind != null) await EvictOtherKind().ConfigureAwait(false);
+            await WaitGateAsync(ct).ConfigureAwait(false);
+            try
             {
-                _resident?.Dispose();
-                _resident = null;
-                _adapters.TryGetValue(canonical, out var adapter);
-                _resident = await _provider.LoadAsync(canonical, _accelerator, _maxSeqLen,
-                    EnableWebGPUDecodeCapture, adapter.Set, ct).ConfigureAwait(false);
-                _resident.AdapterLabel = adapter.Set != null ? adapter.Label : null;
-                Interlocked.Increment(ref _loadGeneration);
+                var canonical = await _provider.ResolveAsync(modelName, ct).ConfigureAwait(false)
+                    ?? throw new FileNotFoundException($"Model '{modelName}' is not available from this provider.");
+                string key = KeyPrefix + canonical;
+                // The resident model: a lease, nothing else (no size estimate, no load).
+                var lease = _residency.TryAcquireResident<LoadedModel>(key, key);
+                if (lease == null)
+                {
+                    // A swap: the one resident model goes before the next one loads (nothing else holds a lease on it: leases are taken under the gate).
+                    if (_slotKey != null && _slotKey != key) await _residency.ReleaseAsync(_slotKey).ConfigureAwait(false);
+                    _slotKey = null;
+                    _adapters.TryGetValue(canonical, out var adapter);
+                    lease = await _residency.AcquireAsync(key, () => LoadModelAsync(canonical, adapter.Set, adapter.Label, ct),
+                        await ExpectedBytesAsync(key, canonical, ct).ConfigureAwait(false), key).ConfigureAwait(false);
+                }
+                _slotKey = key;
+                return new Lease(this, lease);
             }
-            return new Lease(_resident, _gate);
+            catch
+            {
+                _gate.Release(); // never strand the gate on a load failure
+                throw;
+            }
         }
         catch
         {
-            _gate.Release(); // never strand the gate on a load failure
+            EndRequest();
             throw;
         }
+    }
+
+    // The loader delegate ModelResidency runs (once per key; a failure leaves nothing behind).
+    private async Task<LoadedModel> LoadModelAsync(string canonical, LoraAdapterSet? adapter, string? label, CancellationToken ct)
+    {
+        var model = await _provider.LoadAsync(canonical, _accelerator, _maxSeqLen, EnableWebGPUDecodeCapture, adapter, ct).ConfigureAwait(false);
+        model.AdapterLabel = adapter != null ? label : null;
+        Interlocked.Increment(ref _loadGeneration);
+        return model;
+    }
+
+    // What a load of `key` is expected to hold, for ModelResidency to make room: 0 (= the size it measured, IDeviceSized, the last time this key loaded)
+    // when known, else the provider's estimate (GGUF file size + KV cache at the max sequence length).
+    private async Task<long> ExpectedBytesAsync(string key, string canonical, CancellationToken ct)
+    {
+        if (_residency.KnownSizes.TryGetValue(key, out long known) && known > 0) return 0;
+        return Math.Max(0, await _provider.EstimateDeviceBytesAsync(canonical, _maxSeqLen, ct).ConfigureAwait(false));
+    }
+
+    private async Task WaitGateAsync(CancellationToken ct)
+    {
+        Interlocked.Increment(ref _waiting);
+        try { await _gate.WaitAsync(ct).ConfigureAwait(false); }
+        finally { Interlocked.Decrement(ref _waiting); }
+    }
+
+    // One of our models was dropped (a swap, an Unload, or another kind's load making room): the warm state is gone.
+    private void OnEvicted(ModelEviction eviction)
+    {
+        if (eviction.Key.StartsWith(KeyPrefix, StringComparison.Ordinal)) Interlocked.Increment(ref _loadGeneration);
+    }
+
+    /// <summary>
+    /// The size estimate of a GGUF's KV cache at <paramref name="maxSeqLen"/> (capped by the model's own context length, as the loaders cap it): every layer's
+    /// K and V rows at 16 bits (both engines' default precision). For <see cref="IAiModelProvider.EstimateDeviceBytesAsync"/> before a model's first load;
+    /// after it, <see cref="LoadedModel.DeviceBytes"/> is the size.
+    /// </summary>
+    public static long EstimateKvBytes(GGUFModel header, int maxSeqLen)
+    {
+        long ctx = header.ContextLength > 0 ? Math.Min(header.ContextLength, maxSeqLen) : maxSeqLen;
+        long heads = header.AttentionHeadCount;
+        long kvHeads = header.AttentionHeadCountKV > 0 ? header.AttentionHeadCountKV : heads;
+        long keyLen = header.GetMetadataInt($"{header.Architecture}.attention.key_length", heads > 0 ? header.EmbeddingLength / heads : 0);
+        long valueLen = header.GetMetadataInt($"{header.Architecture}.attention.value_length", keyLen);
+        return Math.Max(0, header.BlockCount * kvHeads * (keyLen + valueLen) * ctx * 2);
     }
 
     /// <summary>
@@ -128,9 +247,13 @@ public sealed class ModelRegistry : IAsyncDisposable
     /// (<c>GgufGenerator.Lora</c>; the prefix cache is forgotten, so the next request prefills in full); on the session engine, which takes
     /// adapters only at load, the model is unloaded and the next request reloads it with the adapter. <paramref name="label"/> names the adapter
     /// in <see cref="LoadedModel.AdapterLabel"/> and <see cref="AiChatPass.AdapterLabel"/> (training and evaluation lines record which adapter
-    /// produced them).
+    /// produced them). OnDemand's model: in Managed mode an assignment's adapters are fixed by its <see cref="ModelRef"/>.
     /// </summary>
-    public async Task SetAdapterAsync(string modelName, SpawnDev.ILGPU.ML.Training.LoraAdapterSet? adapter, string? label = null, CancellationToken ct = default)
+    /// <remarks>
+    /// Because an OnDemand model's adapter changes in place, its residency key is the model alone (<c>chat:</c> + model), not model + adapter: a key
+    /// names one model object for its whole life. A Managed assignment's key includes its adapter and strength, which never change.
+    /// </remarks>
+    public async Task SetAdapterAsync(string modelName, LoraAdapterSet? adapter, string? label = null, CancellationToken ct = default)
     {
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -139,37 +262,44 @@ public sealed class ModelRegistry : IAsyncDisposable
                 ?? throw new FileNotFoundException($"Model '{modelName}' is not available from this provider.");
             if (adapter != null) _adapters[canonical] = (adapter, label ?? "adapter");
             else _adapters.Remove(canonical);
-            if (_resident == null || !string.Equals(_resident.Info.Name, canonical, StringComparison.OrdinalIgnoreCase)) return;
+            string key = KeyPrefix + canonical;
+            if (_slotKey != key) return;
+            var lease = _residency.TryAcquireResident<LoadedModel>(key, key);
+            if (lease == null) return;   // dropped meanwhile: its next load applies the adapter
             Interlocked.Increment(ref _loadGeneration);
-            if (_resident.Generator.Engine == GgufEngine.BatchDecoder)
+            var resident = lease.Model;
+            if (resident.Generator.Engine == GgufEngine.BatchDecoder)
             {
-                var runtime = adapter != null ? SpawnDev.ILGPU.ML.Training.LoraRuntime.Load(_accelerator, adapter) : null;
-                _resident.Generator.Lora = runtime;
-                _resident.SwappedLora?.Dispose();
-                _resident.SwappedLora = runtime;
-                _resident.AdapterLabel = adapter != null ? label ?? "adapter" : null;
+                var runtime = adapter != null ? LoraRuntime.Load(_accelerator, adapter) : null;
+                resident.Generator.Lora = runtime;
+                resident.SwappedLora?.Dispose();
+                resident.SwappedLora = runtime;
+                resident.AdapterLabel = adapter != null ? label ?? "adapter" : null;
+                await lease.DisposeAsync().ConfigureAwait(false);
             }
             else
             {
-                _resident.Dispose();
-                _resident = null;
+                await lease.DisposeAsync().ConfigureAwait(false);
+                await _residency.ReleaseAsync(key).ConfigureAwait(false);
+                _slotKey = null;
             }
         }
         finally { _gate.Release(); }
     }
 
     /// <summary>
-    /// <see cref="SetAdapterAsync(string, SpawnDev.ILGPU.ML.Training.LoraAdapterSet?, string?, CancellationToken)"/> from a PEFT adapter directory
+    /// <see cref="SetAdapterAsync(string, LoraAdapterSet?, string?, CancellationToken)"/> from a PEFT adapter directory
     /// (<c>adapter_model.safetensors</c> + <c>adapter_config.json</c>; desktop). Null = the base model. The label is the directory's name.
     /// </summary>
     public Task SetAdapterAsync(string modelName, string? adapterDirectory, CancellationToken ct = default)
     {
-        if (adapterDirectory == null) return SetAdapterAsync(modelName, (SpawnDev.ILGPU.ML.Training.LoraAdapterSet?)null, null, ct);
-        var set = SpawnDev.ILGPU.ML.Training.LoraAdapterSet.Load(
-            File.ReadAllBytes(Path.Combine(adapterDirectory, "adapter_model.safetensors")),
-            File.ReadAllText(Path.Combine(adapterDirectory, "adapter_config.json")));
-        return SetAdapterAsync(modelName, set, Path.GetFileName(Path.TrimEndingDirectorySeparator(adapterDirectory)), ct);
+        if (adapterDirectory == null) return SetAdapterAsync(modelName, (LoraAdapterSet?)null, null, ct);
+        return SetAdapterAsync(modelName, LoadPeftDirectory(adapterDirectory), Path.GetFileName(Path.TrimEndingDirectorySeparator(adapterDirectory)), ct);
     }
+
+    private static LoraAdapterSet LoadPeftDirectory(string adapterDirectory) => LoraAdapterSet.Load(
+        File.ReadAllBytes(Path.Combine(adapterDirectory, "adapter_model.safetensors")),
+        File.ReadAllText(Path.Combine(adapterDirectory, "adapter_config.json")));
 
     /// <summary>Whether an LLM currently holds GPU memory.</summary>
     /// <remarks>
@@ -177,7 +307,7 @@ public sealed class ModelRegistry : IAsyncDisposable
     /// that cannot see what is resident has to assume the worst, which is the eviction thrash it exists to
     /// stop.
     /// </remarks>
-    public bool IsLoaded => _resident != null;
+    public bool IsLoaded => _residency.Resident.Any(r => r.Key.StartsWith(KeyPrefix, StringComparison.Ordinal));
 
     /// <summary>
     /// Changes every time the resident model changes: a load or swap, an eviction (also one requested by another
@@ -186,19 +316,33 @@ public sealed class ModelRegistry : IAsyncDisposable
     /// </summary>
     public long LoadGeneration => Interlocked.Read(ref _loadGeneration);
 
-    /// <summary>Free the resident LLM from GPU memory (for the image engine to call before it loads
-    /// SD-Turbo). Safe when nothing is resident (no-op). Serialized on the same gate as generation.</summary>
+    /// <summary>Free the OnDemand LLM from GPU memory (for the image engine to call before it loads
+    /// SD-Turbo). Safe when nothing is resident (no-op). Serialized on the same gate as generation.
+    /// Managed assignments are not touched: the residency's budget and the planner's Unload decide those.</summary>
     public async Task EvictAsync()
     {
         await _gate.WaitAsync().ConfigureAwait(false);
-        try { _resident?.Dispose(); _resident = null; Interlocked.Increment(ref _loadGeneration); }
+        try
+        {
+            if (_slotKey != null) await _residency.ReleaseAsync(_slotKey).ConfigureAwait(false);
+            _slotKey = null;
+            Interlocked.Increment(ref _loadGeneration);
+        }
         finally { _gate.Release(); }
     }
 
     public async ValueTask DisposeAsync()
     {
         await _gate.WaitAsync().ConfigureAwait(false);
-        try { _resident?.Dispose(); _resident = null; Interlocked.Increment(ref _loadGeneration); }
+        try
+        {
+            await ReleaseAllAssignmentsAsync().ConfigureAwait(false);
+            if (_slotKey != null) await _residency.ReleaseAsync(_slotKey).ConfigureAwait(false);
+            _slotKey = null;
+            if (_ownsResidency) await _residency.DisposeAsync().ConfigureAwait(false);
+            _residency.Evicted -= OnEvicted;
+            Interlocked.Increment(ref _loadGeneration);
+        }
         finally { _gate.Release(); _gate.Dispose(); }
     }
 }
