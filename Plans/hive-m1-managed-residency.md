@@ -27,7 +27,10 @@ Tuvok, 2026-11-29 (`SpawnDev.ILGPU.ML/ModelResidency.cs`):
   new requests, then let the leases end.** `ReleaseAllAsync` (:349), `TrimAsync` (:352).
 - Budget: `BudgetBytes` (:155, also sets ILGPU's `DeviceMemoryBudgetBytes`), `UnknownSizeBytes` (:172), `ReserveBytes`
   (:180). State: `Resident` (:189: key, bytes, leases, last used), `Evicted` event (:183).
-- **Coming from Tuvok (one small ML change, he will ping with the API):**
+- **Coming in ML 5.8.43 (Tuvok; API previewed 2026-11-29, a -local first):** `TryAcquireResident<T>(key, tag)` returns a
+  lease or null (not resident, still loading, different T, or draining); `IDeviceSized` on the three GGUF classes and
+  `LoraRuntime` (tested to be at least 90% of what the load allocated, never more); `LoraAdapterSet.Strength`.
+  Original asks:
   - (a) `TryAcquireResident(key)`: a lease only if the model is already resident; never loads or evicts. This is the
     Managed-mode request path and its 409.
   - (b) `IDeviceSized` on `GgufGenerator`, `GgufTextGenerationPipeline` and `GgufBatchDecoder` (weights + KV cache at
@@ -55,9 +58,11 @@ Tuvok, 2026-11-29 (`SpawnDev.ILGPU.ML/ModelResidency.cs`):
 3. **ModelRef with adapters.**
    - `ModelRef { Repo, File, Adapters[] { Repo, File, Strength } }` maps onto `ModelRegistry.SetAdapterAsync`
      (`LoraAdapterSet`; batch decoder in place, session engine reload).
-   - (base, adapter) is one assignment and one residency key.
-   - Strength: check whether `LoraRuntime` supports a scale. If it doesn't, Strength = 1 only, refused otherwise (no
-     silent ignore).
+   - (base, adapter, strength) is one assignment and one residency key.
+   - Strength: ML 5.8.43 adds `LoraAdapterSet.Strength` (default 1; `set with { Strength = 0.5f }`), applied at load on
+     both engines (Tuvok, 2026-11-29). It is fixed at load on purpose: the scale is a kernel scalar that a captured decode
+     graph replays, so a change would be silently ignored. A new strength is a new generator, i.e. a different residency
+     key.
 4. **Requests.**
    - An optional `adapter` field on the chat request, only to check it against the assignment; a mismatch gets a 409.
    - The model field keeps selecting among assigned models.
