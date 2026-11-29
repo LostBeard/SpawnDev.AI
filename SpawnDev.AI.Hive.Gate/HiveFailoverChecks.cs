@@ -107,9 +107,11 @@ internal static class HiveFailoverChecks
             var fo = failovers.FirstOrDefault();
             Console.WriteLine($"  (a) A crashed (ABORT path) before the request: failover after {fo?.Reason}; B answered {crashed.Elapsed.TotalMilliseconds:F0} ms after the crash");
             // A either got the request and its session then closed under it (the failover), or its close was already detected and it was skipped.
-            bool viaA = la.Requests.Count == 2 && fo is { From.Name: "A" };
+            // When the router sent to A, whether A's server recorded the request before the crash is a race (seen 2026-11-29: sent, failed over,
+            // A's count still 1): what matters is that B received it exactly once, byte for byte, and answered with the same text.
+            bool viaA = la.Requests.Count is 1 or 2 && fo is { From.Name: "A" };
             bool skippedA = la.Requests.Count == 1 && fo == null && la.Client.IsClosed;
-            Console.WriteLine($"  (a) {(viaA ? "A got the request, then its session closed: failed over" : skippedA ? "A's close was detected first: skipped" : "neither")}");
+            Console.WriteLine($"  (a) {(viaA ? (la.Requests.Count == 2 ? "A got the request, then its session closed: failed over" : "sent to A, which closed before recording it: failed over") : skippedA ? "A's close was detected first: skipped" : "neither")}");
             Check(r2.Status == 200 && ApiChatContent(r2.Body) == direct && (viaA || skippedA) && lb.Requests.Count == 1
                 && lb.Requests.Single().Body.Span.SequenceEqual(Encoding.UTF8.GetBytes(body)),
                 "(a) with A crashed before the request, the router resends the same body to B, and B gives the same greedy text");
@@ -278,8 +280,8 @@ internal static class HiveFailoverChecks
             // The peer loads the model (the GPU) before it joins the room.
             await WaitForPathAsync(Path.Combine(dir, "peer.ready"), TimeSpan.FromMinutes(5), child);
             var binding = await sessionUp.Task.WaitAsync(TimeSpan.FromSeconds(60));
-            Check(binding.Session.HeartbeatInterval == TimeSpan.FromSeconds(1) && binding.Session.MissedBeatsBeforeClose == 3,
-                "(f) the client's session to the peer process is authenticated, with Swarm's heartbeat (1 s, 3 missed beats)");
+            Check(binding.Session.HeartbeatInterval == TimeSpan.FromSeconds(1) && binding.Session.MissedBeatsBeforeClose == 6,
+                "(f) the client's session to the peer process is authenticated, with Swarm's default heartbeat (1 s, 6 missed beats since Swarm 0.2.0-local.2: a background browser tab's 1 s timers gap up to 3.4 s)");
 
             using var lb = await Link.ConnectAsync(crypto, peerB.Router);
             // Sanity: the process peer serves the same request with the same greedy text before it is killed.
