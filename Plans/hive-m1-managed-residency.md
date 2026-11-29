@@ -126,3 +126,15 @@ router keeps only its own TimeToFirstDeltaMs: lease to first text delta, a diffe
 prompt_eval / eval durations; `ModelRegistry.CanFitAsync(ModelRef)` and `GET /ai/hive/canfit?model=&adapter=&strength=` answer
 with the ModelFit fields plus the bytes assumed (Measured, else the provider's Estimate); `/ai/hive/state` carries free,
 reclaimable and droppable bytes. Gated by `hive-test` (needs the GPU) and `hive-unit` (CPU, nothing loads).
+
+## Open follow-ups (2026-11-29, after ML 5.8.45)
+
+- **Multi-sequence serving (Hive batching) is NOT built.** Each peer serves one request at a time behind ModelRegistry's single
+  decode gate, so ML 5.8.45's few-row tensor-core GEMV (2..8 sequences at about one's cost, Q4_K / Q6_K on CUDA sm_80+) does not
+  reach the hive yet; the planner must treat a peer's chat throughput as serial (told Seven). Building it = a scheduler sharing one
+  GgufBatchDecoder across concurrent requests, with per-request cancel, streaming and telemetry. Its A/B (Tuvok): n > 1 decode on a
+  Q4_K_M model, GGUF_MMV_TC on vs 0.
+- **Release-gate coverage for Q4_K:** the chat-bench / lora-ab goldens are Q8_0, which the tensor-core path does not touch. Measured
+  2026-11-29: qwen3:8b (Q4_K_M) chat-bench greedy with GGUF_MMV_TC on vs 0, contextWords 0 and 1300: IDENTICAL (single sequence,
+  prefill > 8 rows: the unchanged paths). Still to add: a Q4_K_M short follow-up golden (2-turn chat whose new part after the
+  cached prefix is 2..8 tokens) so the one 5.8.45 path SpawnDev.AI can reach gets a real A/B.
