@@ -90,6 +90,21 @@ if (args.Length > 0 && args[0] == "hive-transport-unit")
     return;
 }
 
+// Gate: `resume-test [model] [cuda|opencl|cpu]` - resume_final_message (AiChatRequest.ResumeFinalMessage), the continuation a hive router's failover resends:
+// prefix + continuation = the uninterrupted greedy text on every chat protocol, the cap counted across the splice, red-checked (ResumeChecks.cs).
+if (args.Length > 0 && args[0] == "resume-test")
+{
+    Environment.ExitCode = await ResumeChecks.RunAsync(args);
+    return;
+}
+
+// Gate: `resume-unit [model]` - the model-free half of resume-test (the field's 400s on every chat route). CPU, nothing loads.
+if (args.Length > 0 && args[0] == "resume-unit")
+{
+    Environment.ExitCode = await ResumeChecks.RunUnitAsync(args);
+    return;
+}
+
 // Probe: `speaker-mem [cpu|cuda|opencl]` - AiSpeakerEngine's working pool, what a release frees, and what re-allocating costs (SpeakerMemProbe.cs).
 if (args.Length > 0 && args[0] == "speaker-mem")
 {

@@ -9,7 +9,13 @@ namespace SpawnDev.AI.Server;
 internal static class AiChatWire
 {
     /// <summary>The /api/chat request body (stream = true). Serialize it as the transport needs (a string for the worker, UTF-8 for a hive channel).</summary>
-    public static object ChatRequest(string model, IReadOnlyList<AiChatMessage> messages, AiGenerationOptions options, IReadOnlyList<string>? toolsJson) => new
+    /// <param name="model">The model.</param>
+    /// <param name="messages">The conversation.</param>
+    /// <param name="options">Sampling and length (Ollama's options).</param>
+    /// <param name="toolsJson">Tool definitions, embedded as parsed JSON.</param>
+    /// <param name="resumeFinalMessage">Sends <c>resume_final_message: true</c> (<see cref="AiChatRequest.ResumeFinalMessage"/>); false sends null (absent).</param>
+    public static object ChatRequest(string model, IReadOnlyList<AiChatMessage> messages, AiGenerationOptions options, IReadOnlyList<string>? toolsJson,
+        bool resumeFinalMessage = false) => new
     {
         model,
         messages = messages.Select(m => new { role = m.Role, content = m.Content }),
@@ -18,6 +24,7 @@ internal static class AiChatWire
         // is a legitimate state.
         tools = toolsJson?.Select(t => JsonSerializer.Deserialize<JsonElement>(t)).ToList(),
         stream = true,
+        resume_final_message = resumeFinalMessage ? true : (bool?)null,
         options = new
         {
             num_predict = options.MaxOutputTokens,
@@ -63,6 +70,21 @@ internal sealed class AiChatStreamReader(Action<string>? onDelta, Action<AiChatU
                 using (var doc = JsonDocument.Parse(f.Data))
                 {
                     var root = doc.RootElement;
+                    // An error after the stream started (Ollama's { "error": message }; this server adds "code"): the response failed. Was ignored,
+                    // so the call returned "stop" with a cut reply and no sign of why. The router's codes map back to the status the same refusal
+                    // has before a stream starts.
+                    if (root.TryGetProperty("error", out var err) && err.ValueKind != JsonValueKind.Null)
+                    {
+                        Error = err.ValueKind == JsonValueKind.String ? err.GetString() : err.GetRawText();
+                        ErrorStatus = (root.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String ? code.GetString() : null) switch
+                        {
+                            "model_not_assigned" => 409,
+                            "draining" => 503,
+                            "invalid_request" => 400,
+                            _ => 500,
+                        };
+                        break;
+                    }
                     if (root.TryGetProperty("message", out var msg)
                         && msg.TryGetProperty("content", out var c)
                         && c.GetString() is { Length: > 0 } delta)

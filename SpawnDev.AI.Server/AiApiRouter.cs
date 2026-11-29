@@ -316,6 +316,29 @@ public sealed class AiApiRouter
     }
 
     /// <summary>
+    /// The chat request's optional top-level <c>resume_final_message</c> field (<see cref="AiChatRequest.ResumeFinalMessage"/>), the same on every chat
+    /// route that takes <c>messages</c> (OpenAI, Ollama <c>/api/chat</c>, Anthropic): true = the last message is an assistant message this request
+    /// already produced, and the model continues it (a hive router's failover, HiveChatRouter). Absent, null or false = as before (a trailing
+    /// assistant message is a closed turn). Read after <see cref="CheckResume"/> accepted the body.
+    /// </summary>
+    private static bool ReadResume(JsonElement req) => GetBool(req, "resume_final_message") ?? false;
+
+    /// <summary>
+    /// 400 (<see cref="ArgumentException"/>) for a <c>resume_final_message</c> that is not a boolean, or true on a body whose <c>messages</c> does not
+    /// end with a non-empty assistant message (nothing to resume; <c>/api/generate</c> has no messages, so it can never resume).
+    /// </summary>
+    private static void CheckResume(JsonElement req)
+    {
+        if (req.ValueKind != JsonValueKind.Object || !req.TryGetProperty("resume_final_message", out var r) || r.ValueKind is JsonValueKind.Null or JsonValueKind.False) return;
+        if (r.ValueKind != JsonValueKind.True) throw new ArgumentException("'resume_final_message' must be a boolean");
+        JsonElement last = default;
+        if (req.TryGetProperty("messages", out var msgs) && msgs.ValueKind == JsonValueKind.Array && msgs.GetArrayLength() > 0) last = msgs[msgs.GetArrayLength() - 1];
+        if (last.ValueKind != JsonValueKind.Object || GetString(last, "role") != "assistant"
+            || !last.TryGetProperty("content", out var c) || ExtractContent(c).Length == 0)
+            throw new ArgumentException("'resume_final_message' needs 'messages' ending with a non-empty assistant message (the text to resume)");
+    }
+
+    /// <summary>
     /// A model that cannot honour a requested option refuses it with <see cref="NotSupportedException"/> (SpawnDev.ILGPU.ML: min_p
     /// or the presence penalty on a model that runs on the session engine). That is the client's request, not a server fault: a
     /// 400 in the protocol's error shape before anything was sent, or an error event in the stream once it has started. Was an
@@ -342,7 +365,7 @@ public sealed class AiApiRouter
             {
                 case Protocol.Anthropic: await t.WriteEventAsync("error", new { type = "error", error = new { type = "invalid_request_error", message = ex.Message } }); break;
                 case Protocol.OpenAi: await t.WriteEventAsync(null, new { error = new { message = ex.Message, type = "invalid_request_error" } }); break;
-                default: await t.WriteEventAsync(null, new { error = ex.Message }); break;
+                default: await t.WriteEventAsync(null, new { error = ex.Message, code = "invalid_request" }); break;
             }
         }
     }
@@ -362,7 +385,7 @@ public sealed class AiApiRouter
     private async Task ChatRoute(JsonElement req, IAiServerTransport t, Protocol protocol, Func<IAiServerTransport, Task> handler)
     {
         AdapterRef? adapter;
-        try { adapter = ReadChatAdapter(req); }
+        try { adapter = ReadChatAdapter(req); CheckResume(req); }
         catch (ArgumentException ex) { await ProtocolError(t, protocol, ex.Message, 400); return; }
         var tracked = new StartTrackingTransport(t);
         try
@@ -396,7 +419,8 @@ public sealed class AiApiRouter
             {
                 case Protocol.Anthropic: await t.WriteEventAsync("error", new { type = "error", error = new { type = code, message = ex.Message } }); break;
                 case Protocol.OpenAi: await t.WriteEventAsync(null, new { error = new { message = ex.Message, type = code } }); break;
-                default: await t.WriteEventAsync(null, new { error = ex.Message }); break;
+                // "code" (not in Ollama's shape, which has only "error"): lets a client tell this refusal from a failure (AiChatStreamReader).
+                default: await t.WriteEventAsync(null, new { error = ex.Message, code }); break;
             }
         }
     }
@@ -581,7 +605,7 @@ public sealed class AiApiRouter
         long created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
         var adapter = ReadChatAdapter(req);
-        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength };
+        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req) };
 
         // Tools present → non-streaming (the tool_call only resolves at the end).
         if (tools != null || !stream)
@@ -634,7 +658,7 @@ public sealed class AiApiRouter
         string created = DateTimeOffset.UtcNow.ToString("o");
         var tools = GetTools(req);
         var adapter = ReadChatAdapter(req);
-        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength };
+        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req) };
 
         if (tools != null)
         {
@@ -714,7 +738,7 @@ public sealed class AiApiRouter
         var tools = GetTools(req);
         string id = "msg_" + Guid.NewGuid().ToString("N")[..24];
         var adapter = ReadChatAdapter(req);
-        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength };
+        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req) };
 
         if (!stream)
         {

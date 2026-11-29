@@ -6,7 +6,9 @@
 		<Nullable>enable</Nullable>
 		<LangVersion>latest</LangVersion>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
-		<!-- Not packed yet (a SpawnDev.AI.Hive package is a later decision). SpawnDev.Swarm 0.1.0 and SpawnDev.RTC 2.5.0 are on nuget.org (2026-11-29).
+		<!-- Not packed yet (a SpawnDev.AI.Hive package is a later decision). SpawnDev.Swarm 0.2.0-local.1 is on the LOCAL FEED only (2026-11-29: the session
+		     heartbeat, PeerUnresponsive, that HiveChatRouter's failover relies on; handshake version 2, so 0.1.0 peers are refused); RTC 2.5.0 is on nuget.org.
+		     Until Swarm 0.2.0 is on nuget.org this project (and the Gate) restore from the local feed: do not push a commit that needs it.
 		     This project is the ONLY place in SpawnDev.AI that references Swarm; SpawnDev.AI and SpawnDev.AI.Server stay free of it,
 		     so their nuget.org-only restore (the release gate, and the Pages workflow) is unaffected. -->
 		<IsPackable>false</IsPackable>
@@ -19,7 +21,7 @@
 
 	<ItemGroup>
 		<!-- PackageReference only (never a ProjectReference to the Swarm repo). -->
-		<PackageReference Include="SpawnDev.Swarm" Version="0.1.0" />
+		<PackageReference Include="SpawnDev.Swarm" Version="0.2.0-local.1" />
 		<!-- Pinned: Swarm's handshake needs RTC's verified DTLS fingerprint API, first in 2.5.0 (which brings
 		     SpawnDev.SIPSorcery 10.0.12). Keep this equal to the version Swarm was built against. -->
 		<PackageReference Include="SpawnDev.RTC" Version="2.5.0" />

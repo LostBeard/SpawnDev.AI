@@ -175,12 +175,24 @@ public sealed class HiveAiClient
     /// <param name="toolsJson">Tool definitions (turns token streaming off, see the worker client).</param>
     /// <param name="ct">Sends Cancel to the peer; the call then completes normally with what was produced (done reason "stop"), it does not throw.</param>
     /// <param name="onUsage">The final frame's token counts and timings.</param>
-    public async Task<string> ChatStreamAsync(string model, IReadOnlyList<AiChatMessage> messages,
+    public Task<string> ChatStreamAsync(string model, IReadOnlyList<AiChatMessage> messages,
+        AiGenerationOptions? options = null, Action<string>? onDelta = null,
+        IReadOnlyList<string>? toolsJson = null, CancellationToken ct = default, Action<AiChatUsage>? onUsage = null)
+        => ChatStreamAsync(model, messages, resumeFinalMessage: false, options, onDelta, toolsJson, ct, onUsage);
+
+    /// <summary>
+    /// <see cref="ChatStreamAsync(string, IReadOnlyList{AiChatMessage}, AiGenerationOptions?, Action{string}?, IReadOnlyList{string}?, CancellationToken, Action{AiChatUsage}?)"/>
+    /// with <paramref name="resumeFinalMessage"/>: true sends <c>resume_final_message</c> (<see cref="AiChatRequest.ResumeFinalMessage"/>), so the peer
+    /// continues the trailing assistant message of <paramref name="messages"/> (output an interrupted request already produced) and the deltas are only
+    /// the continuation. A refusal (409 model_not_assigned, 503 draining, 404, 400), before the stream or as an error event in it, throws
+    /// <see cref="HttpRequestException"/> with that status.
+    /// </summary>
+    public async Task<string> ChatStreamAsync(string model, IReadOnlyList<AiChatMessage> messages, bool resumeFinalMessage,
         AiGenerationOptions? options = null, Action<string>? onDelta = null,
         IReadOnlyList<string>? toolsJson = null, CancellationToken ct = default, Action<AiChatUsage>? onUsage = null)
     {
         options ??= new AiGenerationOptions();
-        var body = JsonSerializer.SerializeToUtf8Bytes(AiChatWire.ChatRequest(model, messages, options, toolsJson), J);
+        var body = JsonSerializer.SerializeToUtf8Bytes(AiChatWire.ChatRequest(model, messages, options, toolsJson, resumeFinalMessage), J);
         var reader = new AiChatStreamReader(onDelta, onUsage);
         await SendCoreAsync("POST", "/api/chat", body, reader.OnFrame, ct).ConfigureAwait(false);
         if (reader.Error != null) throw new HttpRequestException($"/api/chat: {reader.Error}", null, (HttpStatusCode)reader.ErrorStatus);

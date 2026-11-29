@@ -232,7 +232,8 @@ public sealed class AiChatEngine : IAiChatService
         // generate_image tool is available, force it rather than gamble on the model choosing to call it. This
         // runs BEFORE the normal generation so a refusal is never produced or streamed. Falls through to the
         // normal path if the caption/execution fails.
-        if (ForceImageToolOnIntent && serverTools is { Count: > 0 }
+        // Not when resuming (ResumeFinalMessage): the interrupted request already chose its path, and this one continues its text.
+        if (ForceImageToolOnIntent && !request.ResumeFinalMessage && serverTools is { Count: > 0 }
             && serverTools.Any(t => string.Equals(t.Name, ImageToolName, StringComparison.OrdinalIgnoreCase))
             && HasImageIntent(LastUserMessage(request.Messages)))
         {
@@ -260,8 +261,10 @@ public sealed class AiChatEngine : IAiChatService
             result = await GenerateOnePassAsync(request, messages, toolsJson, onDelta, ct).ConfigureAwait(false);
             if (serverTools is not { Count: > 0 } || result.ToolCalls.Count == 0 || ++round > MaxToolRounds)
                 break;
-            // Execute the model's calls server-side and continue the conversation with the results.
-            messages.Add(new AiChatMessage("assistant", result.Text));
+            // Execute the model's calls server-side and continue the conversation with the results. A resumed first round's message is the
+            // resumed text plus its continuation (result.Text is only the continuation), one assistant turn, not two.
+            if (round == 1 && ResumedText(request, messages) is { } resumed) messages[^1] = new AiChatMessage("assistant", resumed + result.Text);
+            else messages.Add(new AiChatMessage("assistant", result.Text));
             foreach (var call in result.ToolCalls)
             {
                 var tool = Tools!.Get(call.Name);
@@ -330,7 +333,12 @@ public sealed class AiChatEngine : IAiChatService
         // visible text, to be rendered in the bubble and read aloud by the TTS. For gemma4 the template
         // switch is the real control (it builds the prompt tokens itself); the prefill below covers
         // Qwen3-style models, and the filters cover anything that reasons anyway.
-        var (promptIds, stopIds) = ChatTemplates.BuildChatPrompt(lm.Gguf, lm.Tokenizer, ToTuples(messages),
+        // ResumeFinalMessage: the prompt is the conversation BEFORE the resumed assistant message, built exactly as the interrupted request's was
+        // (generation prompt opened, thinking suppressed), then the resumed text's tokens: the model sits where it was when the caller's last
+        // delta was produced and continues from there. Without the flag a trailing assistant message is a closed turn, as before.
+        string? resumedText = ResumedText(request, messages);
+        var promptMessages = resumedText != null ? messages.Take(messages.Count - 1).ToList() : messages;
+        var (promptIds, stopIds) = ChatTemplates.BuildChatPrompt(lm.Gguf, lm.Tokenizer, ToTuples(promptMessages),
             thinking: !SuppressThinking, toolsJson: toolsJson);
         if (SuppressThinking)
         {
@@ -340,9 +348,34 @@ public sealed class AiChatEngine : IAiChatService
             // the honest reading is that the code did not run.
             PerfLog?.Invoke(how);
         }
+        int resumedTokens = 0;
+        if (resumedText != null)
+        {
+            // 🔴 Byte-level BPE only. ML's streaming detokenizer trims ONE leading space from the first text a generation produces (the
+            // SentencePiece word-start marker, SentencePieceStreamingDecoder), which is right for a fresh answer and wrong for a continuation:
+            // " orange" after "Red," would arrive as "orange". A byte-level vocabulary (qwen, llama 3, smollm2) has no such trim. Refused, not
+            // silently spliced without the space.
+            if (!lm.Tokenizer.ByteLevelBpe)
+                throw new NotSupportedException($"resume_final_message needs a byte-level BPE vocabulary; {request.Model}'s SentencePiece detokenizer drops "
+                    + "the leading space of the first generated text, which would lose the space at the splice");
+            var resumedIds = lm.Tokenizer.Encode(resumedText);
+            resumedTokens = resumedIds.Length;
+            promptIds = [.. promptIds, .. resumedIds];
+            PerfLog?.Invoke($"resuming the final assistant message: +{resumedTokens} tokens ({resumedText.Length} chars) after the generation prompt");
+        }
         long buildMs = sw.ElapsedMilliseconds;
 
         var cfg = ToConfig(request.Options, lm.Generator.Engine);
+        if (resumedText != null)
+        {
+            // The cap covers the whole message: the resumed tokens were generated already (by the interrupted request).
+            cfg.MaxNewTokens -= resumedTokens;
+            if (cfg.MaxNewTokens <= 0)
+                return new AiChatResult("", promptIds.Length - resumedTokens, resumedTokens, AiStopKind.Length, Array.Empty<AiToolCall>())
+                {
+                    Timings = new AiChatTimings(loadMs, null, null, sw.Elapsed.TotalMilliseconds),
+                };
+        }
         long firstMs = -1;
         double firstDeltaMs = -1;   // the first text delta, sub-millisecond: the planner's TimeToFirstDeltaMs (the engine's GenerationStats time the rest)
 
@@ -435,7 +468,9 @@ public sealed class AiChatEngine : IAiChatService
                 PerfLog?.Invoke($"PassObserver threw {ex.GetType().Name}: {ex.Message} (the chat continues)");
             }
         }
-        return new AiChatResult(visible, res.PromptTokens, res.GeneratedTokens, ToStopKind(res.Stop), calls)
+        // Resumed: the counts are the whole message's (the prompt without the resumed text; the resumed tokens plus the new ones), so the
+        // caller's final frame reads as the uninterrupted request's would.
+        return new AiChatResult(visible, res.PromptTokens - resumedTokens, res.GeneratedTokens + resumedTokens, ToStopKind(res.Stop), calls)
         {
             Timings = timings,
             // A reply that was nothing but Llama's pythonic calls has no words left to show or speak.
@@ -501,6 +536,12 @@ public sealed class AiChatEngine : IAiChatService
             Artifacts = artifacts,
         };
     }
+
+    /// <summary>The text to resume (<see cref="AiChatRequest.ResumeFinalMessage"/>): the last message when the request asks for it and it is an
+    /// assistant message, else null (a later tool round ends with the tool response, so it never resumes).</summary>
+    private static string? ResumedText(AiChatRequest request, IReadOnlyList<AiChatMessage> messages)
+        => request.ResumeFinalMessage && messages.Count > 0 && string.Equals(messages[^1].Role, "assistant", StringComparison.OrdinalIgnoreCase)
+            ? messages[^1].Content : null;
 
     private static string? LastUserMessage(IReadOnlyList<AiChatMessage> messages)
     {

@@ -71,6 +71,22 @@ public sealed class AiChatRequest
 
     /// <summary>The strength of <see cref="Adapter"/> (1 = as trained, the default when null). Ignored without <see cref="Adapter"/>.</summary>
     public float? AdapterStrength { get; init; }
+
+    /// <summary>
+    /// RESUME the last message (the protocols' optional top-level <c>resume_final_message</c> field): <see cref="Messages"/> ends with an
+    /// assistant message that is output THIS request already produced (a hive router failing a stream over to another peer resends the
+    /// prompt plus what the caller has received so far). The model continues that message instead of answering after it: the prompt is the
+    /// conversation before it with the generation prompt opened, then the message's text as tokens, and generation picks up from there. The
+    /// output-token cap counts the resumed text's tokens as already generated and the result's token counts are those of the whole message, so
+    /// a resumed reply ends where the uninterrupted one would have. The returned text is only the continuation.
+    /// </summary>
+    /// <remarks>
+    /// The resumed text is re-tokenized, so the continuation equals the uninterrupted generation when that text's tokenization is the one the
+    /// model produced (the usual case for byte-level BPE output; a model can emit a non-canonical split that re-encoding does not reproduce).
+    /// A SentencePiece vocabulary that is not byte-level is refused (<see cref="NotSupportedException"/>, a 400): its detokenizer drops the
+    /// leading space of the first generated text, which would lose the space at the splice.
+    /// </remarks>
+    public bool ResumeFinalMessage { get; init; }
 }
 
 /// <summary>A completed (non-streamed or fully-buffered) chat result.</summary>
