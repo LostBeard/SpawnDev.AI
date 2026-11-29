@@ -296,12 +296,24 @@ internal static class HiveSwarmChecks
                 int before = r.OutOfOrder;
                 var call = r.Client.SendAsync("POST", "/synthetic", "{}", f => { if (f.T == "event") words.Add(Word(f)); });
                 var req = await r.NextRequestAsync();
-                // Every third event carries 200 KB (Bulk, 4 Swarm fragments); the rest are a few bytes (Control): small frames overtake big ones.
-                var t = new HiveAiServerTransport(req.RequestId, (seq, frame, ct) => HiveSwarmWire.SendFrameAsync(r.Pair.A, req.RequestId, seq, frame, ct), CancellationToken.None);
+                // Every third event carries 200 KB (Bulk, 4 Swarm fragments); the rest are a few bytes (Control), so small frames MAY overtake big
+                // ones on the wire. That alone is timing: a run where nothing overtook proved nothing (a flake on a loaded machine, 2026-11-29). So
+                // the sender also swaps each pair of consecutive frames (seq n+1 goes out before seq n): the receiver sees out-of-order frames on
+                // every run, the reorder buffer must put them back, and with reordering off the delivery is wrong every time.
+                (uint Seq, ReadOnlyMemory<byte> Frame)? held = null;
+                async Task SendSwapped(uint seq, ReadOnlyMemory<byte> frame, CancellationToken ct)
+                {
+                    if (held is not { } h) { held = (seq, frame.ToArray()); return; }
+                    held = null;
+                    await HiveSwarmWire.SendFrameAsync(r.Pair.A, req.RequestId, seq, frame, ct);
+                    await HiveSwarmWire.SendFrameAsync(r.Pair.A, req.RequestId, h.Seq, h.Frame, ct);
+                }
+                var t = new HiveAiServerTransport(req.RequestId, SendSwapped, CancellationToken.None);
                 await t.StartEventStreamAsync(AiEventStreamKind.Ndjson);
                 for (int i = 0; i < 60; i++)
                     await t.WriteEventAsync(null, new { w = i.ToString(CultureInfo.InvariantCulture), pad = i % 3 == 0 ? new string('p', 200_000) : "" });
                 await t.EndAsync();
+                if (held is { } last) { held = null; await HiveSwarmWire.SendFrameAsync(r.Pair.A, req.RequestId, last.Seq, last.Frame, CancellationToken.None); }
                 HiveAiResponse? resp = null;
                 Exception? e = null;
                 try { resp = await call.WaitAsync(TimeSpan.FromSeconds(60)); } catch (Exception ex) { e = ex; }
