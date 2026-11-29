@@ -344,7 +344,7 @@ public sealed class AiChatEngine : IAiChatService
 
         var cfg = ToConfig(request.Options, lm.Generator.Engine);
         long firstMs = -1;
-        double decodeStartMs = 0, firstTokenMs = -1;   // sub-millisecond, for AiChatTimings
+        double firstDeltaMs = -1;   // the first text delta, sub-millisecond: the planner's TimeToFirstDeltaMs (the engine's GenerationStats time the rest)
 
         Func<string, Task>? wrapped = null;
         ToolAwareStreamer? streamer = null;
@@ -366,31 +366,26 @@ public sealed class AiChatEngine : IAiChatService
             thinking = new ThinkingStreamer(sink);
             wrapped = async d =>
             {
-                if (firstMs < 0) { firstMs = sw.ElapsedMilliseconds; firstTokenMs = sw.Elapsed.TotalMilliseconds; }
+                if (firstMs < 0) { firstMs = sw.ElapsedMilliseconds; firstDeltaMs = sw.Elapsed.TotalMilliseconds; }
                 await thinking.PushAsync(d).ConfigureAwait(false);
             };
         }
 
-        // Not streamed: a hook that only times the first token, so a non-streamed reply reports the same AiChatTimings split.
+        // Not streamed: a hook that only times the first text delta, so a non-streamed pass reports the same TimeToFirstDeltaMs.
         wrapped ??= _ =>
         {
-            if (firstTokenMs < 0) firstTokenMs = sw.Elapsed.TotalMilliseconds;
+            if (firstDeltaMs < 0) firstDeltaMs = sw.Elapsed.TotalMilliseconds;
             return Task.CompletedTask;
         };
 
-        decodeStartMs = sw.Elapsed.TotalMilliseconds;
         var res = await lm.Generator.GenerateAsync(promptIds, cfg, request.Options.Stops, stopIds, wrapped, ct)
             .ConfigureAwait(false);
-        double decodeEndMs = sw.Elapsed.TotalMilliseconds;   // the decoder's return, before the stream flushes below write to the client
 
-        // The planner's telemetry (ModelRegistry GetState, AiModelTelemetry): arithmetic on the timestamps above, after the decoder returned, so nothing
-        // is added to the decode loop and there is no device sync. A cancelled pass is not a completed one.
+        // The planner's telemetry (ModelRegistry GetState, AiModelTelemetry): the engine's own GenerationStats (prefill, decode, time to first token, measured
+        // inside the GGUF engine) and this pass's time from holding the model to its first text delta, which the engine cannot see (the template above, the
+        // detokenizer's holdback). Recorded after the decoder returned: nothing on the decode loop, no device sync. A cancelled pass is not a completed one.
         if (res.Stop != StopReason.Cancelled)
-            lease.RecordPass(res.PromptTokens - lm.Generator.LastReusedPrefix,
-                firstTokenMs >= 0 ? firstTokenMs - decodeStartMs : null,
-                res.GeneratedTokens,
-                firstTokenMs >= 0 ? decodeEndMs - firstTokenMs : null,
-                firstTokenMs >= 0 ? firstTokenMs - loadMs : null);
+            lease.RecordPass(res.Stats, firstDeltaMs >= 0 ? firstDeltaMs - loadMs : null);
 
         // ⚠️ Parse tool calls from the VISIBLE text, not the raw. A model that reasons about calling a
         // tool writes the call inside its think block ("maybe I should <tool_call>…"); parsing the raw
@@ -418,10 +413,9 @@ public sealed class AiChatEngine : IAiChatService
             $"gen={res.GeneratedTokens,5}tok stop={res.Stop} engine={lm.Generator.Engine}");
 
         double totalMs = sw.Elapsed.TotalMilliseconds;
-        var timings = new AiChatTimings(loadMs,
-            firstTokenMs >= 0 ? firstTokenMs - decodeStartMs : null,
-            firstTokenMs >= 0 ? totalMs - firstTokenMs : null,
-            totalMs);
+        // Prompt eval and eval are the engine's own GenerationStats (its time to first token, and the decode after it), as Ollama reports its engine's;
+        // load and total are this pass's clock (the lease wait and any load, and the whole pass including the stream flush above).
+        var timings = new AiChatTimings(loadMs, res.Stats?.TimeToFirstTokenMs, res.Stats?.DecodeMs, totalMs);
         if (PassObserver is { } observer)
         {
             try
@@ -433,6 +427,7 @@ public sealed class AiChatEngine : IAiChatService
                     GeneratedTokenIds = res.GeneratedTokenIds ?? Array.Empty<int>(),
                     EndTokenId = res.StopTokenId,
                     AdapterLabel = lm.AdapterLabel,
+                    Stats = res.Stats,
                 });
             }
             catch (Exception ex)
@@ -991,4 +986,11 @@ public sealed record AiChatPass(string Model, IReadOnlyList<AiChatMessage> Messa
 
     /// <summary>The LoRA adapter the model generated with (<see cref="ModelRegistry.SetAdapterAsync(string, string?, CancellationToken)"/>), or null for the base model.</summary>
     public string? AdapterLabel { get; init; }
+
+    /// <summary>
+    /// The engine's timing of this pass (SpawnDev.ILGPU.ML <see cref="GenerationResult.Stats"/>, measured inside the GGUF engine): the source of
+    /// <see cref="Timings"/>' prompt eval and eval and of the planner's telemetry (<see cref="AiModelTelemetry"/>). Null only for a result built
+    /// outside the engines.
+    /// </summary>
+    public GenerationStats? Stats { get; init; }
 }

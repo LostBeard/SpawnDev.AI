@@ -98,9 +98,9 @@ public sealed record AiChatResult(
 /// load_duration / prompt_eval_duration / eval_duration).
 /// </summary>
 /// <param name="LoadMs">Acquiring the model: 0-ish when it was resident, the whole download + GPU upload when it was not.</param>
-/// <param name="PromptEvalMs">From the start of the decoder call to its first text delta: prefill plus the first sample (one token later
-/// when the decoder held the first token back as a partial UTF-8 character or stop string). Null when no text was produced.</param>
-/// <param name="EvalMs">From the first generated token to the end: the decode of the remaining tokens (llama.cpp's convention, so
+/// <param name="PromptEvalMs">The engine's time to first token: from the start of the decoder call until the first token was known on the host
+/// (prefill plus the first sample; SpawnDev.ILGPU.ML GenerationStats.TimeToFirstTokenMs, measured inside the engine). Null when the engine did not time it.</param>
+/// <param name="EvalMs">The engine's decode: from the first token to the last, as known on the host (GenerationStats.DecodeMs; llama.cpp's convention, so
 /// GeneratedTokens / EvalMs is the rate Ollama and llama.cpp print; (GeneratedTokens - 1) / EvalMs is the strict per-step rate). Null as above.</param>
 /// <param name="TotalMs">The whole pass, load included.</param>
 public sealed record AiChatTimings(double LoadMs, double? PromptEvalMs, double? EvalMs, double TotalMs);

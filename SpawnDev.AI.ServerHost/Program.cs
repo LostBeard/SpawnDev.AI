@@ -67,6 +67,14 @@ if (args.Length > 0 && args[0] == "hive-test")
     return;
 }
 
+// Gate: `hive-unit [model]` - the model-free half of hive-test: ModelRegistry.CanFitAsync and GET /ai/hive/canfit + /ai/hive/state on an empty budget
+// (the provider's estimate from the GGUF header; nothing loads). CPU accelerator, no GPU.
+if (args.Length > 0 && args[0] == "hive-unit")
+{
+    Environment.ExitCode = await HiveChecks.RunUnitAsync(args);
+    return;
+}
+
 // Gate: `hive-transport-test [model] [cuda|opencl|cpu]` - the hive peer transport (HiveAiServerTransport / HiveAiServerHost / HiveAiClient) over an
 // in-memory two-channel pipe with out-of-order delivery: same bytes as the worker transport, reordering, Cancel, close, Retry-After, backpressure (HiveTransportChecks.cs).
 if (args.Length > 0 && args[0] == "hive-transport-test")
@@ -295,7 +303,8 @@ app.Run(async ctx =>
     bool handled;
     try
     {
-        handled = await router.TryHandleAsync(ctx.Request.Method, ctx.Request.Path.Value ?? "/", body, transport);
+        // the query string goes with the path (GET /ai/hive/canfit?model=...): the router splits it off
+        handled = await router.TryHandleAsync(ctx.Request.Method, (ctx.Request.Path.Value ?? "/") + ctx.Request.QueryString.Value, body, transport);
     }
     catch (FileNotFoundException ex) { await transport.WriteJsonAsync(404, new { error = ex.Message }); return; }
     catch (OperationCanceledException) { return; }   // client went away - generation aborted, GPU freed

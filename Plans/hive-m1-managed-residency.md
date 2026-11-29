@@ -120,3 +120,9 @@ Tuvok, 2026-11-29 (`SpawnDev.ILGPU.ML/ModelResidency.cs`):
 - Planner fit: `ModelResidency.CanFit(bytes)` -> ModelFit(Fits, FitsWithoutDropping, FreeBytes, ReclaimableBytes,
   DroppableBytes) (budget-aware free + idle scratch + idle droppable models; leased never count). Expose it in
   /ai/hive/state (e.g. a canFit query for a candidate ModelRef) so the planner can place without trial loads.
+
+Done on ML 5.8.44 (2026-11-29): the telemetry's prefill, decode and time to first token are the engine's GenerationStats (the
+router keeps only its own TimeToFirstDeltaMs: lease to first text delta, a different number), and so are the Ollama
+prompt_eval / eval durations; `ModelRegistry.CanFitAsync(ModelRef)` and `GET /ai/hive/canfit?model=&adapter=&strength=` answer
+with the ModelFit fields plus the bytes assumed (Measured, else the provider's Estimate); `/ai/hive/state` carries free,
+reclaimable and droppable bytes. Gated by `hive-test` (needs the GPU) and `hive-unit` (CPU, nothing loads).

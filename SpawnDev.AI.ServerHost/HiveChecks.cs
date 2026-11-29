@@ -3,6 +3,7 @@ using ILGPU.Runtime;
 using SpawnDev.AI;
 using SpawnDev.AI.Server;
 using SpawnDev.ILGPU.ML;
+using SpawnDev.ILGPU.ML.Pipelines;
 
 /// <summary>
 /// `hive-test [modelA] [modelB] [cuda|opencl|cpu] [adapterDir]`: ModelRegistry's Managed mode and the hive directives (SpawnDev.Hive M1,
@@ -13,9 +14,13 @@ using SpawnDev.ILGPU.ML;
 /// request is refused and the model is dropped; a pinned model survives a residency budget squeeze that drops an unpinned one (and
 /// drops it too once unpinned); Drain refuses new requests (503 + Retry-After), lets the running and the queued request finish, then
 /// reports Drained; Resume serves again.
-/// Planner telemetry (AiModelTelemetry, both modes): a load's first pass is counted and not averaged (the warm-up); a served request gives prefill, decode
-/// and ttft > 0 that agree with that pass's own AiChatTimings, and completed increments per pass; the model's queue depth is 0 idle and 1 with a request
-/// queued; Unload then Load starts the telemetry over. The request's adapter field (adapterDir = a PEFT adapter for modelA, default lora-test's fixture):
+/// Planner telemetry (AiModelTelemetry, both modes): a load's first pass is counted and not averaged (the warm-up); a served request's prefill, decode
+/// and ttft are exactly that pass's engine GenerationStats (AiChatPass.Stats; its Ollama durations are the same stats), its time to first delta is above the
+/// engine's ttft, the next pass is averaged in at alpha 0.3, and completed increments per pass; the model's queue depth is 0 idle and 1 with a request
+/// queued; Unload then Load starts the telemetry over. Planner fit (ModelRegistry.CanFitAsync, GET /ai/hive/canfit, the budget figures of GET /ai/hive/state):
+/// on an empty budget a model never loaded fits on the provider's estimate (red-check: half the estimate does not); once loaded its bytes are the measured
+/// size; under the pin squeeze a candidate that needs idle B dropped Fits and not FitsWithoutDropping, pinned A not droppable (red-check: with room it fits
+/// without dropping). `hive-unit` runs the empty-budget fit checks alone (CPU, nothing loads). The request's adapter field (adapterDir = a PEFT adapter for modelA, default lora-test's fixture):
 /// Managed selects the assigned variant (the pass's adapter label and the variant's own completed count say which served it; without the field the base
 /// serves, the red-check), an unassigned adapter or strength gets ModelNotAssignedException / 409 with the adapter and the assigned list and loads nothing;
 /// OnDemand refuses an adapter the server does not run the model with (AdapterMismatchException / 400 on every chat route, nothing loads) and serves it
@@ -63,13 +68,25 @@ internal static class HiveChecks
         AiHiveResidentModel? Res(string id) => registry.GetState().Resident.FirstOrDefault(r => r.Id == id);
         AiModelTelemetry? Tel(string id) => Res(id)?.Telemetry;
         string Show(AiModelTelemetry? t) => t == null ? "not resident"
-            : $"completed {t.Completed}, prefill {t.PrefillTokensPerSecond?.ToString("F1") ?? "-"} tok/s, decode {t.DecodeTokensPerSecond?.ToString("F1") ?? "-"} tok/s, ttft {t.TimeToFirstTokenMs?.ToString("F1") ?? "-"} ms";
-        // Telemetry against the pass's own AiChatTimings (the same Stopwatch): ttft runs from the lease to the first delta, so it is at least the prompt eval
-        // (decoder call to first delta) and at most the pass after its load; decode ends at the decoder's return, before the stream flush that EvalMs includes,
-        // so its rate is at least (generated - 1) / EvalMs. Numbers taken from any other timestamps (the queue wait, the load, the wrong pair) fail these.
-        bool Consistent(AiModelTelemetry t, AiChatResult r) => r.Timings is { PromptEvalMs: double pe, EvalMs: double ev } tm && r.GeneratedTokens > 1
-            && t.TimeToFirstTokenMs is double ttft && ttft >= pe && ttft <= tm.TotalMs - tm.LoadMs
-            && t.DecodeTokensPerSecond is double dec && dec >= 0.999 * (r.GeneratedTokens - 1) / (ev / 1000.0);
+            : $"completed {t.Completed}, prefill {t.PrefillTokensPerSecond?.ToString("F1") ?? "-"} tok/s, decode {t.DecodeTokensPerSecond?.ToString("F1") ?? "-"} tok/s, " +
+              $"ttft {t.TimeToFirstTokenMs?.ToString("F1") ?? "-"} ms, first delta {t.TimeToFirstDeltaMs?.ToString("F1") ?? "-"} ms";
+        // The engine's GenerationStats of each pass (AiChatPass.Stats): the telemetry must be these numbers, not a recomputation.
+        GenerationStats? passStats = null;
+        chat.PassObserver = p => passStats = p.Stats;
+        string ShowStats(GenerationStats? s) => s == null ? "no stats"
+            : $"stats prefill {s.PrefillTokensPerSecond:R} tok/s, decode {s.DecodeTokensPerSecond:R} tok/s, ttft {s.TimeToFirstTokenMs:R} ms";
+        // A load's first averaged pass is taken as is (EWMA), so its telemetry EQUALS that pass's engine stats, bit for bit: the prefill and decode rates
+        // and the time to first token are the engine's GenerationStats properties, never recomputed here (a rate from any other clock or token count,
+        // the old router Stopwatch included, is not this double). The time to first delta starts before the engine's call (template, tokenization) and ends
+        // after its first token, so it is above the engine's ttft and within the pass after its load. The Ollama durations of the same pass are the same
+        // stats (prompt_eval = ttft, eval = DecodeMs): one source per number.
+        bool FromStats(AiModelTelemetry t, GenerationStats? s, AiChatResult r) => s != null && r.Timings is { } tm
+            && t.PrefillTokensPerSecond == s.PrefillTokensPerSecond && t.DecodeTokensPerSecond == s.DecodeTokensPerSecond && t.TimeToFirstTokenMs == s.TimeToFirstTokenMs
+            && t.TimeToFirstDeltaMs is double td && td > s.TimeToFirstTokenMs && td <= tm.TotalMs - tm.LoadMs
+            && tm.PromptEvalMs == s.TimeToFirstTokenMs && tm.EvalMs == s.DecodeMs;
+
+        // ---- CanFit on an empty budget (nothing resident; the provider's estimate, since modelA has never loaded here), GET /ai/hive/canfit and /ai/hive/state
+        failures += await CanFitEmptyChecksAsync(registry, residency, acc, router, modelA, 8192);
 
         // ---- Managed refuses an unassigned model, and nothing loads
         await registry.SetModeAsync(ResidencyMode.Managed);
@@ -103,13 +120,13 @@ internal static class HiveChecks
 
         // ---- Telemetry in OnDemand mode: the load's first pass is the warm-up (counted, not averaged); the next one gives the rates
         var odWarm = Tel(idA);
-        Check(odWarm is { Completed: 1, PrefillTokensPerSecond: null, DecodeTokensPerSecond: null, TimeToFirstTokenMs: null },
+        Check(odWarm is { Completed: 1, PrefillTokensPerSecond: null, DecodeTokensPerSecond: null, TimeToFirstTokenMs: null, TimeToFirstDeltaMs: null },
             $"OnDemand: the first pass after a load is counted and not averaged (the warm-up) ({Show(odWarm)})");
         var odServed = await chat.ChatAsync(Ask(modelA, question: "Name two planets."));
         var odTel = Tel(idA);
-        Console.WriteLine($"  OnDemand telemetry {idA}: {Show(odTel)}");
-        Check(odTel is { Completed: 2, PrefillTokensPerSecond: > 0, DecodeTokensPerSecond: > 0, TimeToFirstTokenMs: > 0 } && Consistent(odTel, odServed),
-            $"OnDemand: a served request gives prefill, decode and ttft > 0 that agree with its own timings, completed 1 -> 2 ({Show(odTel)})");
+        Console.WriteLine($"  OnDemand telemetry {idA}: {Show(odTel)}; {ShowStats(passStats)}");
+        Check(odTel is { Completed: 2, PrefillTokensPerSecond: > 0, DecodeTokensPerSecond: > 0, TimeToFirstTokenMs: > 0 } && FromStats(odTel, passStats, odServed),
+            $"OnDemand: a served request's prefill, decode and ttft are its engine GenerationStats exactly (first delta above ttft), completed 1 -> 2 ({Show(odTel)}; {ShowStats(passStats)})");
 
         // ---- Load(A), then a chat for A gives the OnDemand greedy text; the resident bytes are DeviceBytes
         await registry.SetModeAsync(ResidencyMode.Managed);
@@ -125,22 +142,36 @@ internal static class HiveChecks
         long bytes = registry.GetState().Resident.FirstOrDefault(r => r.Id == idA)?.Bytes ?? -1;
         Check(bytes > 0 && bytes == said, $"the resident bytes are LoadedModel.DeviceBytes ({bytes} vs {said})");
         Check(said <= grew && said >= 0.9 * grew, $"DeviceBytes is within 10 % of what the load allocated, never more ({said} of {grew}, {100.0 * said / Math.Max(1, grew):F1} %)");
+        // red pair of the empty-budget check above (Estimate before modelA ever loaded): the same candidate is now the residency's measured size
+        var fitLoaded = await registry.CanFitAsync(refA);
+        long knownA = residency.KnownSizes.GetValueOrDefault("chat:" + idA);
+        Check(fitLoaded is { BytesSource: AiHiveFitBytesSource.Measured, Resident: true } && fitLoaded.Id == idA && fitLoaded.Bytes == knownA && fitLoaded.Bytes >= said,
+            $"CanFit after a load: the bytes are the measured size (KnownSizes {knownA}, DeviceBytes {said}) and it reports resident ({fitLoaded})");
         var managed = await chat.ChatAsync(Ask(modelA));
         Console.WriteLine($"  Managed {modelA}: \"{managed.Text}\" ({managed.GeneratedTokens} tokens)");
         Check(managed.Text == onDemand.Text && managed.GeneratedTokens == onDemand.GeneratedTokens, "after Load(A) a chat for A is served with the OnDemand greedy text");
 
         // ---- Telemetry in Managed mode: a new load starts over (its OnDemand numbers above are gone), then counts and averages each served pass
         var mWarm = Tel(idA);
-        Check(mWarm is { Completed: 1, DecodeTokensPerSecond: null, TimeToFirstTokenMs: null },
+        Check(mWarm is { Completed: 1, DecodeTokensPerSecond: null, TimeToFirstTokenMs: null, TimeToFirstDeltaMs: null },
             $"Managed: the reloaded model's telemetry started over (OnDemand had 2 passes) and the warm-up pass is counted, not averaged ({Show(mWarm)})");
         var served1 = await chat.ChatAsync(Ask(modelA, question: "Name two planets."));
         var t1 = Tel(idA);
-        Console.WriteLine($"  Managed telemetry {idA}: {Show(t1)}");
-        Check(t1 is { Completed: 2, PrefillTokensPerSecond: > 0, DecodeTokensPerSecond: > 0, TimeToFirstTokenMs: > 0 } && Consistent(t1, served1),
-            $"Managed: a served request gives prefill, decode and ttft > 0 that agree with its own timings, completed 1 -> 2 ({Show(t1)})");
+        var s1 = passStats;
+        Console.WriteLine($"  Managed telemetry {idA}: {Show(t1)}; {ShowStats(s1)}");
+        Check(t1 is { Completed: 2, PrefillTokensPerSecond: > 0, DecodeTokensPerSecond: > 0, TimeToFirstTokenMs: > 0 } && FromStats(t1, s1, served1),
+            $"Managed: a served request's prefill, decode and ttft are its engine GenerationStats exactly (first delta above ttft), completed 1 -> 2 ({Show(t1)}; {ShowStats(s1)})");
         await chat.ChatAsync(Ask(modelA, question: "Name a large ocean."));
         var t2 = Tel(idA);
+        var s2 = passStats;
         Check(t2 is { Completed: 3, DecodeTokensPerSecond: > 0 }, $"the next served request increments completed to 3 ({Show(t2)})");
+        // the second averaged pass blends its own stats in at alpha 0.3: avg + 0.3 * (sample - avg), the same doubles in the same order, so exactly equal
+        double? Ewma(double? avg, double sample) => avg + AiModelTelemetry.SmoothingFactor * (sample - avg);
+        Check(s2 != null && t1 != null && t2 != null && s2.DecodeTokensPerSecond > 0 && s2.PrefillTokensPerSecond > 0
+            && t2.DecodeTokensPerSecond == Ewma(t1.DecodeTokensPerSecond, s2.DecodeTokensPerSecond)
+            && t2.PrefillTokensPerSecond == Ewma(t1.PrefillTokensPerSecond, s2.PrefillTokensPerSecond)
+            && t2.TimeToFirstTokenMs == Ewma(t1.TimeToFirstTokenMs, s2.TimeToFirstTokenMs),
+            $"the next pass's engine stats are averaged in at alpha 0.3 ({Show(t2)}; {ShowStats(s2)})");
         Check(Res(idA)?.QueueDepth == 0 && registry.GetState().QueueDepth == 0,
             $"idle: the model's queue depth is 0 (model {Res(idA)?.QueueDepth}, total {registry.GetState().QueueDepth}; the Drain checks below see it at 1 with a queued request)");
 
@@ -161,7 +192,7 @@ internal static class HiveChecks
         // ---- Pin survives a residency budget squeeze (and only the pin: unpinned, the same squeeze drops it)
         await registry.LoadAsync(refA);
         var reloaded = Tel(idA);
-        Check(reloaded is { Completed: 0, PrefillTokensPerSecond: null, DecodeTokensPerSecond: null, TimeToFirstTokenMs: null },
+        Check(reloaded is { Completed: 0, PrefillTokensPerSecond: null, DecodeTokensPerSecond: null, TimeToFirstTokenMs: null, TimeToFirstDeltaMs: null },
             $"telemetry resets after Unload / Load: completed 0 and no rates (it was {t2?.Completed} with rates before the Unload) ({Show(reloaded)})");
         await registry.PinAsync(refA);
         await registry.LoadAsync(refB);
@@ -182,6 +213,29 @@ internal static class HiveChecks
             // 343 MB, allocated 2874 MB, an idle 2187 MB model, nothing dropped; reported to ML). The test is about pinning.
             residency.ReserveBytes = 1 << 20;
             long Held() => acc.AllocatedDeviceBytes - acc.ReclaimableDeviceBytes();
+
+            // CanFit under a squeeze that needs a drop: A pinned, B idle. The candidate (A + the fixture adapter, never loaded here: the provider's estimate E)
+            // gets a budget with less room than E + reserve beside what is held, and more once idle B is dropped; pinned A never counts as droppable.
+            // The idle pools go back first: a budget under what is allocated reads 0 free in ILGPU (max(0, budget - allocated)), and the room below would be wrong.
+            await acc.SynchronizeAsync();
+            acc.ReclaimDeviceMemory(acc.ReclaimableDeviceBytes());
+            var squeezeRef = new ModelRef(modelA, new[] { new AdapterRef(fixture, 1f) });
+            long estimate = await registry.Provider.EstimateDeviceBytesAsync(idA, 8192);
+            long idleB = registry.GetState().Resident.FirstOrDefault(r => r.Id == idB)?.Bytes ?? 0;
+            long room = estimate + residency.ReserveBytes - Math.Min(idleB, estimate) / 2;   // < E + reserve, and room + idleB >= E + reserve
+            long reclaimable = acc.ReclaimableDeviceBytes();
+            residency.BudgetBytes = Held() + room;
+            var squeezed = await registry.CanFitAsync(squeezeRef);
+            var squeezedState = registry.GetState();
+            Console.WriteLine($"  CanFit squeeze: estimate {estimate >> 20} MB, idle B {idleB >> 20} MB, room {room >> 20} MB, reclaimable {reclaimable >> 20} MB: {squeezed}");
+            Check(estimate > 0 && idleB > 0 && reclaimable < room && squeezed is { Fits: true, FitsWithoutDropping: false, BytesSource: AiHiveFitBytesSource.Estimate, Resident: false }
+                && squeezed.Bytes == estimate && squeezed.DroppableBytes == idleB && squeezedState.DroppableBytes == idleB,
+                $"CanFit under a squeeze: a model that needs idle B dropped Fits and not FitsWithoutDropping, and only idle B is droppable (pinned A is not) ({squeezed}; state droppable {squeezedState.DroppableBytes})");
+            residency.BudgetBytes = Held() + estimate + residency.ReserveBytes + (1 << 20);
+            var roomy = await registry.CanFitAsync(squeezeRef);
+            Check(roomy is { Fits: true, FitsWithoutDropping: true }, $"red-check: with room for it beside what is held, the same candidate fits without dropping ({roomy})");
+            Check(Resident(idA) && Resident(idB), "CanFit dropped nothing (A and B still resident)");
+
             residency.BudgetBytes = Math.Max(1, Held() - bytesB - bytesA / 2 + residency.ReserveBytes);
             void Diag(string when) => Console.WriteLine($"[hive-test] {when}: budget {residency.BudgetBytes >> 20} MB, allocated {acc.AllocatedDeviceBytes >> 20} MB, " +
                 $"reclaimable {acc.ReclaimableDeviceBytes() >> 20} MB, reserve {residency.ReserveBytes >> 20} MB, resident [" +
@@ -325,6 +379,87 @@ internal static class HiveChecks
 
         Console.WriteLine($"RESULTS: Failed: {failures}");
         return failures;
+    }
+
+    /// <summary>`hive-unit [model]`: the model-free CanFit checks alone (CPU accelerator; the estimate is read from the GGUF header, nothing loads, no GPU).</summary>
+    public static async Task<int> RunUnitAsync(string[] args)
+    {
+        var model = args.Length > 1 ? args[1] : "smollm2:360m-instruct-q8_0";
+        using var context = MLContext.Create().ToContext();
+        using var acc = MLContext.CreateCpuAccelerator(context);
+        Console.WriteLine($"accelerator: {acc.Name} ({acc.AcceleratorType}), model {model}");
+        await using var residency = new ModelResidency(acc) { Log = Console.WriteLine };
+        await using var registry = new ModelRegistry(new OllamaCacheModelProvider(new OllamaModelStore()), acc, 8192, residency);
+        var router = new AiApiRouter(new AiChatEngine(registry));
+        int failures = await CanFitEmptyChecksAsync(registry, residency, acc, router, model, 8192);
+        bool nothing = registry.GetState().Resident.Count == 0 && registry.LoadGeneration == 0;
+        Console.WriteLine($"TEST: unit: nothing was loaded|{(nothing ? "PASS" : "FAIL")}");
+        if (!nothing) failures++;
+        Console.WriteLine($"RESULTS: Failed: {failures}");
+        return failures;
+    }
+
+    /// <summary>
+    /// CanFit on an empty budget, before <paramref name="model"/> ever loaded on this registry (nothing of this registry resident): it Fits without dropping for
+    /// a budget of twice the provider's estimate beside what is held, with that estimate as its bytes (source Estimate); red-check: a budget of half the estimate
+    /// does not fit (nothing to drop). GET /ai/hive/canfit answers the same, its errors are 400 / 404, and GET /ai/hive/state carries the budget figures. The
+    /// residency's budget and reserve are restored. Returns the failures.
+    /// </summary>
+    private static async Task<int> CanFitEmptyChecksAsync(ModelRegistry registry, ModelResidency residency, Accelerator acc, AiApiRouter router, string model, int maxSeqLen)
+    {
+        int failures = 0;
+        void Check(bool ok, string what) { Console.WriteLine($"TEST: {what}|{(ok ? "PASS" : "FAIL")}"); if (!ok) failures++; }
+        string id = await registry.Provider.ResolveAsync(model) ?? throw new FileNotFoundException(model);
+        long estimate = await registry.Provider.EstimateDeviceBytesAsync(id, maxSeqLen);
+        var candidate = new ModelRef(model);
+        long? oldBudget = residency.BudgetBytes;
+        long oldReserve = residency.ReserveBytes;
+        try
+        {
+            long Held() => acc.AllocatedDeviceBytes - acc.ReclaimableDeviceBytes();
+            Check(registry.GetState().Resident.Count == 0 && !residency.KnownSizes.ContainsKey("chat:" + id) && estimate > 0,
+                $"CanFit setup: nothing resident, {id} never loaded here, the provider estimates {estimate >> 20} MB");
+            residency.BudgetBytes = Held() + residency.ReserveBytes + 2 * estimate;
+            var fit = await registry.CanFitAsync(candidate);
+            Console.WriteLine($"  CanFit empty budget ({residency.BudgetBytes >> 20} MB, held {Held() >> 20} MB): {fit}");
+            Check(fit is { Fits: true, FitsWithoutDropping: true, BytesSource: AiHiveFitBytesSource.Estimate, Resident: false, DroppableBytes: 0 }
+                && fit.Id == id && fit.Bytes == estimate && fit.FreeBytes >= 0,
+                $"CanFit says Fits (without dropping) for {model} on an empty budget of twice its estimate, assuming the provider's estimate ({fit})");
+
+            var tr = await RouteGetAsync(router, "/ai/hive/canfit?model=" + Uri.EscapeDataString(model));
+            Check(tr.Status == 200 && tr.Json is { } j && j.GetProperty("id").GetString() == id && j.GetProperty("bytes").GetInt64() == estimate
+                && j.GetProperty("bytesSource").GetString() == "Estimate" && j.GetProperty("fits").GetBoolean() && j.GetProperty("fitsWithoutDropping").GetBoolean()
+                && !j.GetProperty("resident").GetBoolean() && j.GetProperty("freeBytes").GetInt64() == fit.FreeBytes,
+                $"GET /ai/hive/canfit?model= answers the same fit (status {tr.Status}, {tr.Body})");
+            var st = await RouteGetAsync(router, "/ai/hive/state");
+            var room = residency.CanFit(0);
+            Check(st.Status == 200 && st.Json is { } sj && sj.GetProperty("budgetBytes").GetInt64() == residency.BudgetBytes
+                && sj.GetProperty("reserveBytes").GetInt64() == residency.ReserveBytes && sj.GetProperty("freeBytes").GetInt64() == room.FreeBytes
+                && sj.GetProperty("reclaimableBytes").GetInt64() == room.ReclaimableBytes && sj.GetProperty("droppableBytes").GetInt64() == 0,
+                $"GET /ai/hive/state carries the residency budget figures (budget, reserve, free, reclaimable, droppable) (status {st.Status}, {st.Body})");
+
+            residency.BudgetBytes = Held() + residency.ReserveBytes + estimate / 2;
+            var tight = await registry.CanFitAsync(candidate);
+            Check(tight is { Fits: false, FitsWithoutDropping: false, DroppableBytes: 0 } && tight.Bytes == estimate,
+                $"red-check: on a budget of half its estimate it does not fit, and there is nothing to drop ({tight})");
+
+            var noModel = await RouteGetAsync(router, "/ai/hive/canfit");
+            var unknown = await RouteGetAsync(router, "/ai/hive/canfit?model=no-such-model-spawndev:404");
+            var strengthAlone = await RouteGetAsync(router, "/ai/hive/canfit?model=" + Uri.EscapeDataString(model) + "&strength=0.5");
+            var noAdapter = await RouteGetAsync(router, "/ai/hive/canfit?model=" + Uri.EscapeDataString(model) + "&adapter=no-such-adapter&strength=0.5");
+            Check(noModel.Status == 400 && unknown.Status == 404 && strengthAlone.Status == 400 && noAdapter.Status == 404,
+                $"GET /ai/hive/canfit errors: no model 400 ({noModel.Status}), an unknown model 404 ({unknown.Status}), strength without adapter 400 ({strengthAlone.Status}), " +
+                $"an unknown adapter 404 ({noAdapter.Status}: {noAdapter.Body})");
+        }
+        finally { residency.BudgetBytes = oldBudget; residency.ReserveBytes = oldReserve; }
+        return failures;
+    }
+
+    private static async Task<RecordingTransport> RouteGetAsync(AiApiRouter router, string pathAndQuery)
+    {
+        var tr = new RecordingTransport();
+        await router.TryHandleAsync("GET", pathAndQuery, null, tr);   // an unhandled route leaves Status 0, which every check refuses
+        return tr;
     }
 
     private static async Task<bool> WaitUntilAsync(Func<bool> condition, TimeSpan timeout)

@@ -39,10 +39,16 @@ public sealed record AiHiveResidentModel(string Id, long Bytes, int Leases, int 
 /// <see cref="Completed"/> but not averaged. Null = no sample yet.
 /// </summary>
 /// <param name="Completed">Generation passes completed on this load (one per model call: a tool-calling turn counts each round; a cancelled pass is not counted).</param>
-/// <param name="PrefillTokensPerSecond">Prompt tokens prefilled (the prompt minus the reused KV prefix) per second of prefill: decoder call to its first text delta.</param>
-/// <param name="DecodeTokensPerSecond">(generated tokens - 1) per second from the first text delta to the decoder's return: the strict per-step decode rate.</param>
-/// <param name="TimeToFirstTokenMs">From the moment the request holds the model and the decode gate (queue wait and any load excluded) to its first text delta: templating + prefill + first sample.</param>
-public sealed record AiModelTelemetry(int Completed, double? PrefillTokensPerSecond, double? DecodeTokensPerSecond, double? TimeToFirstTokenMs)
+/// <param name="PrefillTokensPerSecond">The engine's prefill rate (SpawnDev.ILGPU.ML <c>GenerationStats.PrefillTokensPerSecond</c>, measured inside the GGUF engine): prompt
+/// tokens prefilled (the prompt minus the reused KV prefix) per second of <see cref="TimeToFirstTokenMs"/>.</param>
+/// <param name="DecodeTokensPerSecond">The engine's decode rate (<c>GenerationStats.DecodeTokensPerSecond</c>): (generated tokens - 1) per second from the first token to the
+/// last, both as known on the host: the strict per-step decode rate.</param>
+/// <param name="TimeToFirstTokenMs">The engine's time to first token (<c>GenerationStats.TimeToFirstTokenMs</c>): from the decoder call until the first token was known on the
+/// host (the prefill and the first sampling step). The engine's clock alone: no chat template, no queue wait, no load.</param>
+/// <param name="TimeToFirstDeltaMs">What a client waits once its request holds the model and the decode gate (queue wait and any load excluded) until the first text delta:
+/// the chat template and tokenization, then the engine's <see cref="TimeToFirstTokenMs"/>, then any text the detokenizer held back (a partial UTF-8 character, a
+/// possible stop string). Measured by the chat engine around the decoder call, so never less than the engine's number.</param>
+public sealed record AiModelTelemetry(int Completed, double? PrefillTokensPerSecond, double? DecodeTokensPerSecond, double? TimeToFirstTokenMs, double? TimeToFirstDeltaMs)
 {
     /// <summary>The EWMA weight of the newest sample.</summary>
     public const double SmoothingFactor = 0.3;
@@ -52,6 +58,20 @@ public sealed record AiModelTelemetry(int Completed, double? PrefillTokensPerSec
 /// What the hive planner reads: the mode, assigned and resident models with their bytes and leases, the queue (requests waiting on the decode gate),
 /// the requests in flight, whether the registry is draining or drained, and the residency budget.
 /// </summary>
+/// <param name="Mode">Who decides the resident chat models.</param>
+/// <param name="Assigned">Managed mode's assignments (empty in OnDemand mode).</param>
+/// <param name="Resident">The chat models on the device now, with their telemetry.</param>
+/// <param name="ResidentBytes">What they hold on the device, summed.</param>
+/// <param name="QueueDepth">Requests waiting on the decode gate, every model.</param>
+/// <param name="Active">Requests between their acquire and their lease end (queued ones included).</param>
+/// <param name="Draining">New requests are refused (503).</param>
+/// <param name="Drained">Draining and nothing in flight.</param>
+/// <param name="BudgetBytes">The residency's budget (<see cref="ModelResidency.BudgetBytes"/>), null = none set.</param>
+/// <param name="ReserveBytes">Kept free beyond a model's own bytes (<see cref="ModelResidency.ReserveBytes"/>).</param>
+/// <param name="FreeBytes">Free bytes as the residency places a model (<see cref="ModelFit.FreeBytes"/>: the device's answer within the budget, less the loads in flight);
+/// null when the device cannot say and no budget is set (nothing limits a load then).</param>
+/// <param name="ReclaimableBytes">Idle pool scratch the device would give back before dropping a model (<see cref="ModelFit.ReclaimableBytes"/>).</param>
+/// <param name="DroppableBytes">Bytes of idle kept models (no lease, not pinned) the residency would drop for room, every kind sharing it (<see cref="ModelFit.DroppableBytes"/>).</param>
 public sealed record AiHiveState(
     ResidencyMode Mode,
     IReadOnlyList<AiHiveAssignment> Assigned,
@@ -63,7 +83,42 @@ public sealed record AiHiveState(
     bool Drained,
     long? BudgetBytes,
     long ReserveBytes,
-    long? FreeBytes);
+    long? FreeBytes,
+    long ReclaimableBytes,
+    long DroppableBytes);
+
+/// <summary>Where <see cref="AiHiveFit.Bytes"/> came from.</summary>
+[System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter<AiHiveFitBytesSource>))]
+public enum AiHiveFitBytesSource
+{
+    /// <summary>Measured: this residency key loaded before, and <see cref="ModelResidency.KnownSizes"/> holds the largest <see cref="LoadedModel.DeviceBytes"/> it was measured at (IDeviceSized).</summary>
+    Measured,
+    /// <summary>The provider's estimate (<see cref="IAiModelProvider.EstimateDeviceBytesAsync"/>: GGUF file size + KV cache at the registry's max sequence length), what a first
+    /// load makes room for. It is the base model's: a LoRA adapter's own device bytes are not in it.</summary>
+    Estimate,
+    /// <summary>No size from the provider: <see cref="ModelResidency.UnknownSizeBytes"/>, which a load of unknown size makes room for.</summary>
+    UnknownSizeBytes,
+    /// <summary>No size from the provider and no UnknownSizeBytes: the largest size the residency has measured, which a load of unknown size makes room for.</summary>
+    LargestKnown,
+    /// <summary>Nothing to go by (0 bytes assumed): the residency would drop every idle model before such a load, so <see cref="AiHiveFit.Fits"/> says little.</summary>
+    Unknown,
+}
+
+/// <summary>
+/// Would a candidate model fit on this server now, before anything loads (<see cref="ModelRegistry.CanFitAsync"/>, GET /ai/hive/canfit): SpawnDev.ILGPU.ML's
+/// <see cref="ModelResidency.CanFit"/> for the bytes the registry would make room for at that model's load, and where that number came from.
+/// </summary>
+/// <param name="Id">The assignment id the candidate would have (model, or model + adapter @ strength).</param>
+/// <param name="Bytes">The bytes assumed for it (see <paramref name="BytesSource"/>).</param>
+/// <param name="BytesSource">Where <paramref name="Bytes"/> came from.</param>
+/// <param name="Resident">The candidate is already on the device under this id (the fit is then for a second copy's bytes, and nothing needs to load).</param>
+/// <param name="Fits">It fits, counting the idle kept models that would be dropped for it (<see cref="ModelFit.Fits"/>).</param>
+/// <param name="FitsWithoutDropping">It fits in what is free plus idle pool scratch, without dropping a model (<see cref="ModelFit.FitsWithoutDropping"/>).</param>
+/// <param name="FreeBytes">Free bytes within the budget (<see cref="ModelFit.FreeBytes"/>; -1 = the device cannot say and no budget is set, which answers Fits).</param>
+/// <param name="ReclaimableBytes">Idle pool scratch the device would give back first (<see cref="ModelFit.ReclaimableBytes"/>).</param>
+/// <param name="DroppableBytes">Bytes of idle kept models that would be dropped, least recently used first (<see cref="ModelFit.DroppableBytes"/>; pinned and leased never count).</param>
+public sealed record AiHiveFit(string Id, long Bytes, AiHiveFitBytesSource BytesSource, bool Resident, bool Fits, bool FitsWithoutDropping, long FreeBytes,
+    long ReclaimableBytes, long DroppableBytes);
 
 /// <summary>
 /// A Managed-mode request for a model that is not assigned to this server, or is assigned and not resident (evicted, still loading, unloading).
@@ -264,8 +319,34 @@ public sealed partial class ModelRegistry
             }).ToList();
         bool draining; int active;
         lock (_drainLock) { draining = _draining; active = _active; }
+        var room = _residency.CanFit(0);   // the residency's own figures (budget-aware free, idle scratch, idle droppable models), as a load would see them
         return new AiHiveState(_mode, assigned, resident, resident.Sum(r => r.Bytes), Volatile.Read(ref _waiting), active, draining, draining && active == 0,
-            _residency.BudgetBytes, _residency.ReserveBytes, _accelerator.TryGetFreeMemory(out long free) ? free : null);
+            _residency.BudgetBytes, _residency.ReserveBytes, room.FreeBytes >= 0 ? room.FreeBytes : null, room.ReclaimableBytes, room.DroppableBytes);
+    }
+
+    /// <summary>
+    /// Would <paramref name="model"/> fit on this server now, before anything loads (the planner places without trial loads): SpawnDev.ILGPU.ML's
+    /// <see cref="ModelResidency.CanFit"/> for the bytes this registry would make room for at that model's load: its measured size (IDeviceSized,
+    /// <see cref="LoadedModel.DeviceBytes"/>) when its residency key has loaded before, else the provider's estimate. Any mode; nothing loads, nothing is
+    /// assigned or dropped. Throws <see cref="FileNotFoundException"/> for a model the provider does not serve or an adapter that is neither registered
+    /// (<see cref="RegisterAdapter"/>) nor a directory, <see cref="NotSupportedException"/> for more than one adapter.
+    /// </summary>
+    public async Task<AiHiveFit> CanFitAsync(ModelRef model, CancellationToken ct = default)
+    {
+        var (key, id, canonical) = await ResolveRefAsync(model, ct).ConfigureAwait(false);
+        if (model.Adapters is { Count: 1 } adapters)
+        {
+            // what ReadAdapter would refuse at the load, without reading the adapter's tensors
+            string nameOrPath = adapters[0].NameOrPath;
+            bool named;
+            lock (_namedAdapters) named = _namedAdapters.ContainsKey(nameOrPath);
+            if (!named && !Directory.Exists(Path.GetFullPath(nameOrPath)))
+                throw new FileNotFoundException($"Adapter '{nameOrPath}' is neither a registered adapter name nor a PEFT adapter directory.");
+        }
+        var (bytes, source) = await LoadSizeAsync(key, canonical, ct).ConfigureAwait(false);
+        var fit = _residency.CanFit(bytes);
+        bool resident = _residency.Resident.Any(r => r.Key == key);
+        return new AiHiveFit(id, bytes, source, resident, fit.Fits, fit.FitsWithoutDropping, fit.FreeBytes, fit.ReclaimableBytes, fit.DroppableBytes);
     }
 
     /// <summary>

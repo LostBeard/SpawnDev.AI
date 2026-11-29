@@ -137,11 +137,10 @@ public sealed partial class ModelRegistry : IAsyncDisposable
         internal Lease(ModelRegistry owner, ModelLease<LoadedModel> lease) { _owner = owner; _lease = lease; _telemetry = owner.TelemetryFor(lease.Key); }
 
         /// <summary>
-        /// One finished generation pass on this lease's model, for the planner's telemetry (<see cref="AiHiveResidentModel.Telemetry"/>). The times are
-        /// what the engine already measured around the decoder call (no GPU sync, nothing on the decode loop): see <see cref="ModelTelemetry.Record"/>.
+        /// One finished generation pass on this lease's model, for the planner's telemetry (<see cref="AiHiveResidentModel.Telemetry"/>): the engine's own
+        /// <see cref="GenerationResult.Stats"/> and the chat engine's time to the first text delta (no GPU sync, nothing on the decode loop): see <see cref="ModelTelemetry.Record"/>.
         /// </summary>
-        internal void RecordPass(int prefilledTokens, double? prefillMs, int generatedTokens, double? decodeMs, double? timeToFirstTokenMs)
-            => _telemetry?.Record(prefilledTokens, prefillMs, generatedTokens, decodeMs, timeToFirstTokenMs);
+        internal void RecordPass(GenerationStats? stats, double? timeToFirstDeltaMs) => _telemetry?.Record(stats, timeToFirstDeltaMs);
 
         /// <summary>Ends the lease, then releases the gate. A model unloaded while this lease used it (<see cref="UnloadAsync"/>) is dropped here, before the next request runs.</summary>
         public async ValueTask DisposeAsync()
@@ -234,8 +233,22 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     // when known, else the provider's estimate (GGUF file size + KV cache at the max sequence length).
     private async Task<long> ExpectedBytesAsync(string key, string canonical, CancellationToken ct)
     {
-        if (_residency.KnownSizes.TryGetValue(key, out long known) && known > 0) return 0;
-        return Math.Max(0, await _provider.EstimateDeviceBytesAsync(canonical, _maxSeqLen, ct).ConfigureAwait(false));
+        var (bytes, source) = await LoadSizeAsync(key, canonical, ct).ConfigureAwait(false);
+        return source == AiHiveFitBytesSource.Estimate ? bytes : 0;
+    }
+
+    // The bytes a load of `key` makes room for, and where the number comes from (CanFitAsync reports both): the residency's measured size of the key
+    // (IDeviceSized, the largest it was measured at) when it loaded before, else the provider's estimate, else what ModelResidency assumes for a load of
+    // unknown size (UnknownSizeBytes, else the largest size it measured). ExpectedBytesAsync passes only the estimate on: the residency applies the rest itself.
+    private async Task<(long Bytes, AiHiveFitBytesSource Source)> LoadSizeAsync(string key, string canonical, CancellationToken ct)
+    {
+        var known = _residency.KnownSizes;
+        if (known.TryGetValue(key, out long measured) && measured > 0) return (measured, AiHiveFitBytesSource.Measured);
+        long estimate = await _provider.EstimateDeviceBytesAsync(canonical, _maxSeqLen, ct).ConfigureAwait(false);
+        if (estimate > 0) return (estimate, AiHiveFitBytesSource.Estimate);
+        if (_residency.UnknownSizeBytes is long unknown) return (unknown, AiHiveFitBytesSource.UnknownSizeBytes);
+        long largest = known.Count > 0 ? known.Values.Max() : 0;
+        return largest > 0 ? (largest, AiHiveFitBytesSource.LargestKnown) : (0, AiHiveFitBytesSource.Unknown);
     }
 
     // The decode gate, counted as a waiter of `key` while it waits (the queue depth, in total and per model).

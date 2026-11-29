@@ -76,6 +76,10 @@ public sealed class AiApiRouter
     public async Task<bool> TryHandleAsync(string method, string path, JsonElement? body, IAiServerTransport t)
     {
         method = method.ToUpperInvariant();
+        // A query string (GET /ai/hive/canfit?model=...): the HTTP host passes it after the path, a frame transport as the peer sent it.
+        string query = "";
+        int q = path.IndexOf('?');
+        if (q >= 0) { query = path[(q + 1)..]; path = path[..q]; }
         path = path.TrimEnd('/');
         if (path.Length == 0) path = "/";
 
@@ -93,6 +97,7 @@ public sealed class AiApiRouter
             case ("POST", "/v1/messages"): await ChatRoute(Body(body), t, Protocol.Anthropic, tt => RefusalsAsBadRequest(tt, Protocol.Anthropic, ttt => V1Messages(Body(body), ttt))); return true;
             case ("POST", "/v1/messages/count_tokens"): await ChatRoute(Body(body), t, Protocol.Anthropic, tt => V1CountTokens(Body(body), tt)); return true;
             case ("GET", "/ai/hive/state"): await t.WriteJsonAsync(200, _engine.Registry.GetState()); return true;
+            case ("GET", "/ai/hive/canfit"): await HiveCanFit(query, t); return true;
             case ("POST", _) when path.StartsWith("/ai/hive/", StringComparison.Ordinal): return await HiveRoute(path["/ai/hive/".Length..], Body(body), t);
             case ("POST", "/v1/images/generations") when Images != null: await V1ImagesGenerations(Body(body), t); return true;
             case ("POST", "/mcp") when Tools != null: await Mcp(Body(body), t); return true;
@@ -440,6 +445,46 @@ public sealed class AiApiRouter
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or NotSupportedException)
         { await t.WriteJsonAsync(400, new { error = ex.Message }); }
         return true;
+    }
+
+    /// <summary>
+    /// GET /ai/hive/canfit?model=qwen3:1.7b[&amp;adapter=name-or-dir[&amp;strength=0.5]]: would that model fit on this server now, before anything loads
+    /// (<see cref="ModelRegistry.CanFitAsync"/>, any mode). 200 <see cref="AiHiveFit"/>: <c>{ id, bytes, bytesSource, resident, fits, fitsWithoutDropping,
+    /// freeBytes, reclaimableBytes, droppableBytes }</c>. 400 a missing model, a strength without an adapter or one that is not a number; 404 a model or adapter the
+    /// server does not know; both <c>{ "error": message }</c>.
+    /// </summary>
+    private async Task HiveCanFit(string query, IAiServerTransport t)
+    {
+        try
+        {
+            var args = ParseQuery(query);
+            string model = args.GetValueOrDefault("model") is { Length: > 0 } m ? m : throw new ArgumentException("query needs 'model' (GET /ai/hive/canfit?model=name[&adapter=name-or-dir&strength=1])");
+            string? adapter = args.GetValueOrDefault("adapter");
+            float strength = 1f;
+            if (args.GetValueOrDefault("strength") is { } s)
+            {
+                if (string.IsNullOrEmpty(adapter)) throw new ArgumentException("'strength' needs 'adapter'");
+                if (!float.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out strength) || !float.IsFinite(strength))
+                    throw new ArgumentException($"'strength' must be a number (got '{s}')");
+            }
+            var modelRef = new ModelRef(model, string.IsNullOrEmpty(adapter) ? null : new[] { new AdapterRef(adapter, strength) });
+            await t.WriteJsonAsync(200, await _engine.Registry.CanFitAsync(modelRef, t.Aborted));
+        }
+        catch (FileNotFoundException ex) { await t.WriteJsonAsync(404, new { error = ex.Message }); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException) { await t.WriteJsonAsync(400, new { error = ex.Message }); }
+    }
+
+    // A URL query (no leading '?'): name=value pairs split on '&', percent-decoded with '+' as a space; a repeated name keeps its last value.
+    private static Dictionary<string, string> ParseQuery(string query)
+    {
+        var args = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var pair in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq = pair.IndexOf('=');
+            static string Decode(string s) => Uri.UnescapeDataString(s.Replace('+', ' '));
+            args[Decode(eq < 0 ? pair : pair[..eq])] = eq < 0 ? "" : Decode(pair[(eq + 1)..]);
+        }
+        return args;
     }
 
     private static ModelRef ReadModelRef(JsonElement req)
