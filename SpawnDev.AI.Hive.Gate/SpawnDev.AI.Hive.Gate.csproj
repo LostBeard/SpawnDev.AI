@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-	<!-- The hive-over-Swarm gates (`hive-swarm-test`, `hive-swarm-unit`). A separate console app, NOT a ServerHost subcommand: ServerHost is in the
+	<!-- The hive-over-Swarm gates (`hive-swarm-test`, `hive-swarm-unit`, `hive-m1-test`). A separate console app, NOT a ServerHost subcommand: ServerHost is in the
 	     Server release gate's cold nuget.org-only restore, and SpawnDev.AI.Hive pulls SpawnDev.Swarm / SpawnDev.RTC 2.5.0 from the local feed only. -->
 	<PropertyGroup>
 		<TargetFramework>net10.0</TargetFramework>
@@ -17,6 +17,16 @@
 	<ItemGroup>
 		<!-- Same as ServerHost: the newest ILGPU, not the floor SpawnDev.ILGPU.ML asks for. -->
 		<PackageReference Include="SpawnDev.ILGPU" Version="5.4.58" />
+	</ItemGroup>
+
+	<!-- hive-m1-test (HiveM1Gate.cs): this process is the desktop hive host, and it also serves the published demo, the WebTorrent-protocol tracker
+	     (SpawnDev.RTC.Server's UseRtcSignaling, as SpawnDev.Swarm's PlaywrightMultiTest mounts it) and the gate's control endpoints on one loopback
+	     Kestrel, and drives installed Chrome with Playwright. RTC.Server is local-feed only, like Swarm: this project is never in a nuget.org-only restore. -->
+	<ItemGroup>
+		<FrameworkReference Include="Microsoft.AspNetCore.App" />
+		<PackageReference Include="SpawnDev.RTC.Server" Version="2.5.0-local.2" />
+		<!-- Pinned to what SpawnDev.AI.TestRunner resolves today (its 1.* floats). -->
+		<PackageReference Include="Microsoft.Playwright" Version="1.65.1" />
 	</ItemGroup>
 
 </Project>

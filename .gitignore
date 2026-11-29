@@ -389,3 +389,7 @@ pmt_*.pid
 
 # DA3 divergence-hunt reference capture (offline-generated artifact, ~2-7MB)
 SpawnDev.ILGPU.ML.Demo/wwwroot/test-refs/
+
+# hive gate build of the demo (SpawnDev.AI.Hive.Gate hive-m1-test publishes with these intermediate/output roots)
+obj-hive/
+bin-hive/

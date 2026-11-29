@@ -33,6 +33,22 @@
 		<ProjectReference Include="..\SpawnDev.AI.Server\SpawnDev.AI.Server.csproj" />
 	</ItemGroup>
 
+	<!-- 🔴 THE HIVE GATE BUILD (SpawnDev.Hive M1), OFF unless -p:SpawnDevAIHive=true. SpawnDev.AI.Hive pulls SpawnDev.Swarm and SpawnDev.RTC 2.5.0,
+	     which exist only on the local feed (D:\users\SpawnDevPackages), and this demo's normal publish (the Pages workflow, the TestRunner, the
+	     release gate's cold nuget.org-only restore) must keep resolving from nuget.org alone. So without the property this project has NO
+	     reference to SpawnDev.AI.Hive and Tests/Hive/ is not compiled. Only SpawnDev.AI.Hive.Gate (`hive-m1-test`) sets it, and with it the
+	     repo's Directory.Build.props moves every project's intermediate and output roots to obj-hive/ and bin-hive/, so the normal
+	     obj/project.assets.json never sees the local-feed packages either. -->
+	<ItemGroup Condition="'$(SpawnDevAIHive)' != 'true'">
+		<Compile Remove="Tests\Hive\**" />
+	</ItemGroup>
+	<ItemGroup Condition="'$(SpawnDevAIHive)' == 'true'">
+		<ProjectReference Include="..\SpawnDev.AI.Hive\SpawnDev.AI.Hive.csproj" />
+	</ItemGroup>
+	<PropertyGroup Condition="'$(SpawnDevAIHive)' == 'true'">
+		<DefineConstants>$(DefineConstants);SPAWNDEV_AI_HIVE</DefineConstants>
+	</PropertyGroup>
+
 	<!-- 🔴 STAMP THE BUILD TIME INTO THE ASSEMBLY. A browser is the easiest place to be served a stale
 	     build - cached index.html, an old boot manifest, a CDN behind a deploy - and every one of those
 	     looks like the code being wrong. BuildStamp prints this on startup so "did my change reach the

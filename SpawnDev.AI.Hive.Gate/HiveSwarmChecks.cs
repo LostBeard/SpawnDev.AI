@@ -519,7 +519,7 @@ internal static class HiveSwarmChecks
     // ---------------------------------------------------------------------------------------------------- helpers
 
     /// <summary>The worker path: the router through AiWorkerServer.FrameTransport and the shared serving, frames in write order.</summary>
-    private static async Task<List<AiWireFrame>> DirectAsync(AiApiRouter router, string method, string path, string? body)
+    internal static async Task<List<AiWireFrame>> DirectAsync(AiApiRouter router, string method, string path, string? body)
     {
         var frames = new List<AiWireFrame>();
         var t = new AiWorkerServer.FrameTransport(json => frames.Add(AiWireFrame.FromJson(json)), CancellationToken.None);

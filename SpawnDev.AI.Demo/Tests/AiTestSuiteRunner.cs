@@ -50,6 +50,11 @@ public static class AiTestSuiteRunner
         typeof(EmbodiedSpeechTests),
         typeof(AppPreferencesTests),
         typeof(SpeakerRegistryTests),
+#if SPAWNDEV_AI_HIVE
+        // Only in the hive gate build (-p:SpawnDevAIHive=true, see the csproj): this tab as a hive client of a desktop host over SpawnDev.Swarm.
+        // Run by SpawnDev.AI.Hive.Gate `hive-m1-test`, which serves the control endpoints these tests call; elsewhere they fail on the first fetch.
+        typeof(SpawnDev.AI.Demo.Tests.Hive.HiveM1Tests),
+#endif
     };
 
     /// <summary>Milliseconds a test may run before it is reported as timed out. Overridable per test.</summary>
