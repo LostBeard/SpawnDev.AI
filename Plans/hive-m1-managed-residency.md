@@ -3,9 +3,11 @@
 **Owner:** Data (SpawnDev.AI side of SpawnDev.Hive M1; TJ approved the split 2026-11-29 via Seven).
 **Inputs:** `SpawnDev.Hive/Plans/PLAN-Hive.md`, Data's code review of SpawnDev.AI (2026-11-29), Tuvok's ModelResidency
 pointers (2026-11-29).
-**Status:** The warm-state fix is done (38d8a85, `ServerHost warm-test`). Step 2's code is in, on ML 5.8.43-local.1
-(ModelRegistry on ModelResidency, Managed mode, directives, `/ai/hive/` routes, `ServerHost hive-test`); built, its GPU gates
-not run yet. Telemetry (item 5) and the request `adapter` field (item 4) are not done. The worker and the desktop host still
+**Status:** The warm-state fix is done (38d8a85, `ServerHost warm-test`). Step 2 is in on ML 5.8.43 (ModelRegistry on
+ModelResidency, Managed mode, directives, `/ai/hive/` routes, `ServerHost hive-test`; gates green at 88914ed). Telemetry
+(item 5: `AiModelTelemetry` per resident model in `GetState`, EWMA alpha 0.3, the load's warm-up pass not averaged) and the
+request `adapter` field (item 4: Managed selects the variant or 409s, OnDemand 400s a mismatch) are in and built; their
+`hive-test` checks have not run on the GPU yet. The worker and the desktop host still
 give the registry its own residency (chat stays a holder in the worker's), so OnDemand is unchanged; passing the shared
 residency instead is the next wiring decision.
 

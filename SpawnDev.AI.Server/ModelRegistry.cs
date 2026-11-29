@@ -78,8 +78,10 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     private int _waiting;                             // callers waiting on _gate (the queue depth)
     private string? _slotKey;                         // OnDemand: the key of the one chat model; under _gate
     private long _loadGeneration;
-    // LoRA adapter per canonical model name: applied at every OnDemand load of that model and on the resident one when set.
-    private readonly Dictionary<string, (LoraAdapterSet Set, string Label)> _adapters = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, int> _waitingByKey = new(StringComparer.Ordinal);   // the same callers per model key; lock(_waitingByKey)
+    // LoRA adapter per canonical model name: applied at every OnDemand load of that model and on the resident one when set. Dir = the PEFT
+    // directory's full path when it was set from one (SetAdapterAsync(string, string?)), so a request's `adapter` field can name it by path.
+    private readonly Dictionary<string, (LoraAdapterSet Set, string Label, string? Dir)> _adapters = new(StringComparer.OrdinalIgnoreCase);
 
     public ModelRegistry(IAiModelProvider provider, Accelerator accelerator, int maxSeqLen = 8192)
         : this(provider, accelerator, maxSeqLen, null) { }
@@ -114,7 +116,7 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     public bool EnableWebGPUDecodeCapture { get; set; } = true;
 
     /// <summary>
-    /// Called at the START of every OnDemand <see cref="AcquireAsync"/> (before this registry loads/uses its model)
+    /// Called at the START of every OnDemand <see cref="AcquireAsync(string, AdapterRef?, CancellationToken)"/> (before this registry loads/uses its model)
     /// to evict the OTHER model kind (the image pipeline) from the shared GPU - one large model resident per
     /// device. Prevents the LLM + SD-Turbo co-residence OOM / WebGPU device-loss (page crash). No-op if null.
     /// Not called in Managed mode, where a request never loads.
@@ -129,9 +131,17 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     {
         private readonly ModelRegistry _owner;
         private readonly ModelLease<LoadedModel> _lease;
+        private readonly ModelTelemetry? _telemetry;   // the telemetry of the load this lease uses (a reload has a new one)
         private int _released;
         public LoadedModel Model => _lease.Model;
-        internal Lease(ModelRegistry owner, ModelLease<LoadedModel> lease) { _owner = owner; _lease = lease; }
+        internal Lease(ModelRegistry owner, ModelLease<LoadedModel> lease) { _owner = owner; _lease = lease; _telemetry = owner.TelemetryFor(lease.Key); }
+
+        /// <summary>
+        /// One finished generation pass on this lease's model, for the planner's telemetry (<see cref="AiHiveResidentModel.Telemetry"/>). The times are
+        /// what the engine already measured around the decoder call (no GPU sync, nothing on the decode loop): see <see cref="ModelTelemetry.Record"/>.
+        /// </summary>
+        internal void RecordPass(int prefilledTokens, double? prefillMs, int generatedTokens, double? decodeMs, double? timeToFirstTokenMs)
+            => _telemetry?.Record(prefilledTokens, prefillMs, generatedTokens, decodeMs, timeToFirstTokenMs);
 
         /// <summary>Ends the lease, then releases the gate. A model unloaded while this lease used it (<see cref="UnloadAsync"/>) is dropped here, before the next request runs.</summary>
         public async ValueTask DisposeAsync()
@@ -153,22 +163,35 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     /// <see cref="FileNotFoundException"/> if the provider can't serve it). Managed: only a model that is assigned and resident; otherwise
     /// <see cref="ModelNotAssignedException"/> and nothing loads. While draining (<see cref="DrainAsync"/>): <see cref="ModelDrainingException"/>.
     /// </summary>
-    public async Task<Lease> AcquireAsync(string modelName, CancellationToken ct = default)
+    public Task<Lease> AcquireAsync(string modelName, CancellationToken ct = default) => AcquireAsync(modelName, null, ct);
+
+    /// <summary>
+    /// <see cref="AcquireAsync(string, CancellationToken)"/> for a request that names the adapter it expects (the protocols' <c>adapter</c> field; null =
+    /// no expectation, exactly the overload without it). Managed: the assigned variant of the model with exactly this adapter and strength (one residency
+    /// key), else <see cref="ModelNotAssignedException"/>. OnDemand: the model runs with the registry's adapter for it
+    /// (<see cref="SetAdapterAsync(string, LoraAdapterSet?, string?, CancellationToken)"/>), never one swapped per request, so another adapter or strength
+    /// (or any adapter on a model that has none) is refused with <see cref="AdapterMismatchException"/> before anything loads.
+    /// </summary>
+    public async Task<Lease> AcquireAsync(string modelName, AdapterRef? adapter, CancellationToken ct = default)
     {
         BeginRequest();
         try
         {
-            if (Mode == ResidencyMode.Managed) return await AcquireAssignedAsync(modelName, ct).ConfigureAwait(false);
+            if (Mode == ResidencyMode.Managed) return await AcquireAssignedAsync(modelName, adapter, ct).ConfigureAwait(false);
 
             // Free the OTHER kind's GPU model (the image pipeline) BEFORE we take our gate / load - one large
             // model resident per device. Called gate-free here so it cannot deadlock against the image gate.
             if (EvictOtherKind != null) await EvictOtherKind().ConfigureAwait(false);
-            await WaitGateAsync(ct).ConfigureAwait(false);
+            // Resolved before the gate (the provider's resolve is cheap and touches no weights; Managed mode and CheckServableAsync already call it
+            // gate-free) so the wait is counted against the model's key: the planner's per-model queue depth.
+            var canonical = await _provider.ResolveAsync(modelName, ct).ConfigureAwait(false)
+                ?? throw new FileNotFoundException($"Model '{modelName}' is not available from this provider.");
+            string key = KeyPrefix + canonical;
+            await WaitGateAsync(key, ct).ConfigureAwait(false);
             try
             {
-                var canonical = await _provider.ResolveAsync(modelName, ct).ConfigureAwait(false)
-                    ?? throw new FileNotFoundException($"Model '{modelName}' is not available from this provider.");
-                string key = KeyPrefix + canonical;
+                // Under the gate: SetAdapterAsync changes the model's adapter under it, so this compares with the adapter the model runs with.
+                if (adapter != null) CheckOnDemandAdapter(modelName, canonical, adapter);
                 // The resident model: a lease, nothing else (no size estimate, no load).
                 var lease = _residency.TryAcquireResident<LoadedModel>(key, key);
                 if (lease == null)
@@ -176,8 +199,9 @@ public sealed partial class ModelRegistry : IAsyncDisposable
                     // A swap: the one resident model goes before the next one loads (nothing else holds a lease on it: leases are taken under the gate).
                     if (_slotKey != null && _slotKey != key) await _residency.ReleaseAsync(_slotKey).ConfigureAwait(false);
                     _slotKey = null;
-                    _adapters.TryGetValue(canonical, out var adapter);
-                    lease = await _residency.AcquireAsync(key, () => LoadModelAsync(canonical, adapter.Set, adapter.Label, ct),
+                    (LoraAdapterSet Set, string Label, string? Dir) current;
+                    lock (_adapters) _adapters.TryGetValue(canonical, out current);
+                    lease = await _residency.AcquireAsync(key, () => LoadModelAsync(key, canonical, current.Set, current.Label, ct),
                         await ExpectedBytesAsync(key, canonical, ct).ConfigureAwait(false), key).ConfigureAwait(false);
                 }
                 _slotKey = key;
@@ -196,11 +220,12 @@ public sealed partial class ModelRegistry : IAsyncDisposable
         }
     }
 
-    // The loader delegate ModelResidency runs (once per key; a failure leaves nothing behind).
-    private async Task<LoadedModel> LoadModelAsync(string canonical, LoraAdapterSet? adapter, string? label, CancellationToken ct)
+    // The loader delegate ModelResidency runs (once per key; a failure leaves nothing behind). A load starts the key's telemetry over.
+    private async Task<LoadedModel> LoadModelAsync(string key, string canonical, LoraAdapterSet? adapter, string? label, CancellationToken ct)
     {
         var model = await _provider.LoadAsync(canonical, _accelerator, _maxSeqLen, EnableWebGPUDecodeCapture, adapter, ct).ConfigureAwait(false);
         model.AdapterLabel = adapter != null ? label : null;
+        ResetTelemetry(key);
         Interlocked.Increment(ref _loadGeneration);
         return model;
     }
@@ -213,11 +238,26 @@ public sealed partial class ModelRegistry : IAsyncDisposable
         return Math.Max(0, await _provider.EstimateDeviceBytesAsync(canonical, _maxSeqLen, ct).ConfigureAwait(false));
     }
 
-    private async Task WaitGateAsync(CancellationToken ct)
+    // The decode gate, counted as a waiter of `key` while it waits (the queue depth, in total and per model).
+    private async Task WaitGateAsync(string key, CancellationToken ct)
     {
         Interlocked.Increment(ref _waiting);
+        lock (_waitingByKey) _waitingByKey[key] = _waitingByKey.GetValueOrDefault(key) + 1;
         try { await _gate.WaitAsync(ct).ConfigureAwait(false); }
-        finally { Interlocked.Decrement(ref _waiting); }
+        finally
+        {
+            Interlocked.Decrement(ref _waiting);
+            lock (_waitingByKey)
+            {
+                int left = _waitingByKey[key] - 1;
+                if (left == 0) _waitingByKey.Remove(key); else _waitingByKey[key] = left;
+            }
+        }
+    }
+
+    private int WaitingFor(string key)
+    {
+        lock (_waitingByKey) return _waitingByKey.GetValueOrDefault(key);
     }
 
     // One of our models was dropped (a swap, an Unload, or another kind's load making room): the warm state is gone.
@@ -253,15 +293,22 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     /// Because an OnDemand model's adapter changes in place, its residency key is the model alone (<c>chat:</c> + model), not model + adapter: a key
     /// names one model object for its whole life. A Managed assignment's key includes its adapter and strength, which never change.
     /// </remarks>
-    public async Task SetAdapterAsync(string modelName, LoraAdapterSet? adapter, string? label = null, CancellationToken ct = default)
+    public Task SetAdapterAsync(string modelName, LoraAdapterSet? adapter, string? label = null, CancellationToken ct = default)
+        => SetAdapterCoreAsync(modelName, adapter, label, null, ct);
+
+    private async Task SetAdapterCoreAsync(string modelName, LoraAdapterSet? adapter, string? label, string? dir, CancellationToken ct)
     {
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             var canonical = await _provider.ResolveAsync(modelName, ct).ConfigureAwait(false)
                 ?? throw new FileNotFoundException($"Model '{modelName}' is not available from this provider.");
-            if (adapter != null) _adapters[canonical] = (adapter, label ?? "adapter");
-            else _adapters.Remove(canonical);
+            // lock(_adapters): written under the gate, also read gate-free by CheckServableAsync's adapter check
+            lock (_adapters)
+            {
+                if (adapter != null) _adapters[canonical] = (adapter, label ?? "adapter", dir);
+                else _adapters.Remove(canonical);
+            }
             string key = KeyPrefix + canonical;
             if (_slotKey != key) return;
             var lease = _residency.TryAcquireResident<LoadedModel>(key, key);
@@ -275,6 +322,7 @@ public sealed partial class ModelRegistry : IAsyncDisposable
                 resident.SwappedLora?.Dispose();
                 resident.SwappedLora = runtime;
                 resident.AdapterLabel = adapter != null ? label ?? "adapter" : null;
+                ResetTelemetry(key);   // another adapter is another model to the planner: its numbers start over
                 await lease.DisposeAsync().ConfigureAwait(false);
             }
             else
@@ -294,7 +342,8 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     public Task SetAdapterAsync(string modelName, string? adapterDirectory, CancellationToken ct = default)
     {
         if (adapterDirectory == null) return SetAdapterAsync(modelName, (LoraAdapterSet?)null, null, ct);
-        return SetAdapterAsync(modelName, LoadPeftDirectory(adapterDirectory), Path.GetFileName(Path.TrimEndingDirectorySeparator(adapterDirectory)), ct);
+        return SetAdapterCoreAsync(modelName, LoadPeftDirectory(adapterDirectory), Path.GetFileName(Path.TrimEndingDirectorySeparator(adapterDirectory)),
+            FullAdapterPath(adapterDirectory), ct);
     }
 
     private static LoraAdapterSet LoadPeftDirectory(string adapterDirectory) => LoraAdapterSet.Load(

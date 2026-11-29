@@ -276,6 +276,40 @@ public sealed class AiApiRouter
 
     private enum Protocol { OpenAi, Ollama, Anthropic }
 
+    private Task ProtocolError(IAiServerTransport t, Protocol protocol, string msg, int code) => protocol switch
+    {
+        Protocol.OpenAi => OpenAiError(t, msg, code),
+        Protocol.Anthropic => AnthropicError(t, msg, code),
+        _ => OllamaError(t, msg, code),
+    };
+
+    /// <summary>
+    /// The chat request's optional <c>adapter</c> field, the same on every chat route (OpenAI, Ollama <c>/api/chat</c> and <c>/api/generate</c>, Anthropic;
+    /// top level, not inside Ollama's <c>options</c>): a string naming the adapter (<c>"adapter": "tutor"</c> or a PEFT directory path, strength 1), or an
+    /// object as in a hive directive's <c>adapters</c> list (<c>"adapter": { "name": "tutor" | "path": "D:/adapters/tutor", "strength": 0.5 }</c>, strength
+    /// defaults to 1). Absent or null = null (no adapter expectation: the request is served exactly as without the field). Anything else is an
+    /// <see cref="ArgumentException"/> (400).
+    /// </summary>
+    private static AdapterRef? ReadChatAdapter(JsonElement req)
+    {
+        if (req.ValueKind != JsonValueKind.Object || !req.TryGetProperty("adapter", out var a) || a.ValueKind == JsonValueKind.Null) return null;
+        string? name;
+        float strength = 1f;
+        if (a.ValueKind == JsonValueKind.String) name = a.GetString();
+        else if (a.ValueKind == JsonValueKind.Object)
+        {
+            name = GetString(a, "name") ?? GetString(a, "path");
+            if (a.TryGetProperty("strength", out var s) && s.ValueKind != JsonValueKind.Null)
+            {
+                if (s.ValueKind != JsonValueKind.Number || !float.IsFinite(strength = s.GetSingle()))
+                    throw new ArgumentException("'adapter.strength' must be a finite number");
+            }
+        }
+        else throw new ArgumentException("'adapter' must be a string (an adapter name or directory) or an object { \"name\" or \"path\", \"strength\" }");
+        if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("'adapter' needs a non-empty name or path");
+        return new AdapterRef(name, strength);
+    }
+
     /// <summary>
     /// A model that cannot honour a requested option refuses it with <see cref="NotSupportedException"/> (SpawnDev.ILGPU.ML: min_p
     /// or the presence penalty on a model that runs on the session engine). That is the client's request, not a server fault: a
@@ -315,19 +349,34 @@ public sealed class AiApiRouter
     /// starts before it acquires the model); a refusal that still comes after a stream started (an Unload between the check and the acquire) is the
     /// protocol's error event.
     /// </summary>
+    /// <remarks>
+    /// The optional <c>adapter</c> field (<see cref="ReadChatAdapter"/>) is checked here too: in Managed mode an adapter variant that is not assigned is the same
+    /// 409 (with <c>adapter</c> in the body); in OnDemand mode an adapter other than the one the server runs the model with is a 400 in the protocol's error
+    /// shape (<see cref="AdapterMismatchException"/>), as is a malformed field. A request without the field is checked exactly as before.
+    /// </remarks>
     private async Task ChatRoute(JsonElement req, IAiServerTransport t, Protocol protocol, Func<IAiServerTransport, Task> handler)
     {
+        AdapterRef? adapter;
+        try { adapter = ReadChatAdapter(req); }
+        catch (ArgumentException ex) { await ProtocolError(t, protocol, ex.Message, 400); return; }
         var tracked = new StartTrackingTransport(t);
         try
         {
-            await _engine.Registry.CheckServableAsync(GetString(req, "model") ?? "", t.Aborted);
+            await _engine.Registry.CheckServableAsync(GetString(req, "model") ?? "", adapter, t.Aborted);
             await handler(tracked);
+        }
+        catch (AdapterMismatchException ex) when (!tracked.Started)
+        {
+            // From CheckServableAsync (one thrown inside a route is a NotSupportedException that RefusalsAsBadRequest already answered).
+            await ProtocolError(t, protocol, ex.Message, 400);
         }
         catch (Exception ex) when (ex is ModelNotAssignedException or ModelDrainingException)
         {
             if (!tracked.Started)
             {
-                if (ex is ModelNotAssignedException na)
+                if (ex is ModelNotAssignedException { Adapter: { } wanted } nad)
+                    await t.WriteJsonAsync(409, new { error = "model_not_assigned", model = nad.Model, adapter = new { name = wanted.NameOrPath, strength = wanted.Strength }, assigned = nad.Assigned, message = nad.Message });
+                else if (ex is ModelNotAssignedException na)
                     await t.WriteJsonAsync(409, new { error = "model_not_assigned", model = na.Model, assigned = na.Assigned, message = na.Message });
                 else
                 {
@@ -486,7 +535,8 @@ public sealed class AiApiRouter
         string id = "chatcmpl-" + Guid.NewGuid().ToString("N")[..24];
         long created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
-        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools };
+        var adapter = ReadChatAdapter(req);
+        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength };
 
         // Tools present → non-streaming (the tool_call only resolves at the end).
         if (tools != null || !stream)
@@ -538,7 +588,8 @@ public sealed class AiApiRouter
         if (SamplingError(options) is string samplingError) { await OllamaError(t, samplingError, 400); return; }
         string created = DateTimeOffset.UtcNow.ToString("o");
         var tools = GetTools(req);
-        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools };
+        var adapter = ReadChatAdapter(req);
+        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength };
 
         if (tools != null)
         {
@@ -580,8 +631,9 @@ public sealed class AiApiRouter
         var options = ReadOllamaOptions(req, modelInfo.DefaultOptionsJson);
         if (SamplingError(options) is string samplingError) { await OllamaError(t, samplingError, 400); return; }
         string created = DateTimeOffset.UtcNow.ToString("o");
+        var adapter = ReadChatAdapter(req);
         var request = new AiChatRequest
-        { Model = model, Messages = new[] { new AiChatMessage("user", prompt) }, Options = options };
+        { Model = model, Messages = new[] { new AiChatMessage("user", prompt) }, Options = options, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength };
 
         if (!stream)
         {
@@ -616,7 +668,8 @@ public sealed class AiApiRouter
         options.Stops = GetStringArray(req, "stop_sequences");
         var tools = GetTools(req);
         string id = "msg_" + Guid.NewGuid().ToString("N")[..24];
-        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools };
+        var adapter = ReadChatAdapter(req);
+        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength };
 
         if (!stream)
         {

@@ -60,6 +60,17 @@ public sealed class AiChatRequest
     /// <summary>Tool definitions as raw JSON strings (forwarded verbatim into the chat template's tool
     /// block; the model answers with &lt;tool_call&gt; markup the server parses back out).</summary>
     public IReadOnlyList<string>? ToolsJson { get; init; }
+
+    /// <summary>
+    /// The LoRA adapter the request expects the model to run with (the protocols' optional <c>adapter</c> field): an adapter name, or a PEFT adapter
+    /// directory path. Null (the default) = no expectation, the server's own choice. A hive peer (Managed mode) serves the assigned variant of
+    /// <see cref="Model"/> with exactly this adapter and <see cref="AdapterStrength"/>, and refuses with 409 model_not_assigned when it holds none; an
+    /// OnDemand server never swaps adapters per request, so one that runs <see cref="Model"/> with another adapter (or none) refuses with 400.
+    /// </summary>
+    public string? Adapter { get; init; }
+
+    /// <summary>The strength of <see cref="Adapter"/> (1 = as trained, the default when null). Ignored without <see cref="Adapter"/>.</summary>
+    public float? AdapterStrength { get; init; }
 }
 
 /// <summary>A completed (non-streamed or fully-buffered) chat result.</summary>

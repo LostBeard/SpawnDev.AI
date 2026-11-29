@@ -22,7 +22,31 @@ public sealed record AiLoadProgress(string Model, string Stage, double Fraction)
 public sealed record AiHiveAssignment(string Id, string Model, IReadOnlyList<AdapterRef> Adapters, bool Pinned, bool Resident, long Bytes, int Leases);
 
 /// <summary>A chat model on the device (<see cref="ModelResidency.Resident"/>, this registry's keys).</summary>
-public sealed record AiHiveResidentModel(string Id, long Bytes, int Leases);
+/// <param name="Id">The assignment id (model, or model + adapter @ strength); in OnDemand mode the model alone.</param>
+/// <param name="Bytes">What it holds on the device (<see cref="LoadedModel.DeviceBytes"/> as the residency measured it).</param>
+/// <param name="Leases">Live leases: a running or queued request each (Managed mode leases before the queue), plus a pin.</param>
+/// <param name="QueueDepth">Requests for this model waiting on the decode gate now (the gate is shared by every model of the registry: <see cref="AiHiveState.QueueDepth"/> is the total).</param>
+/// <param name="Telemetry">What serving it has measured since it loaded.</param>
+public sealed record AiHiveResidentModel(string Id, long Bytes, int Leases, int QueueDepth, AiModelTelemetry Telemetry);
+
+/// <summary>
+/// The planner's per-model numbers, measured on this server since the model loaded (a reload, an eviction or an in-place adapter change starts them over).
+/// Each rate is an exponentially weighted moving average (EWMA) with <see cref="SmoothingFactor"/> = 0.3: <c>avg += 0.3 * (sample - avg)</c>, the first sample
+/// taken as is. A sample's weight falls to 0.7^n after n more passes (17 % after 5, 3 % after 10), so the average follows a real change (a longer context,
+/// another model contending for the card) within a few requests without one outlier swinging it. The first completed pass after a load is the warm-up
+/// (kernels compile and the decode graph is captured on first execution, not at load: the demo measured 22.9 s to a cold turn's first token, 2026-09-03,
+/// see AiChatEngine.EnsureReadyAsync) and is counted in
+/// <see cref="Completed"/> but not averaged. Null = no sample yet.
+/// </summary>
+/// <param name="Completed">Generation passes completed on this load (one per model call: a tool-calling turn counts each round; a cancelled pass is not counted).</param>
+/// <param name="PrefillTokensPerSecond">Prompt tokens prefilled (the prompt minus the reused KV prefix) per second of prefill: decoder call to its first text delta.</param>
+/// <param name="DecodeTokensPerSecond">(generated tokens - 1) per second from the first text delta to the decoder's return: the strict per-step decode rate.</param>
+/// <param name="TimeToFirstTokenMs">From the moment the request holds the model and the decode gate (queue wait and any load excluded) to its first text delta: templating + prefill + first sample.</param>
+public sealed record AiModelTelemetry(int Completed, double? PrefillTokensPerSecond, double? DecodeTokensPerSecond, double? TimeToFirstTokenMs)
+{
+    /// <summary>The EWMA weight of the newest sample.</summary>
+    public const double SmoothingFactor = 0.3;
+}
 
 /// <summary>
 /// What the hive planner reads: the mode, assigned and resident models with their bytes and leases, the queue (requests waiting on the decode gate),
@@ -45,13 +69,58 @@ public sealed record AiHiveState(
 /// A Managed-mode request for a model that is not assigned to this server, or is assigned and not resident (evicted, still loading, unloading).
 /// Nothing was loaded. The router answers 409 <c>{ error: "model_not_assigned", model, assigned }</c> so a hive router tries another peer.
 /// </summary>
-public sealed class ModelNotAssignedException(string model, IReadOnlyList<string> assigned)
-    : Exception($"Model '{model}' is not assigned to this server (assigned: {(assigned.Count == 0 ? "none" : string.Join(", ", assigned))}).")
+public sealed class ModelNotAssignedException : Exception
 {
+    /// <summary>A request for <paramref name="model"/> with no adapter named.</summary>
+    public ModelNotAssignedException(string model, IReadOnlyList<string> assigned) : this(model, null, assigned) { }
+
+    /// <summary>A request for <paramref name="model"/> with <paramref name="adapter"/> (the request's <c>adapter</c> field), or none when null.</summary>
+    public ModelNotAssignedException(string model, AdapterRef? adapter, IReadOnlyList<string> assigned)
+        : base($"Model '{model}'{(adapter != null ? $" with adapter '{adapter.NameOrPath}' at strength {adapter.Strength.ToString("R", CultureInfo.InvariantCulture)}" : "")} " +
+               $"is not assigned to this server (assigned: {(assigned.Count == 0 ? "none" : string.Join(", ", assigned))}).")
+    {
+        Model = model;
+        Adapter = adapter;
+        Assigned = assigned;
+    }
+
     /// <summary>The model the request asked for.</summary>
-    public string Model { get; } = model;
+    public string Model { get; }
+    /// <summary>The adapter the request asked for, or null when it named none.</summary>
+    public AdapterRef? Adapter { get; }
     /// <summary>The assignment ids this server holds (model, or model + adapter @ strength).</summary>
-    public IReadOnlyList<string> Assigned { get; } = assigned;
+    public IReadOnlyList<string> Assigned { get; }
+}
+
+/// <summary>
+/// An OnDemand request whose <c>adapter</c> field is not the adapter this server runs the model with (another adapter, another strength, or any adapter on a
+/// model that runs without one). An OnDemand server never swaps adapters per request (an adapter changes the model for every client, and on the session engine
+/// it means a reload), so the request is refused rather than served by a different model than it asked for. Nothing was loaded. The router answers 400 in the
+/// protocol's error shape. A <see cref="NotSupportedException"/>, so a refusal after a stream started is the protocol's error event, as other refused options are.
+/// </summary>
+public sealed class AdapterMismatchException : NotSupportedException
+{
+    /// <summary>The refusal of <paramref name="requested"/> on <paramref name="model"/>, which runs with <paramref name="loadedLabel"/> at <paramref name="loadedStrength"/> (null = no adapter).</summary>
+    public AdapterMismatchException(string model, AdapterRef requested, string? loadedLabel, float? loadedStrength)
+        : base($"Model '{model}' runs {(loadedLabel != null ? $"with adapter '{loadedLabel}' at strength {loadedStrength?.ToString("R", CultureInfo.InvariantCulture)}" : "without a LoRA adapter")} on this server, " +
+               $"and the request asked for adapter '{requested.NameOrPath}' at strength {requested.Strength.ToString("R", CultureInfo.InvariantCulture)}. " +
+               "This server does not swap adapters per request (OnDemand mode: the server sets a model's adapter, ModelRegistry.SetAdapterAsync). " +
+               "Send the request without 'adapter', or with the adapter the server runs.")
+    {
+        Model = model;
+        Requested = requested;
+        LoadedLabel = loadedLabel;
+        LoadedStrength = loadedStrength;
+    }
+
+    /// <summary>The model the request asked for.</summary>
+    public string Model { get; }
+    /// <summary>The adapter the request asked for.</summary>
+    public AdapterRef Requested { get; }
+    /// <summary>The label of the adapter the model runs with, or null when it runs without one.</summary>
+    public string? LoadedLabel { get; }
+    /// <summary>That adapter's strength, or null.</summary>
+    public float? LoadedStrength { get; }
 }
 
 /// <summary>A request that arrived while the registry drains (<see cref="ModelRegistry.DrainAsync"/>). The router answers 503 with Retry-After.</summary>
@@ -185,7 +254,7 @@ public sealed partial class ModelRegistry
     public AiHiveState GetState()
     {
         var resident = _residency.Resident.Where(r => r.Key.StartsWith(KeyPrefix, StringComparison.Ordinal))
-            .Select(r => new AiHiveResidentModel(r.Key[KeyPrefix.Length..], r.Bytes, r.Leases)).ToList();
+            .Select(r => new AiHiveResidentModel(r.Key[KeyPrefix.Length..], r.Bytes, r.Leases, WaitingFor(r.Key), TelemetrySnapshot(r.Key))).ToList();
         List<AiHiveAssignment> assigned;
         lock (_assigned)
             assigned = _assigned.Values.Select(a =>
@@ -204,14 +273,26 @@ public sealed partial class ModelRegistry
     /// <see cref="ModelNotAssignedException"/> in Managed mode for a model that is not assigned or not resident. A model the provider does not know passes
     /// (the route answers 404). For routes that start a stream before they acquire: the refusal goes out as a status, not an in-stream error.
     /// </summary>
-    public async Task CheckServableAsync(string modelName, CancellationToken ct = default)
+    public Task CheckServableAsync(string modelName, CancellationToken ct = default) => CheckServableAsync(modelName, null, ct);
+
+    /// <summary>
+    /// <see cref="CheckServableAsync(string, CancellationToken)"/> for a request that names an adapter (null = none, exactly that overload): in Managed mode
+    /// the variant with that adapter and strength must be assigned and resident (<see cref="ModelNotAssignedException"/>); in OnDemand mode the adapter must be
+    /// the one the registry runs the model with (<see cref="AdapterMismatchException"/>).
+    /// </summary>
+    public async Task CheckServableAsync(string modelName, AdapterRef? adapter, CancellationToken ct = default)
     {
         lock (_drainLock) if (_draining) throw new ModelDrainingException(DrainRetryAfterSeconds);
-        if (_mode != ResidencyMode.Managed) return;
+        if (_mode != ResidencyMode.Managed && adapter == null) return;
         var canonical = await _provider.ResolveAsync(modelName, ct).ConfigureAwait(false);
         if (canonical == null) return;
-        var a = FindAssignment(canonical);
-        if (a == null || !_residency.Resident.Any(r => r.Key == a.Key)) throw new ModelNotAssignedException(modelName, AssignedIds());
+        if (_mode != ResidencyMode.Managed)
+        {
+            CheckOnDemandAdapter(modelName, canonical, adapter!);
+            return;
+        }
+        var a = FindAssignment(canonical, adapter);
+        if (a == null || !_residency.Resident.Any(r => r.Key == a.Key)) throw new ModelNotAssignedException(modelName, adapter, AssignedIds());
     }
 
     // ---------------------------------------------------------------------------------------------------------------- requests
@@ -233,21 +314,28 @@ public sealed partial class ModelRegistry
 
     // Managed: the lease first (never a load: TryAcquireResident), then the decode gate. A queued request holds its lease, so its model is not dropped
     // under it; an Unload while it waits lets it finish and drops the model after it.
-    private async Task<Lease> AcquireAssignedAsync(string modelName, CancellationToken ct)
+    private async Task<Lease> AcquireAssignedAsync(string modelName, AdapterRef? adapter, CancellationToken ct)
     {
         var canonical = await _provider.ResolveAsync(modelName, ct).ConfigureAwait(false);
-        var a = canonical == null ? null : FindAssignment(canonical);
+        var a = canonical == null ? null : FindAssignment(canonical, adapter);
         var lease = a == null ? null : _residency.TryAcquireResident<LoadedModel>(a.Key, a.Key);
-        if (lease == null) throw new ModelNotAssignedException(modelName, AssignedIds());
-        try { await WaitGateAsync(ct).ConfigureAwait(false); }
+        if (lease == null) throw new ModelNotAssignedException(modelName, adapter, AssignedIds());
+        try { await WaitGateAsync(a!.Key, ct).ConfigureAwait(false); }
         catch { await lease.DisposeAsync().ConfigureAwait(false); throw; }
         return new Lease(this, lease);
     }
 
-    // The request's model field selects among the assignments of that base model: the base one when it is assigned, else the first assigned with
-    // adapters. (The plan's optional request `adapter` field, to pick or check one, is not implemented yet.)
-    private Assignment? FindAssignment(string canonical)
+    // The request's model field selects among the assignments of that base model. With the request's `adapter` field: the assignment with exactly that
+    // adapter and strength (model + adapter + strength is the residency key), or none. Without it: the base one when it is assigned, else the first
+    // assigned with adapters.
+    private Assignment? FindAssignment(string canonical, AdapterRef? adapter)
     {
+        if (adapter != null)
+        {
+            if (string.IsNullOrEmpty(adapter.NameOrPath) || !float.IsFinite(adapter.Strength)) return null;
+            string key = KeyPrefix + AssignmentId(canonical, adapter);
+            lock (_assigned) return _assigned.TryGetValue(key, out var exact) ? exact : null;
+        }
         lock (_assigned)
         {
             Assignment? first = null;
@@ -282,21 +370,52 @@ public sealed partial class ModelRegistry
             ?? throw new FileNotFoundException($"Model '{model.Model}' is not available from this provider.");
         var adapters = model.Adapters ?? Array.Empty<AdapterRef>();
         if (adapters.Count > 1) throw new NotSupportedException("One LoRA adapter per model (SpawnDev.ILGPU.ML LoraAdapterSet); merge the adapters into one.");
-        string id = canonical;
+        AdapterRef? only = null;
         if (adapters.Count == 1)
         {
-            var ad = adapters[0];
-            if (!float.IsFinite(ad.Strength)) throw new ArgumentOutOfRangeException(nameof(model), ad.Strength, "LoRA strength must be a finite number.");
-            id += "+" + AdapterId(ad.NameOrPath) + "@" + ad.Strength.ToString("R", CultureInfo.InvariantCulture);
+            only = adapters[0];
+            if (!float.IsFinite(only.Strength)) throw new ArgumentOutOfRangeException(nameof(model), only.Strength, "LoRA strength must be a finite number.");
         }
+        string id = AssignmentId(canonical, only);
         return (KeyPrefix + id, id, canonical);
     }
+
+    // An assignment's id (its key without the prefix): <canonical>[+<adapter id>@<strength>]. A request's `adapter` field builds the same id to find its variant.
+    private string AssignmentId(string canonical, AdapterRef? adapter)
+        => adapter == null ? canonical : canonical + "+" + AdapterId(adapter.NameOrPath) + "@" + adapter.Strength.ToString("R", CultureInfo.InvariantCulture);
 
     private string AdapterId(string nameOrPath)
     {
         ArgumentException.ThrowIfNullOrEmpty(nameOrPath);
         lock (_namedAdapters) if (_namedAdapters.ContainsKey(nameOrPath)) return nameOrPath;
-        return Path.GetFullPath(nameOrPath);
+        return FullAdapterPath(nameOrPath);
+    }
+
+    // A PEFT directory's identity: its full path without a trailing separator ("D:/a/tutor/" and "D:\a\tutor" are one adapter).
+    private static string FullAdapterPath(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+
+    // An adapter field that names a directory rather than a label: a rooted path or one with a separator.
+    private static bool LooksLikePath(string nameOrPath)
+        => Path.IsPathRooted(nameOrPath) || nameOrPath.IndexOfAny(new[] { '/', '\\' }) >= 0;
+
+    /// <summary>
+    /// OnDemand: <paramref name="requested"/> must be the adapter the registry runs <paramref name="canonical"/> with (SetAdapterAsync): named by its label
+    /// (the directory's name for a directory adapter, else the label given), or by its directory path, at the same strength (exact float equality: both are
+    /// the numbers given, never computed). Throws <see cref="AdapterMismatchException"/> otherwise; nothing is loaded or swapped.
+    /// </summary>
+    private void CheckOnDemandAdapter(string modelName, string canonical, AdapterRef requested)
+    {
+        (LoraAdapterSet Set, string Label, string? Dir) current;
+        bool has;
+        lock (_adapters) has = _adapters.TryGetValue(canonical, out current);
+        if (has && !string.IsNullOrEmpty(requested.NameOrPath) && requested.Strength == current.Set.Strength)
+        {
+            bool named = LooksLikePath(requested.NameOrPath)
+                ? current.Dir != null && string.Equals(FullAdapterPath(requested.NameOrPath), current.Dir, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
+                : string.Equals(requested.NameOrPath, current.Label, StringComparison.Ordinal);
+            if (named) return;
+        }
+        throw new AdapterMismatchException(modelName, requested, has ? current.Label : null, has ? current.Set.Strength : null);
     }
 
     // The adapter set (Strength applied) and its label, read when the model loads.
@@ -333,7 +452,7 @@ public sealed partial class ModelRegistry
                 var lease = await _residency.AcquireAsync(key, () =>
                 {
                     var (set, label) = ReadAdapter(model);
-                    return LoadModelAsync(canonical, set, label, ct);
+                    return LoadModelAsync(key, canonical, set, label, ct);
                 }, await ExpectedBytesAsync(key, canonical, ct).ConfigureAwait(false), key).ConfigureAwait(false);
                 bool kept = false;
                 if (pin) lock (_assigned) if (a.Pin == null && _assigned.TryGetValue(key, out var still) && ReferenceEquals(still, a)) { a.Pin = lease; kept = true; }

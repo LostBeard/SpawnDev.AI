@@ -163,6 +163,10 @@ public sealed class AiChatEngine : IAiChatService
     public Task<AiChatResult> ChatAsync(AiChatRequest request, CancellationToken ct = default)
         => GenerateAsync(request, onDelta: null, ct);
 
+    // The request's `adapter` field as the registry's AdapterRef (strength 1 when not given), or null when it named none.
+    private static AdapterRef? RequestAdapter(AiChatRequest request)
+        => request.Adapter is { } name ? new AdapterRef(name, request.AdapterStrength ?? 1f) : null;
+
     public Task<AiChatResult> ChatStreamAsync(AiChatRequest request, Func<string, Task> onDelta, CancellationToken ct = default)
         => GenerateAsync(request, onDelta, ct);
 
@@ -318,7 +322,7 @@ public sealed class AiChatEngine : IAiChatService
         IReadOnlyList<string>? toolsJson, Func<string, Task>? onDelta, CancellationToken ct)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        await using var lease = await _registry.AcquireAsync(request.Model, ct).ConfigureAwait(false);
+        await using var lease = await _registry.AcquireAsync(request.Model, RequestAdapter(request), ct).ConfigureAwait(false);
         double loadMs = sw.Elapsed.TotalMilliseconds;
         var lm = lease.Model;
         // 🔴 `thinking` DEFAULTS TO TRUE in ChatTemplates, and not passing it is why gemma4:12b replied
@@ -377,6 +381,16 @@ public sealed class AiChatEngine : IAiChatService
         decodeStartMs = sw.Elapsed.TotalMilliseconds;
         var res = await lm.Generator.GenerateAsync(promptIds, cfg, request.Options.Stops, stopIds, wrapped, ct)
             .ConfigureAwait(false);
+        double decodeEndMs = sw.Elapsed.TotalMilliseconds;   // the decoder's return, before the stream flushes below write to the client
+
+        // The planner's telemetry (ModelRegistry GetState, AiModelTelemetry): arithmetic on the timestamps above, after the decoder returned, so nothing
+        // is added to the decode loop and there is no device sync. A cancelled pass is not a completed one.
+        if (res.Stop != StopReason.Cancelled)
+            lease.RecordPass(res.PromptTokens - lm.Generator.LastReusedPrefix,
+                firstTokenMs >= 0 ? firstTokenMs - decodeStartMs : null,
+                res.GeneratedTokens,
+                firstTokenMs >= 0 ? decodeEndMs - firstTokenMs : null,
+                firstTokenMs >= 0 ? firstTokenMs - loadMs : null);
 
         // ⚠️ Parse tool calls from the VISIBLE text, not the raw. A model that reasons about calling a
         // tool writes the call inside its think block ("maybe I should <tool_call>…"); parsing the raw
@@ -534,7 +548,7 @@ public sealed class AiChatEngine : IAiChatService
     {
         try
         {
-            await using var lease = await _registry.AcquireAsync(request.Model, ct).ConfigureAwait(false);
+            await using var lease = await _registry.AcquireAsync(request.Model, RequestAdapter(request), ct).ConfigureAwait(false);
             var lm = lease.Model;
             var (promptIds, stopIds) = ChatTemplates.BuildChatPrompt(lm.Gguf, lm.Tokenizer, ToTuples(request.Messages),
                 toolsJson: toolsJson);

@@ -59,7 +59,8 @@ if (args.Length > 0 && args[0] == "warm-test")
     return;
 }
 
-// Gate: `hive-test [modelA] [modelB] [cuda|opencl|cpu]` - ModelRegistry's Managed mode and the hive directives (Load / Pin / Unload / Drain, 409 / 503) (HiveChecks.cs).
+// Gate: `hive-test [modelA] [modelB] [cuda|opencl|cpu] [adapterDir]` - ModelRegistry's Managed mode and the hive directives (Load / Pin / Unload / Drain, 409 / 503),
+// the planner telemetry and the request adapter field (HiveChecks.cs).
 if (args.Length > 0 && args[0] == "hive-test")
 {
     Environment.ExitCode = await HiveChecks.RunAsync(args);
