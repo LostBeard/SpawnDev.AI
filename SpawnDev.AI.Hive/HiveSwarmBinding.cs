@@ -1,0 +1,189 @@
+using SpawnDev.AI.Server;
+using SpawnDev.Swarm.Registry;
+using SpawnDev.Swarm.Transport;
+
+namespace SpawnDev.AI.Hive;
+
+/// <summary>One Frame message as the binding saw it (diagnostics and gates). <see cref="Frame"/> is the AiWireFrame UTF-8, not copied.</summary>
+/// <param name="RequestId">The request.</param>
+/// <param name="FrameSeq">The frame's sequence number within the request.</param>
+/// <param name="Channel">The Swarm channel it travelled on.</param>
+/// <param name="PayloadBytes">The encoded Frame payload's size (what decided the channel).</param>
+/// <param name="Frame">The frame bytes.</param>
+public readonly record struct HiveSwarmFrame(Guid RequestId, uint FrameSeq, SwarmChannelKind Channel, int PayloadBytes, ReadOnlyMemory<byte> Frame);
+
+/// <summary>
+/// Binds SpawnDev.AI's hive transport to an authenticated <see cref="SwarmSession"/> (the message types and payloads are
+/// <see cref="HiveSwarmWire"/>'s):
+/// <list type="bullet">
+/// <item>Serve: registers Request (0x100) and Cancel (0x102); each Request is served by a <see cref="HiveAiServerHost"/> over the router, its
+/// frames go out as Frame (0x101) through <see cref="SwarmSession.SendAsync"/> (Control, or Bulk over <see cref="HiveSwarmWire.BulkThresholdBytes"/>),
+/// a Cancel trips that request's Aborted, and the session closing closes the host.</item>
+/// <item>Connect: a <see cref="HiveAiClient"/> whose requests and cancels go out as 0x100 / 0x102 on Control and whose frames come in from 0x101
+/// (both channels); the session closing fails every in-flight call with <see cref="HiveChannelClosedException"/> carrying Swarm's close reason.</item>
+/// </list>
+/// Create the binding BEFORE <see cref="SwarmSession.Start"/> (Swarm takes registrations only before it starts). One session may serve and
+/// connect at once (<see cref="ServeAndConnect"/>): each side then registers all three types.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Swarm runs each channel's handlers one at a time and awaits them, so no handler here waits for anything: a Request is handed to the host
+/// (which registers it and returns, so a Cancel behind it on Control is handled at once), and a Frame is delivered to the client synchronously.
+/// A handler that threw would stop that channel's dispatch loop for good while the session stayed open, so every handler catches; a payload
+/// that does not decode, or a Request id already in flight, is a protocol violation: <see cref="ProtocolError"/> is set and the session closed.
+/// </para>
+/// <para>
+/// ⚠️ Flow control in v1 is the SENDER's only: Swarm's <c>SendAsync</c> waits on the channel's buffered amount, not on the receiver. A client
+/// whose frame callbacks are slower than the network fills Swarm's bounded inbox (<see cref="SwarmSession.MaxQueuedMessages"/> per channel,
+/// each fragment one message) and Swarm closes the session with <see cref="SwarmCloseReason.Overrun"/>. Keep the callbacks short or hand the
+/// frames off; the reserved Window message (<see cref="HiveSwarmWire.WindowType"/>) is the planned per-request credit.
+/// </para>
+/// </remarks>
+public sealed class HiveSwarmBinding
+{
+    private int _closed;
+    private long _sentControl, _sentBulk, _received;
+
+    private HiveSwarmBinding(SwarmSession session, AiApiRouter? router, bool connect)
+    {
+        Session = session;
+        if (router != null)
+        {
+            Host = new HiveAiServerHost(router, SendFrameAsync);
+            session.Register(HiveSwarmWire.RequestType, SwarmRole.Worker, OnRequest);
+            session.Register(HiveSwarmWire.CancelType, SwarmRole.Worker, OnCancel);
+        }
+        if (connect)
+        {
+            Client = new HiveAiClient(SendRequestAsync, SendCancelAsync);
+            session.Register(HiveSwarmWire.FrameType, SwarmRole.Worker, OnFrame);
+        }
+        _ = session.Closed.ContinueWith(t => OnSessionClosed(t.Result), CancellationToken.None,
+            TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
+    }
+
+    /// <summary>Serve this session's requests with <paramref name="router"/> (the peer is a hive client). Call before <see cref="SwarmSession.Start"/>.</summary>
+    public static HiveSwarmBinding Serve(SwarmSession session, AiApiRouter router) => new(session, router ?? throw new ArgumentNullException(nameof(router)), connect: false);
+
+    /// <summary>Call the peer's server over this session (<see cref="Client"/>). Call before <see cref="SwarmSession.Start"/>.</summary>
+    public static HiveSwarmBinding Connect(SwarmSession session) => new(session, null, connect: true);
+
+    /// <summary>Both: serve the peer's requests and call the peer's server on one session. Call before <see cref="SwarmSession.Start"/>.</summary>
+    public static HiveSwarmBinding ServeAndConnect(SwarmSession session, AiApiRouter router) => new(session, router ?? throw new ArgumentNullException(nameof(router)), connect: true);
+
+    /// <summary>The session.</summary>
+    public SwarmSession Session { get; }
+
+    /// <summary>The serving half (null when the binding only connects).</summary>
+    public HiveAiServerHost? Host { get; }
+
+    /// <summary>The calling half (null when the binding only serves).</summary>
+    public HiveAiClient? Client { get; }
+
+    /// <summary>The protocol violation that made this side close the session, else null.</summary>
+    public string? ProtocolError { get; private set; }
+
+    /// <summary>The text the in-flight calls were failed with once the session closed ("Swarm session closed: &lt;reason&gt;"), else null.</summary>
+    public string? CloseReason { get; private set; }
+
+    /// <summary>Frames this side sent on Control.</summary>
+    public long FramesSentControl => Interlocked.Read(ref _sentControl);
+
+    /// <summary>Frames this side sent on Bulk.</summary>
+    public long FramesSentBulk => Interlocked.Read(ref _sentBulk);
+
+    /// <summary>Frames this side received.</summary>
+    public long FramesReceived => Interlocked.Read(ref _received);
+
+    /// <summary>Raised after each Frame was handed to Swarm (on the serving task).</summary>
+    public event Action<HiveSwarmFrame>? FrameSent;
+
+    /// <summary>Raised for each Frame received, before the client gets it (on the channel's dispatch loop; keep it short).</summary>
+    public event Action<HiveSwarmFrame>? FrameReceived;
+
+    /// <summary>Raised for each Request received, before it is served (on the Control dispatch loop; keep it short).</summary>
+    public event Action<HiveAiRequest>? RequestReceived;
+
+    // ------------------------------------------------------------------ serve
+
+    private async Task SendFrameAsync(Guid requestId, uint frameSeq, ReadOnlyMemory<byte> frame, CancellationToken ct)
+    {
+        var payload = HiveSwarmWire.EncodeFrame(requestId, frameSeq, frame.Span);
+        var channel = HiveSwarmWire.ChannelFor(payload.Length);
+        await Session.SendAsync(HiveSwarmWire.FrameType, payload, channel, ct).ConfigureAwait(false);
+        Interlocked.Increment(ref channel == SwarmChannelKind.Bulk ? ref _sentBulk : ref _sentControl);
+        FrameSent?.Invoke(new HiveSwarmFrame(requestId, frameSeq, channel, payload.Length, frame));
+    }
+
+    private Task OnRequest(SwarmMessage m)
+    {
+        try
+        {
+            var request = HiveSwarmWire.DecodeRequest(m.Payload);
+            RequestReceived?.Invoke(request);
+            // Returns once the request is registered (HiveAiServerHost yields there), so the Cancel that may follow on Control finds it.
+            _ = ObserveServingAsync(Host!.ServeAsync(request), request);
+        }
+        catch (Exception ex) { Violation($"a Request (Swarm seq {m.Seq}) could not be served: {ex.GetType().Name}: {ex.Message}"); }
+        return Task.CompletedTask;
+    }
+
+    private async Task ObserveServingAsync(Task serving, HiveAiRequest request)
+    {
+        try { await serving.ConfigureAwait(false); }
+        catch (InvalidOperationException) when (Host!.IsClosed) { /* the session closed under it: nothing to answer */ }
+        catch (Exception ex) { Violation($"{request.Method} {request.Path} (request {request.RequestId}): {ex.Message}"); }
+    }
+
+    private Task OnCancel(SwarmMessage m)
+    {
+        try { Host!.Cancel(HiveSwarmWire.DecodeCancel(m.Payload)); }
+        catch (Exception ex) { Violation($"a Cancel (Swarm seq {m.Seq}) is malformed: {ex.Message}"); }
+        return Task.CompletedTask;
+    }
+
+    // ------------------------------------------------------------------ connect
+
+    private async Task SendRequestAsync(HiveAiRequest request, CancellationToken ct)
+    {
+        var payload = HiveSwarmWire.EncodeRequest(request);
+        try { await Session.SendAsync(HiveSwarmWire.RequestType, payload, SwarmChannelKind.Control, ct).ConfigureAwait(false); }
+        catch (InvalidOperationException ex) when (Session.Closed.IsCompleted)
+        {
+            // Swarm refuses a send on a closed session before its Closed continuation has reached the client: close it here, same reason.
+            OnSessionClosed(Session.Closed.Result);
+            throw new HiveChannelClosedException($"the hive channel is closed ({CloseReason}); {request.Method} {request.Path} was not sent", ex);
+        }
+    }
+
+    private Task SendCancelAsync(Guid requestId) => Session.SendAsync(HiveSwarmWire.CancelType, HiveSwarmWire.EncodeCancel(requestId), SwarmChannelKind.Control);
+
+    private Task OnFrame(SwarmMessage m)
+    {
+        try
+        {
+            var (id, seq, frame) = HiveSwarmWire.DecodeFrame(m.Payload);
+            Interlocked.Increment(ref _received);
+            FrameReceived?.Invoke(new HiveSwarmFrame(id, seq, m.Channel, m.Payload.Length, frame));
+            Client!.OnFrame(id, seq, frame.Span);
+        }
+        catch (Exception ex) { Violation($"a Frame (Swarm seq {m.Seq} on {m.Channel}) could not be delivered: {ex.GetType().Name}: {ex.Message}"); }
+        return Task.CompletedTask;
+    }
+
+    // ------------------------------------------------------------------ lifetime
+
+    private void Violation(string what)
+    {
+        if (ProtocolError == null) ProtocolError = what;
+        Session.Close();
+    }
+
+    private void OnSessionClosed(SwarmCloseReason reason)
+    {
+        if (Interlocked.Exchange(ref _closed, 1) != 0) return;
+        CloseReason = ProtocolError == null ? $"Swarm session closed: {reason}" : $"Swarm session closed: {reason}, protocol error: {ProtocolError}";
+        Host?.Close();
+        Client?.OnChannelClosed(CloseReason);
+    }
+}

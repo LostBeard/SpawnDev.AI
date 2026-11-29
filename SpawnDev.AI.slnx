@@ -1,5 +1,7 @@
 <Solution>
   <Project Path="SpawnDev.AI.Demo/SpawnDev.AI.Demo.csproj" />
+  <Project Path="SpawnDev.AI.Hive.Gate/SpawnDev.AI.Hive.Gate.csproj" />
+  <Project Path="SpawnDev.AI.Hive/SpawnDev.AI.Hive.csproj" />
   <Project Path="SpawnDev.AI.Server/SpawnDev.AI.Server.csproj" />
   <Project Path="SpawnDev.AI.ServerHost/SpawnDev.AI.ServerHost.csproj" />
   <Project Path="SpawnDev.AI.TestRunner/SpawnDev.AI.TestRunner.csproj" />

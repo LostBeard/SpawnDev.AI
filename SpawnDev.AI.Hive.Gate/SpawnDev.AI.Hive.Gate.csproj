@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<!-- The hive-over-Swarm gates (`hive-swarm-test`, `hive-swarm-unit`). A separate console app, NOT a ServerHost subcommand: ServerHost is in the
+	     Server release gate's cold nuget.org-only restore, and SpawnDev.AI.Hive pulls SpawnDev.Swarm / SpawnDev.RTC 2.5.0 from the local feed only. -->
+	<PropertyGroup>
+		<TargetFramework>net10.0</TargetFramework>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<Nullable>enable</Nullable>
+		<OutputType>Exe</OutputType>
+		<IsPackable>false</IsPackable>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="..\SpawnDev.AI.Hive\SpawnDev.AI.Hive.csproj" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<!-- Same as ServerHost: the newest ILGPU, not the floor SpawnDev.ILGPU.ML asks for. -->
+		<PackageReference Include="SpawnDev.ILGPU" Version="5.4.58" />
+	</ItemGroup>
+
+</Project>

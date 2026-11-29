@@ -97,8 +97,9 @@ public sealed class HiveAiServerHost
     public bool IsClosed => _closed.IsCancellationRequested;
 
     /// <summary>
-    /// Serve one request to its terminal frame. The request is registered before this returns its first await, so a Cancel delivered after the
-    /// Request (in channel order) always finds it. Never throws for the request's own failures (they are frames); a send that failed is reported
+    /// Serve one request to its terminal frame. The request is registered, then this returns to the caller at once (the serving continues on the
+    /// thread pool), so a Cancel delivered after the Request (in channel order) always finds it and the caller's receive loop is never held by
+    /// the serving. Never throws for the request's own failures (they are frames); a send that failed is reported
     /// through <see cref="Served"/>.
     /// </summary>
     /// <exception cref="InvalidOperationException">The channel is closed, or the id is already in flight on it.</exception>
@@ -111,6 +112,11 @@ public sealed class HiveAiServerHost
             cancel.Dispose();
             throw new InvalidOperationException($"request {request.RequestId} is already in flight on this channel");
         }
+        // The caller is a channel's receive loop (Swarm's per-channel dispatch, the in-memory pipe's pump). Return to it now that the request
+        // is registered. Without this yield the serving runs ON that loop until its first await that does not complete synchronously, and a
+        // frame send the channel takes at once (Swarm below its high-water mark) completes synchronously: a Cancel queued behind this Request
+        // would wait for it.
+        await Task.Yield();
         using var aborted = CancellationTokenSource.CreateLinkedTokenSource(cancel.Token, _closed.Token);
         var t = new HiveAiServerTransport(request.RequestId, (seq, frame, ct) => _send(request.RequestId, seq, frame, ct), aborted.Token, _closed.Token)
         {
