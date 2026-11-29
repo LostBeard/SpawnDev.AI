@@ -52,6 +52,13 @@ if (args.Length > 0 && args[0] == "pass-test")
     return;
 }
 
+// Gate: `warm-test [modelA] [modelB] [cuda|opencl|cpu]` - AiChatEngine.EnsureReadyAsync warms what is resident now, not a remembered name (WarmChecks.cs).
+if (args.Length > 0 && args[0] == "warm-test")
+{
+    Environment.ExitCode = await WarmChecks.RunAsync(args);
+    return;
+}
+
 // Probe: `speaker-mem [cpu|cuda|opencl]` - AiSpeakerEngine's working pool, what a release frees, and what re-allocating costs (SpeakerMemProbe.cs).
 if (args.Length > 0 && args[0] == "speaker-mem")
 {

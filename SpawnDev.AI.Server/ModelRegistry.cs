@@ -47,6 +47,7 @@ public sealed class ModelRegistry : IAsyncDisposable
     private readonly int _maxSeqLen;
     private readonly SemaphoreSlim _gate = new(1, 1); // serialize decode (and model swaps)
     private LoadedModel? _resident;
+    private long _loadGeneration;
     // LoRA adapter per canonical model name: applied at every load of that model and on the resident one when set.
     private readonly Dictionary<string, (SpawnDev.ILGPU.ML.Training.LoraAdapterSet Set, string Label)> _adapters = new(StringComparer.OrdinalIgnoreCase);
 
@@ -110,6 +111,7 @@ public sealed class ModelRegistry : IAsyncDisposable
                 _resident = await _provider.LoadAsync(canonical, _accelerator, _maxSeqLen,
                     EnableWebGPUDecodeCapture, adapter.Set, ct).ConfigureAwait(false);
                 _resident.AdapterLabel = adapter.Set != null ? adapter.Label : null;
+                Interlocked.Increment(ref _loadGeneration);
             }
             return new Lease(_resident, _gate);
         }
@@ -138,6 +140,7 @@ public sealed class ModelRegistry : IAsyncDisposable
             if (adapter != null) _adapters[canonical] = (adapter, label ?? "adapter");
             else _adapters.Remove(canonical);
             if (_resident == null || !string.Equals(_resident.Info.Name, canonical, StringComparison.OrdinalIgnoreCase)) return;
+            Interlocked.Increment(ref _loadGeneration);
             if (_resident.Generator.Engine == GgufEngine.BatchDecoder)
             {
                 var runtime = adapter != null ? SpawnDev.ILGPU.ML.Training.LoraRuntime.Load(_accelerator, adapter) : null;
@@ -176,19 +179,26 @@ public sealed class ModelRegistry : IAsyncDisposable
     /// </remarks>
     public bool IsLoaded => _resident != null;
 
+    /// <summary>
+    /// Changes every time the resident model changes: a load or swap, an eviction (also one requested by another
+    /// kind's engine), an adapter change. Something that prepared the resident model (a warm-up) compares this value
+    /// with the one it saw, so it never mistakes a reloaded or evicted model for the one it prepared.
+    /// </summary>
+    public long LoadGeneration => Interlocked.Read(ref _loadGeneration);
+
     /// <summary>Free the resident LLM from GPU memory (for the image engine to call before it loads
     /// SD-Turbo). Safe when nothing is resident (no-op). Serialized on the same gate as generation.</summary>
     public async Task EvictAsync()
     {
         await _gate.WaitAsync().ConfigureAwait(false);
-        try { _resident?.Dispose(); _resident = null; }
+        try { _resident?.Dispose(); _resident = null; Interlocked.Increment(ref _loadGeneration); }
         finally { _gate.Release(); }
     }
 
     public async ValueTask DisposeAsync()
     {
         await _gate.WaitAsync().ConfigureAwait(false);
-        try { _resident?.Dispose(); _resident = null; }
+        try { _resident?.Dispose(); _resident = null; Interlocked.Increment(ref _loadGeneration); }
         finally { _gate.Release(); _gate.Dispose(); }
     }
 }

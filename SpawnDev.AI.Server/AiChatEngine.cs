@@ -71,6 +71,7 @@ public sealed class AiChatEngine : IAiChatService
     public ModelRegistry Registry => _registry;
 
     private string? _warmedModel;
+    private long _warmedGeneration = -1; // ModelRegistry.LoadGeneration when _warmedModel was warmed
 
     /// <summary>
     /// Make <paramref name="model"/> resident AND compiled, by running a real short generation.
@@ -102,7 +103,9 @@ public sealed class AiChatEngine : IAiChatService
     public async Task EnsureReadyAsync(string model, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(model)) throw new ArgumentException("No model to warm.", nameof(model));
-        if (_warmedModel == model) return;
+        // Warm only if this model is still resident from the load that was warmed: an eviction (the image engine
+        // freeing VRAM, a hive Unload) or a swap A -> B -> A leaves the name equal but the warm state gone.
+        if (_warmedModel == model && _registry.IsLoaded && _registry.LoadGeneration == _warmedGeneration) return;
 
         var clock = System.Diagnostics.Stopwatch.StartNew();
         await ChatAsync(new AiChatRequest
@@ -113,6 +116,7 @@ public sealed class AiChatEngine : IAiChatService
         }, ct).ConfigureAwait(false);
 
         _warmedModel = model;
+        _warmedGeneration = _registry.LoadGeneration;
         PerfLog?.Invoke($"[AiChatEngine] warm decode of {model}: {clock.Elapsed.TotalSeconds:F1}s "
                       + "(load + kernel compilation + decode capture; a real turn after this should reach "
                       + "its first token quickly - if it does not, the cost is the graph, not the compile)");
