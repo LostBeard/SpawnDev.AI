@@ -110,3 +110,13 @@ Tuvok, 2026-11-29 (`SpawnDev.ILGPU.ML/ModelResidency.cs`):
    Managed mode, directives and routes, then telemetry.
 3. Then `HiveAiServerTransport` against SpawnDev.Hive's request stream, which needs Seven's Swarm (RTC fingerprint API
    first).
+
+## Follow-ups when ML 5.8.44 is released (Tuvok, 2026-11-29)
+
+- Telemetry from the engine: `GenerationResult.Stats` (GenerationStats: PrefillTokens, ReusedPrefixTokens,
+  TimeToFirstTokenMs, TotalMs, GeneratedTokens, DecodeMs, PrefillTokensPerSecond, DecodeTokensPerSecond), measured inside both
+  GGUF engines. Replace the registry's own timestamp arithmetic with it. Keep skipping the first pass after a load (kernel
+  compile: batch decoder 1.6 s cold on CUDA vs 0.1 s warm).
+- Planner fit: `ModelResidency.CanFit(bytes)` -> ModelFit(Fits, FitsWithoutDropping, FreeBytes, ReclaimableBytes,
+  DroppableBytes) (budget-aware free + idle scratch + idle droppable models; leased never count). Expose it in
+  /ai/hive/state (e.g. a canFit query for a candidate ModelRef) so the planner can place without trial loads.
