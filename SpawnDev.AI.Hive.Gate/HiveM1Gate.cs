@@ -231,7 +231,9 @@ internal static class HiveM1Gate
         while (!string.IsNullOrEmpty(root) && Directory.GetFiles(root, "*.slnx").Length == 0) root = Path.GetDirectoryName(root) ?? "";
         var demo = Path.Combine(root, "SpawnDev.AI.Demo", "SpawnDev.AI.Demo.csproj");
         if (!File.Exists(demo)) { Console.WriteLine($"SpawnDev.AI.Demo.csproj not found (looked in {demo})"); return null; }
-        var outDir = Path.Combine(Path.GetTempPath(), "spawndev-ai-hive-m1-publish");
+        // Inside the repo's gitignored bin-hive/ (next to the source, so on the source drive), not %TEMP%: on Yoda %TEMP% is C:,
+        // which is nearly full, and this publish is rewritten on every run (TJ: no caching on C:).
+        var outDir = Path.Combine(root, "bin-hive", "m1-publish");
         // Clean first (the TestRunner's reason): a republish into the same folder keeps every earlier fingerprinted assembly.
         try { if (Directory.Exists(outDir)) Directory.Delete(outDir, recursive: true); }
         catch (Exception ex) { Console.WriteLine($"  (could not clean {outDir}: {ex.Message})"); }
