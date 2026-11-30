@@ -14,6 +14,10 @@
 //                                                  in its own process (hive-failover-peer) killed by PID mid-stream. Loads a model: GPU. Run with -c Release.
 //   hive-failover-unit                             the router's logic with hand-answered peers over real Swarm (CPU, nothing loads, no GPU).
 //
+//   hive-longstream-test [--events n] [--interval s] [--port n]   a hand-answered hive stream (one delta a second, default 60) between two parties that
+//                                               met through a loopback tracker with SwarmConnector, past several re-announces (default every 5 s, counted at the
+//                                               tracker): the session must stay the same one (HiveLongStreamChecks.cs). CPU, nothing loads, no GPU. -c Release.
+//
 // Exit code = failures.
 
 if (args.Length > 0 && args[0] == "hive-swarm-test")
@@ -41,10 +45,15 @@ if (args.Length >= 8 && args[0] == "hive-failover-peer")
     Environment.ExitCode = await HiveFailoverChecks.PeerAsync(args);
     return;
 }
+if (args.Length > 0 && args[0] == "hive-longstream-test")
+{
+    Environment.ExitCode = await HiveLongStreamChecks.RunAsync(args);
+    return;
+}
 if (args.Length > 0 && args[0] == "hive-m1-test")
 {
     Environment.ExitCode = await HiveM1Gate.RunAsync(args);
     return;
 }
-Console.WriteLine("usage: SpawnDev.AI.Hive.Gate hive-swarm-test [model] [cuda|opencl|cpu] | hive-swarm-unit | hive-failover-test [model] [cuda|opencl|cpu] [--unassigned m] [--port n] [--no-process] | hive-failover-unit | hive-m1-test [model] [cuda|opencl|cpu] [--no-model] [--headed] [--unassigned m] [--port n]");
+Console.WriteLine("usage: SpawnDev.AI.Hive.Gate hive-swarm-test [model] [cuda|opencl|cpu] | hive-swarm-unit | hive-failover-test [model] [cuda|opencl|cpu] [--unassigned m] [--port n] [--no-process] | hive-failover-unit | hive-longstream-test [--events n] [--interval s] [--port n] | hive-m1-test [model] [cuda|opencl|cpu] [--no-model] [--headed] [--unassigned m] [--port n]");
 Environment.ExitCode = 2;
