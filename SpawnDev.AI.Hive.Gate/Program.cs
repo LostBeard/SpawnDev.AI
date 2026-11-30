@@ -18,6 +18,12 @@
 //                                               met through a loopback tracker with SwarmConnector, past several re-announces (default every 5 s, counted at the
 //                                               tracker): the session must stay the same one (HiveLongStreamChecks.cs). CPU, nothing loads, no GPU. -c Release.
 //
+//   hive-m2-test [cuda|opencl|cpu] [--small m] [--large m] [--red failover|budget]   SpawnDev.Hive M2 with SpawnDev.AI's host (HiveM2Gate.cs): a client and three
+//                                               serving peers in this process over real RTC, SwarmCoordinator + HiveNode + SpawnDevAiHiveHost over real Managed
+//                                               registries and two real models; placement, SetBudget shares, a local route, a stale placement, a peer killed
+//                                               mid-stream (failover, resume, re-placement), no request lost. Loads models: GPU. -c Release.
+//   hive-m2-unit [model]                        SpawnDevAiHiveHost's mapping on a CPU registry and HiveLoopback (nothing loads, no GPU).
+//
 // Exit code = failures.
 
 if (args.Length > 0 && args[0] == "hive-swarm-test")
@@ -50,10 +56,20 @@ if (args.Length > 0 && args[0] == "hive-longstream-test")
     Environment.ExitCode = await HiveLongStreamChecks.RunAsync(args);
     return;
 }
+if (args.Length > 0 && args[0] == "hive-m2-test")
+{
+    Environment.ExitCode = await HiveM2Gate.RunAsync(args);
+    return;
+}
+if (args.Length > 0 && args[0] == "hive-m2-unit")
+{
+    Environment.ExitCode = await HiveM2Gate.RunUnitAsync(args);
+    return;
+}
 if (args.Length > 0 && args[0] == "hive-m1-test")
 {
     Environment.ExitCode = await HiveM1Gate.RunAsync(args);
     return;
 }
-Console.WriteLine("usage: SpawnDev.AI.Hive.Gate hive-swarm-test [model] [cuda|opencl|cpu] | hive-swarm-unit | hive-failover-test [model] [cuda|opencl|cpu] [--unassigned m] [--port n] [--no-process] | hive-failover-unit | hive-longstream-test [--events n] [--interval s] [--port n] | hive-m1-test [model] [cuda|opencl|cpu] [--no-model] [--headed] [--unassigned m] [--port n]");
+Console.WriteLine("usage: SpawnDev.AI.Hive.Gate hive-swarm-test [model] [cuda|opencl|cpu] | hive-swarm-unit | hive-failover-test [model] [cuda|opencl|cpu] [--unassigned m] [--port n] [--no-process] | hive-failover-unit | hive-longstream-test [--events n] [--interval s] [--port n] | hive-m1-test [model] [cuda|opencl|cpu] [--no-model] [--headed] [--unassigned m] [--port n] | hive-m2-test [cuda|opencl|cpu] [--small m] [--large m] [--red failover|budget] | hive-m2-unit [model]");
 Environment.ExitCode = 2;

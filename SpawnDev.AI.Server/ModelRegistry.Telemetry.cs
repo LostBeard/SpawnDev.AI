@@ -21,14 +21,14 @@ public sealed partial class ModelRegistry
     }
 
     private AiModelTelemetry TelemetrySnapshot(string key)
-        => TelemetryFor(key)?.Snapshot() ?? new AiModelTelemetry(0, null, null, null, null);
+        => TelemetryFor(key)?.Snapshot() ?? new AiModelTelemetry(0, null, null, null, null, null);
 
     /// <summary>One load's numbers: the EWMAs of <see cref="AiModelTelemetry"/>. Recorded once per finished pass, after the decoder returned.</summary>
     internal sealed class ModelTelemetry
     {
         private readonly object _sync = new();
         private int _completed;
-        private double? _prefill, _decode, _ttft, _ttfd;
+        private double? _prefill, _decode, _ttft, _ttfd, _total;
 
         /// <summary>
         /// A finished pass: the engine's own <paramref name="stats"/> (SpawnDev.ILGPU.ML GenerationResult.Stats, measured inside both GGUF engines) give the
@@ -48,6 +48,7 @@ public sealed partial class ModelRegistry
                     Blend(ref _prefill, stats.PrefillTokensPerSecond);
                     Blend(ref _decode, stats.DecodeTokensPerSecond);
                     Blend(ref _ttft, stats.TimeToFirstTokenMs);
+                    Blend(ref _total, stats.TotalMs);
                 }
                 if (timeToFirstDeltaMs is double td) Blend(ref _ttfd, td);
             }
@@ -61,7 +62,7 @@ public sealed partial class ModelRegistry
 
         public AiModelTelemetry Snapshot()
         {
-            lock (_sync) return new AiModelTelemetry(_completed, _prefill, _decode, _ttft, _ttfd);
+            lock (_sync) return new AiModelTelemetry(_completed, _prefill, _decode, _ttft, _ttfd, _total);
         }
     }
 }

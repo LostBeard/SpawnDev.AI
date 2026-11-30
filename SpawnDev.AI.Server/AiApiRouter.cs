@@ -443,6 +443,9 @@ public sealed class AiApiRouter
     /// <item><c>unload</c> (model body): unassign; a model in use drops after its running request.</item>
     /// <item><c>drain</c> <c>{}</c>: refuse new requests (503), answer once the queued and running ones finished (state.drained = true).</item>
     /// <item><c>resume</c> <c>{}</c>: take requests again.</item>
+    /// <item><c>budget</c> <c>{ "bytes": n }</c> (n &gt; 0, or null to clear): the residency's budget (<see cref="ModelRegistry.SetBudgetAsync"/>; SpawnDev.Hive's SetBudget,
+    /// finding F: this host's share of a device it shares). Idle models are trimmed to it at once (state.recentEvictions: reason Trimmed), a model in use or pinned
+    /// is kept, and every later load is placed within it. Any mode. The state's <c>budgetBytes</c> is the new budget.</item>
     /// </list>
     /// Errors: 404 an unknown model or adapter, 400 a bad body (a mayEvict id that is not an assignment included) or a directive outside Managed mode, both
     /// <c>{ "error": message }</c>; 409 <c>model_room</c> (above) for a load whose <c>mayEvict</c> cannot make room.
@@ -476,6 +479,7 @@ public sealed class AiApiRouter
                 case "unload": await registry.UnloadAsync(ReadModelRef(req), t.Aborted); break;
                 case "drain": await registry.DrainAsync(t.Aborted); break;
                 case "resume": registry.Resume(); break;
+                case "budget": await registry.SetBudgetAsync(ReadBudget(req), t.Aborted); break;
                 default: return false;
             }
             await t.WriteJsonAsync(200, new { loaded, state = await registry.GetStateAsync(t.Aborted) });
@@ -549,6 +553,17 @@ public sealed class AiApiRouter
         foreach (var e in me.EnumerateArray())
             ids.Add(e.ValueKind == JsonValueKind.String && e.GetString() is { Length: > 0 } s ? s : throw new ArgumentException("each 'mayEvict' entry must be a non-empty assignment id string"));
         return ids;
+    }
+
+    // The budget body's "bytes": a positive integer, or null to clear the budget. Absent, zero, negative or not an integer is a 400.
+    private static long? ReadBudget(JsonElement req)
+    {
+        if (req.ValueKind != JsonValueKind.Object || !req.TryGetProperty("bytes", out var b))
+            throw new ArgumentException("body needs 'bytes': the budget in bytes (a positive integer), or null to clear it");
+        if (b.ValueKind == JsonValueKind.Null) return null;
+        if (b.ValueKind != JsonValueKind.Number || !b.TryGetInt64(out long bytes) || bytes <= 0)
+            throw new ArgumentException($"'bytes' must be a positive integer number of bytes, or null to clear the budget (got {b.GetRawText()})");
+        return bytes;
     }
 
     private static ModelRef ReadModelRef(JsonElement req)

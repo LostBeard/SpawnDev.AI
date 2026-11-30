@@ -99,7 +99,11 @@ public sealed record AiHiveEviction(string Id, long Bytes,
 /// <param name="TimeToFirstDeltaMs">What a client waits once its request holds the model and the decode gate (queue wait and any load excluded) until the first text delta:
 /// the chat template and tokenization, then the engine's <see cref="TimeToFirstTokenMs"/>, then any text the detokenizer held back (a partial UTF-8 character, a
 /// possible stop string). Measured by the chat engine around the decoder call, so never less than the engine's number.</param>
-public sealed record AiModelTelemetry(int Completed, double? PrefillTokensPerSecond, double? DecodeTokensPerSecond, double? TimeToFirstTokenMs, double? TimeToFirstDeltaMs)
+/// <param name="TotalMs">The engine's whole pass (<c>GenerationStats.TotalMs</c>: from the decoder call until the last token was known on the host; prefill and decode,
+/// no queue wait, no load): what one generation pass of this model costs on this server. A hive host reports it as the model's measured seconds per request (the planner's
+/// estimated completion time, SpawnDev.Hive finding B).</param>
+public sealed record AiModelTelemetry(int Completed, double? PrefillTokensPerSecond, double? DecodeTokensPerSecond, double? TimeToFirstTokenMs, double? TimeToFirstDeltaMs,
+    double? TotalMs)
 {
     /// <summary>The EWMA weight of the newest sample.</summary>
     public const double SmoothingFactor = 0.3;
@@ -456,6 +460,59 @@ public sealed partial class ModelRegistry
     public void Resume()
     {
         lock (_drainLock) { _draining = false; _drained = null; }
+    }
+
+    /// <summary>
+    /// Set the residency's budget (<see cref="ModelResidency.BudgetBytes"/>, which also bounds every allocation of the accelerator through ILGPU's
+    /// <c>DeviceMemoryBudgetBytes</c>) and trim to it: idle models (no lease, not pinned) are dropped, least recently used first, until the budget holds
+    /// (<see cref="ModelResidency.TrimAsync"/>; each drop is a <see cref="ModelEvicted"/> with reason <c>Trimmed</c>, and a dropped assignment reports Evicted).
+    /// A model in use or pinned is never dropped, so the device may stay over a lowered budget until those leases end; every later load is placed within it, and
+    /// a load with <c>mayEvict</c> that cannot make room in it is refused (<see cref="ModelRoomRefusedException"/>). Null clears the budget (nothing is trimmed).
+    /// This is the hive's SetBudget (SpawnDev.Hive finding F, POST /ai/hive/budget): the host's share of a device it shares with other hosts. The budget is the
+    /// residency's, so it covers every kind of model sharing it (an image pipeline included). Any mode. Returns how many models were dropped.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">A budget of zero or less.</exception>
+    public async Task<int> SetBudgetAsync(long? bytes, CancellationToken ct = default)
+    {
+        if (bytes is <= 0) throw new ArgumentOutOfRangeException(nameof(bytes), bytes, "A budget must be a positive number of bytes (null clears it).");
+        ct.ThrowIfCancellationRequested();
+        _residency.BudgetBytes = bytes;
+        return bytes != null ? await _residency.TrimAsync().ConfigureAwait(false) : 0;
+    }
+
+    /// <summary>
+    /// The assignment id <paramref name="model"/> has (or would have) on this server: <see cref="AiHiveAssignment.Id"/>, the residency key without its <c>chat:</c>
+    /// prefix: the canonical model name, plus <c>+</c> adapter <c>@</c> strength for an adapter variant (a registered adapter by its name, a directory by its full
+    /// path). A hive skill's key (SpawnDev.Hive PLAN-Hive finding E). Nothing loads. Throws as <see cref="LoadAsync(ModelRef, IProgress{AiLoadProgress}?, CancellationToken)"/>
+    /// does for a model the provider does not serve or more than one adapter.
+    /// </summary>
+    public async Task<string> AssignmentIdAsync(ModelRef model, CancellationToken ct = default)
+    {
+        var (_, id, _) = await ResolveRefAsync(model, ct).ConfigureAwait(false);
+        return id;
+    }
+
+    /// <summary>
+    /// The inverse of <see cref="AssignmentIdAsync"/>: the <see cref="ModelRef"/> whose assignment id on this server is <paramref name="id"/> (a hive Load directive
+    /// names a skill by that id). A canonical name the provider serves is the model alone; otherwise the id splits at a <c>+</c> into a canonical model name and
+    /// <c>adapter@strength</c> (the strength after the LAST <c>@</c>, as <see cref="float"/> "R" wrote it), trying each <c>+</c> in turn so a model or adapter name
+    /// that contains one still maps. The answer is checked: its own assignment id must be <paramref name="id"/>. Nothing loads.
+    /// </summary>
+    /// <exception cref="FormatException"><paramref name="id"/> is no assignment id this server could have.</exception>
+    public async Task<ModelRef> ModelRefForAssignmentIdAsync(string id, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(id);
+        if (await _provider.ResolveAsync(id, ct).ConfigureAwait(false) == id) return new ModelRef(id);
+        for (int plus = id.IndexOf('+'); plus > 0; plus = id.IndexOf('+', plus + 1))
+        {
+            string canonical = id[..plus], rest = id[(plus + 1)..];
+            int at = rest.LastIndexOf('@');
+            if (at <= 0 || !float.TryParse(rest[(at + 1)..], NumberStyles.Float, CultureInfo.InvariantCulture, out float strength) || !float.IsFinite(strength)) continue;
+            if (await _provider.ResolveAsync(canonical, ct).ConfigureAwait(false) != canonical) continue;
+            var candidate = new ModelRef(canonical, new[] { new AdapterRef(rest[..at], strength) });
+            if (await AssignmentIdAsync(candidate, ct).ConfigureAwait(false) == id) return candidate;
+        }
+        throw new FormatException($"'{id}' is not an assignment id of this server: neither a model its provider serves nor model+adapter@strength of one.");
     }
 
     /// <summary>

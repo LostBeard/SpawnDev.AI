@@ -341,6 +341,9 @@ internal static class HiveChecks
         // ---- Load with mayEvict (SpawnDev.ILGPU.ML 5.8.47's planned AcquireAsync): only the named assignments are dropped, or a 409 model_room with nothing changed
         failures += await MayEvictChecksAsync(registry, residency, acc, router, chat, modelA, modelB, idA, idB, fixture, EvictionCount, EvictionsSince, ShowEv);
 
+        // ---- SetBudget (SpawnDev.Hive finding F): POST /ai/hive/budget trims idle models to the new budget at once, and a strict load past it is refused
+        failures += await BudgetChecksAsync(registry, residency, acc, router, modelA, modelB, idA, idB, EvictionCount, EvictionsSince, ShowEv);
+
         // ---- Drain: new requests refused (503), the running and the queued request finish, then Drained; Resume serves again
         await registry.UnloadAsync(refB);
         await registry.LoadAsync(refA);
@@ -611,6 +614,127 @@ internal static class HiveChecks
         return failures;
     }
 
+    /// <summary>
+    /// SetBudget on real loads (SpawnDev.Hive finding F; ModelRegistry.SetBudgetAsync through POST /ai/hive/budget): A and B resident and idle, A the least recently used.
+    /// A budget that holds only part of them trims at once: exactly A is dropped (reason Trimmed, A reports Evicted), B stays, the residency's budget and the state's
+    /// budgetBytes are the new budget. A strict load of A (mayEvict []) past it is refused 409 model_room and nothing changes; a budget with room for A again lets it load.
+    /// The red-check is a mutation: SetBudgetAsync without its trim leaves A resident (run by hand, see the commit). Leaves A and B assigned, no budget. Returns the failures.
+    /// </summary>
+    private static async Task<int> BudgetChecksAsync(ModelRegistry registry, ModelResidency residency, Accelerator acc, AiApiRouter router, string modelA, string modelB,
+        string idA, string idB, Func<int> evictionCount, Func<int, AiHiveEviction[]> evictionsSince, Func<IEnumerable<AiHiveEviction>, string> showEv)
+    {
+        int failures = 0;
+        void Check(bool ok, string what) { Console.WriteLine($"TEST: {what}|{(ok ? "PASS" : "FAIL")}"); if (!ok) failures++; }
+        var refA = new ModelRef(modelA);
+        var refB = new ModelRef(modelB);
+        bool Resident(string id) => registry.GetState().Resident.Any(r => r.Id == id);
+        long BytesOf(string id) => registry.GetState().Resident.FirstOrDefault(r => r.Id == id)?.Bytes ?? 0;
+        string Show() => "[" + string.Join(", ", registry.GetState().Resident.Select(r => $"{r.Id} {r.Bytes >> 20} MB")) + "]";
+        long oldReserve = residency.ReserveBytes;
+        try
+        {
+            residency.BudgetBytes = null;
+            await registry.LoadAsync(refA);
+            await registry.LoadAsync(refB);   // B used last: A is the least recently used
+            long bytesA = BytesOf(idA), bytesB = BytesOf(idB);
+            Check(Resident(idA) && Resident(idB) && bytesA > 0 && bytesB > 0, $"budget setup: A {bytesA >> 20} MB and B {bytesB >> 20} MB resident {Show()}");
+            residency.ReserveBytes = 1 << 20;
+            await acc.SynchronizeAsync();
+            acc.ReclaimDeviceMemory(acc.ReclaimableDeviceBytes());
+            // Dropping A (the least recently used) is enough, dropping nothing is not: what is held minus half of A, plus the reserve.
+            long budget = acc.AllocatedDeviceBytes - bytesA / 2 + residency.ReserveBytes;
+            int mark = evictionCount();
+            var r = await RouteAsync(router, "/ai/hive/budget", new { bytes = budget });
+            var ev = evictionsSince(mark);
+            var st = registry.GetState();
+            Check(r.Status == 200 && r.Json is { } j && j.GetProperty("state").GetProperty("budgetBytes").GetInt64() == budget && residency.BudgetBytes == budget && st.BudgetBytes == budget,
+                $"POST /ai/hive/budget applies the budget: the residency's and the state's budgetBytes are {budget >> 20} MB (status {r.Status})");
+            Check(!Resident(idA) && Resident(idB) && ev.Length == 1 && ev[0] is { Reason: ModelEvictionReason.Trimmed } && ev[0].Id == idA
+                && st.Assigned.Any(a => a.Id == idA && a.State == AiHiveAssignmentState.Evicted),
+                $"the budget trims at once: exactly A, the least recently used idle model, is dropped (Trimmed, A Evicted), B stays (dropped {showEv(ev)}; resident {Show()})");
+            mark = evictionCount();
+            var strict = await RouteAsync(router, "/ai/hive/load", new { model = modelA, mayEvict = Array.Empty<string>() });
+            Check(strict.Status == 409 && strict.Json is { } sj && sj.GetProperty("error").GetString() == "model_room" && !Resident(idA) && Resident(idB) && evictionsSince(mark).Length == 0,
+                $"a strict load of A (mayEvict []) past the budget is refused 409 model_room, nothing dropped (status {strict.Status}, {strict.Body})");
+            await acc.SynchronizeAsync();
+            acc.ReclaimDeviceMemory(acc.ReclaimableDeviceBytes());
+            var roomy = await RouteAsync(router, "/ai/hive/budget", new { bytes = acc.AllocatedDeviceBytes + bytesA + residency.ReserveBytes + (64 << 20) });
+            var again = await RouteAsync(router, "/ai/hive/load", new { model = modelA, mayEvict = Array.Empty<string>() });
+            Check(roomy.Status == 200 && again.Status == 200 && Resident(idA) && Resident(idB),
+                $"red pair: with a budget that has room for A beside B, the same strict load loads it (status {roomy.Status}/{again.Status}; resident {Show()})");
+            var clear = await RouteAsync(router, "/ai/hive/budget", new { bytes = (long?)null });
+            Check(clear.Status == 200 && residency.BudgetBytes == null && clear.Json is { } cj && cj.GetProperty("state").GetProperty("budgetBytes").ValueKind == JsonValueKind.Null,
+                $"POST /ai/hive/budget {{ bytes: null }} clears the budget (status {clear.Status})");
+        }
+        finally { residency.BudgetBytes = null; residency.ReserveBytes = oldReserve; }
+        return failures;
+    }
+
+    /// <summary>
+    /// The model-free SetBudget and assignment-id checks (CPU, nothing loads): POST /ai/hive/budget sets the residency's budget (the state says so), refuses a body
+    /// without a positive integer <c>bytes</c> (400), and null clears it; a budget set through the route bounds the planned load (canfit with <c>mayEvict=</c>: half the
+    /// estimate does not fit, twice it does, the red pair), and a strict load past it is a 409 model_room with nothing assigned. The assignment id of a model and of an
+    /// adapter variant (a directory whose path has a '+' and an '@') round-trips through <see cref="ModelRegistry.ModelRefForAssignmentIdAsync"/>, and an id that is not
+    /// one is a FormatException. Leaves no budget and OnDemand mode. Returns the failures.
+    /// </summary>
+    private static async Task<int> BudgetUnitChecksAsync(ModelRegistry registry, ModelResidency residency, Accelerator acc, AiApiRouter router, string model)
+    {
+        int failures = 0;
+        void Check(bool ok, string what) { Console.WriteLine($"TEST: {what}|{(ok ? "PASS" : "FAIL")}"); if (!ok) failures++; }
+        string id = await registry.Provider.ResolveAsync(model) ?? throw new FileNotFoundException(model);
+        long estimate = await registry.Provider.EstimateDeviceBytesAsync(id, 8192);
+        long Held() => acc.AllocatedDeviceBytes - acc.ReclaimableDeviceBytes();
+        long? oldBudget = residency.BudgetBytes;
+        long oldReserve = residency.ReserveBytes;
+        try
+        {
+            const long five = 5_000_000_000;
+            var set = await RouteAsync(router, "/ai/hive/budget", new { bytes = five });
+            Check(set.Status == 200 && residency.BudgetBytes == five && registry.GetState().BudgetBytes == five
+                && set.Json is { } j && j.GetProperty("state").GetProperty("budgetBytes").GetInt64() == five,
+                $"POST /ai/hive/budget {{ bytes: {five} }} sets the residency's budget and the state reports it (status {set.Status})");
+            var bad = new List<int>();
+            foreach (var body in new object[] { new { }, new { bytes = 0 }, new { bytes = -5 }, new { bytes = "lots" }, new { bytes = 1.5 } })
+                bad.Add((await RouteAsync(router, "/ai/hive/budget", body)).Status);
+            Check(bad.All(s => s == 400) && residency.BudgetBytes == five,
+                $"a budget body without a positive integer 'bytes' (absent, 0, negative, a string, a fraction) is a 400 and changes nothing ({string.Join(", ", bad)})");
+
+            await registry.SetModeAsync(ResidencyMode.Managed);
+            string strict = "/ai/hive/canfit?model=" + Uri.EscapeDataString(model) + "&mayEvict=";
+            await RouteAsync(router, "/ai/hive/budget", new { bytes = Held() + residency.ReserveBytes + estimate / 2 });
+            var tight = await RouteGetAsync(router, strict);
+            var refused = await RouteAsync(router, "/ai/hive/load", new { model, mayEvict = Array.Empty<string>() });
+            Check(tight.Status == 200 && tight.Json is { } tj && !tj.GetProperty("fits").GetBoolean()
+                && refused.Status == 409 && refused.Json is { } rj && rj.GetProperty("error").GetString() == "model_room" && registry.GetState().Assigned.Count == 0,
+                $"a budget of half the estimate set through the route: the strict plan does not fit and the strict load is refused 409 model_room, nothing assigned ({tight.Body}; {refused.Status})");
+            await RouteAsync(router, "/ai/hive/budget", new { bytes = Held() + residency.ReserveBytes + 2 * estimate });
+            var roomy = await RouteGetAsync(router, strict);
+            Check(roomy.Status == 200 && roomy.Json is { } oj && oj.GetProperty("fits").GetBoolean(), $"red pair: a budget of twice the estimate set through the route fits ({roomy.Body})");
+            var clear = await RouteAsync(router, "/ai/hive/budget", new { bytes = (long?)null });
+            Check(clear.Status == 200 && residency.BudgetBytes == null && registry.GetState().BudgetBytes == null, $"{{ bytes: null }} clears the budget (status {clear.Status})");
+
+            // Assignment ids: the hive skill key (SpawnDevAiHiveHost) maps back to the ModelRef a Load directive loads.
+            var baseRef = await registry.ModelRefForAssignmentIdAsync(id);
+            string odd = Path.Combine(AppContext.BaseDirectory, "adapters+v2", "tutor@home");   // never read: an id is built without touching the adapter
+            var variant = new ModelRef(model, new[] { new AdapterRef(odd, 0.35f) });
+            string variantId = await registry.AssignmentIdAsync(variant);
+            var back = await registry.ModelRefForAssignmentIdAsync(variantId);
+            FormatException? notAnId = null;
+            try { await registry.ModelRefForAssignmentIdAsync("no-such-model-spawndev:404+x@1"); } catch (FormatException ex) { notAnId = ex; }
+            Check(baseRef is { Adapters: null } && baseRef.Model == id && await registry.AssignmentIdAsync(baseRef) == id
+                && back.Model == id && back.Adapters is { Count: 1 } ad && ad[0].Strength == 0.35f && await registry.AssignmentIdAsync(back) == variantId
+                && variantId == id + "+" + Path.GetFullPath(odd) + "@0.35" && notAnId != null,
+                $"assignment ids round-trip: {id} and {variantId} map back to their ModelRefs, an id that is none is a FormatException ({notAnId?.Message ?? "no exception"})");
+        }
+        finally
+        {
+            residency.BudgetBytes = oldBudget;
+            residency.ReserveBytes = oldReserve;
+            await registry.SetModeAsync(ResidencyMode.OnDemand);
+        }
+        return failures;
+    }
+
     /// <summary>`hive-unit [model]`: the model-free CanFit checks alone (CPU accelerator; the estimate is read from the GGUF header, nothing loads, no GPU).</summary>
     public static async Task<int> RunUnitAsync(string[] args)
     {
@@ -624,6 +748,7 @@ internal static class HiveChecks
         int failures = await CanFitEmptyChecksAsync(registry, residency, acc, router, model, 8192);
         failures += await StateUnitChecksAsync(registry, residency, acc, router, model);
         failures += await CachedStoreChecksAsync(acc);
+        failures += await BudgetUnitChecksAsync(registry, residency, acc, router, model);
         // Nothing loaded: no model resident, none ever measured by the residency (every finished load records its size), nothing dropped. Not LoadGeneration,
         // which the state checks' mode switches move without a load (SetModeAsync).
         bool nothing = registry.GetState() is { Resident.Count: 0, RecentEvictions.Count: 0 } && residency.KnownSizes.Count == 0;

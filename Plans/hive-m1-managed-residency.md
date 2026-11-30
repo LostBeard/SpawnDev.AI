@@ -171,10 +171,32 @@ load, expectedBytes, tag, mayDrop)`, `CanFit(bytes, mayDrop)` -> `ModelDropPlan`
   needs [B], nothing changed; (c) `[]` refused, then loads once it fits as is; (d) without mayEvict B is dropped as before (the red pair). Red-check with
   `mayDrop = _ => true`: (a), (b), (c) fail, (d) passes. `hive-unit` (CPU): the 400s, the 409 shape on a strict load with its new assignment removed, and an
   existing assignment refused for room staying Failed with the reason.
-- Not built yet: the SpawnDev.Hive host adapter (`HiveHost.LoadAsync(skill, models, mayEvict, ...)`) that will call this route; Pin has no `mayEvict`.
-- **Per-device budget (Hive finding F, agreed with Seven 2026-11-30):** hosts sharing a GPU (e.g. SpawnDev.AI chat + SpawnGen image) each run
-  their own ModelResidency and cannot see each other, so the planner groups peers by DeviceId, sums residents across hosts and assigns each
-  host a share. SpawnDev.AI TODO: `POST /ai/hive/budget {bytes}` applied as ModelResidency.BudgetBytes (trim or refuse locally); the
-  advert/state carries DeviceId (supplied by the host app), device total and, on CUDA, device-wide free memory; until a share arrives,
-  advertise half the device (or a configured share), never the whole card. Wire after Hive's SetBudget directive lands.
+- The SpawnDev.Hive host adapter is built (below, "Hive M2 host"); Pin has no `mayEvict`.
+- **Per-device budget (Hive finding F): done** (below). `ModelRegistry.SetBudgetAsync(bytes)` / `POST /ai/hive/budget {bytes}` (null clears) sets
+  ModelResidency.BudgetBytes and trims idle models to it at once (reason Trimmed); a model in use or pinned stays, and every later load is placed
+  within it (a strict mayEvict load past it is 409 model_room).
 - **Load wait (done, fedfd92):** a request for an assignment still Loading waits for the load (409 only if it fails).
+
+## Hive M2 host: SpawnDevAiHiveHost (Data, 2026-11-30; SpawnDev.Hive 0.2.3 on Swarm 0.2.7 / RTC 2.5.3)
+
+Built in SpawnDev.AI.Hive (still the only project that references Swarm and Hive):
+- **`SpawnDevAiHiveHost : IHiveSkillHost`** over the in-process Managed ModelRegistry (no HTTP hop). A skill is ONE model, fit mode Sum, keyed by the
+  assignment id (`ModelRegistry.AssignmentIdAsync`; `ModelRefForAssignmentIdAsync` maps a directive's key back, trying each `+` so names with one still
+  map). State: Resident assignments as Ready (bytes, requests in flight = leases minus the pin, last used on the node's clock, pinned), Loading ones as
+  Loading at the planner's bytes, Failed ones in FailedSkills, Cached, the budget, QueueDepth = the registry's Active (the PEER's queue, finding B),
+  measured seconds per request = the new per-pass `AiModelTelemetry.TotalMs` EWMA (the engine's GenerationStats.TotalMs). Load = the registry's mayEvict
+  load (ids no longer assigned are dropped from mayEvict); a room refusal is Refused with needs. Unload / Pin / Unpin / Drain / Resume; Evicted forwards
+  ModelEvicted. Changed on a load's first stage, its end, an eviction, an unload, a budget applied, pin, unpin, drain. CanServeLocally stays false.
+- **Finding F fields:** DeviceId from the host app (`SpawnDevAiHiveHostOptions.DeviceId`; recommended `SpawnDevAiHiveHost.RecommendedDeviceId(acc)`:
+  SHA-256 of the OS machine id and the accelerator identity, PCI location on CUDA); DeviceTotalBytes = the accelerator's memory unless the app sets the
+  hive's part of it; DeviceFreeBytes = `CudaAccelerator.GetFreeMemory()` (cuMemGetInfo, every process, not clamped to the budget), else -1.
+  `CreateAsync` applies the initial share (default half the device) to the residency before the first advert; SetBudgetAsync applies a share.
+- **HiveChatRouter hive mode** (`new HiveChatRouter(node, skillFor, localRouter)`, `Bind(binding)` per session): `node.PickAsync` with one request id per
+  request; a refusal (409/503/404) is `ReportStale` and a retry after a newer placement (never a permanent exclude); only a closed session is excluded;
+  failover and resume as in static mode; a null route session is served in process through `HiveLoopback` (the same client, host and frames, no
+  session). Static mode unchanged (hive-failover-unit / -test green).
+- **Gates:** `hive-m2-unit` (CPU, 14 checks) and `hive-m2-test` (CUDA, 19 checks; Seven's M2 pattern with real models): see HiveM2Gate.cs.
+- **Finding for ML (Tuvok):** `ModelResidency.TrimAsync` drops idle models while idle pool scratch counts as allocated; `MakeRoomAsync` reclaims idle
+  scratch first (`ReclaimIdle`). A SetBudget whose share is above the models but below models + idle scratch can drop a model the share had room for.
+  Not hit by the gates (hive-test reclaims before squeezing; the M2 shares leave room); asked of ML, not worked around here.
+
