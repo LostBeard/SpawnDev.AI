@@ -22,8 +22,11 @@ public readonly record struct HiveSwarmFrame(Guid RequestId, uint FrameSeq, Swar
 /// <item>Connect: a <see cref="HiveAiClient"/> whose requests and cancels go out as 0x100 / 0x102 on Control and whose frames come in from 0x101
 /// (both channels); the session closing fails every in-flight call with <see cref="HiveChannelClosedException"/> carrying Swarm's close reason.</item>
 /// </list>
-/// Create the binding BEFORE <see cref="SwarmSession.Start"/> (Swarm takes registrations only before it starts). One session may serve and
-/// connect at once (<see cref="ServeAndConnect"/>): each side then registers all three types.
+/// Create the binding BEFORE <see cref="SwarmSession.Start"/>: Swarm takes registrations and range reservations only before it starts, and
+/// a binding created on a started session throws <see cref="InvalidOperationException"/>. Every binding reserves SpawnDev.AI's type range
+/// (<see cref="HiveSwarmWire.Reserve"/>, 0x100-0x1FF), so a message type a newer peer adds there is dropped and counted
+/// (<see cref="SwarmSession.IgnoredMessages"/>) instead of closing the session. One session may serve and connect at once
+/// (<see cref="ServeAndConnect"/>): each side then registers all three types.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -48,6 +51,10 @@ public sealed class HiveSwarmBinding
     private HiveSwarmBinding(SwarmSession session, AiApiRouter? router, bool connect)
     {
         Session = session;
+        // Forward compatibility (Swarm 0.2.5): a type a newer peer added in 0x100-0x1FF is dropped and counted (IgnoredMessages), not a session
+        // close. First, so a binding attached to a session that already started fails here with HiveSwarmWire.Reserve's explanation, before
+        // any registration (Swarm takes reservations and registrations only before Start).
+        HiveSwarmWire.Reserve(session);
         if (router != null)
         {
             Host = new HiveAiServerHost(router, SendFrameAsync);
@@ -63,13 +70,13 @@ public sealed class HiveSwarmBinding
             TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
     }
 
-    /// <summary>Serve this session's requests with <paramref name="router"/> (the peer is a hive client). Call before <see cref="SwarmSession.Start"/>.</summary>
+    /// <summary>Serve this session's requests with <paramref name="router"/> (the peer is a hive client). Call before <see cref="SwarmSession.Start"/> (else <see cref="InvalidOperationException"/>).</summary>
     public static HiveSwarmBinding Serve(SwarmSession session, AiApiRouter router) => new(session, router ?? throw new ArgumentNullException(nameof(router)), connect: false);
 
-    /// <summary>Call the peer's server over this session (<see cref="Client"/>). Call before <see cref="SwarmSession.Start"/>.</summary>
+    /// <summary>Call the peer's server over this session (<see cref="Client"/>). Call before <see cref="SwarmSession.Start"/> (else <see cref="InvalidOperationException"/>).</summary>
     public static HiveSwarmBinding Connect(SwarmSession session) => new(session, null, connect: true);
 
-    /// <summary>Both: serve the peer's requests and call the peer's server on one session. Call before <see cref="SwarmSession.Start"/>.</summary>
+    /// <summary>Both: serve the peer's requests and call the peer's server on one session. Call before <see cref="SwarmSession.Start"/> (else <see cref="InvalidOperationException"/>).</summary>
     public static HiveSwarmBinding ServeAndConnect(SwarmSession session, AiApiRouter router) => new(session, router ?? throw new ArgumentNullException(nameof(router)), connect: true);
 
     /// <summary>The session.</summary>

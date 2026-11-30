@@ -6,7 +6,7 @@
 		<Nullable>enable</Nullable>
 		<LangVersion>latest</LangVersion>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
-		<!-- Not packed yet (a SpawnDev.AI.Hive package is a later decision). SpawnDev.Swarm 0.2.2 and RTC 2.5.2 are on nuget.org (2026-11-30; 0.2.2: heartbeat echo for background tabs, connector heartbeat settings). 0.2.1 fixes connector sessions dying at a tracker re-announce (RTC 2.5.2: an established link always wins the glare tie-break). 0.2.0 brought the
+		<!-- Not packed yet (a SpawnDev.AI.Hive package is a later decision). SpawnDev.Swarm 0.2.5 and RTC 2.5.2 are on nuget.org (2026-11-30; 0.2.5: wire forward compatibility, the extension list every hive message ends with and ReserveRange(0x100, 0x1FF), a one-time whole-hive break: peers before it cannot talk to it. 0.2.2: heartbeat echo for background tabs, connector heartbeat settings). 0.2.1 fixes connector sessions dying at a tracker re-announce (RTC 2.5.2: an established link always wins the glare tie-break). 0.2.0 brought the
 		     session heartbeat (PeerUnresponsive, 6 missed 1 s beats by default) that HiveChatRouter's failover relies on, and handshake version 2:
 		     0.1.0 peers are refused, so every hive peer must be on 0.2.0 or later.
 		     This project is the ONLY place in SpawnDev.AI that references Swarm; SpawnDev.AI and SpawnDev.AI.Server stay free of it,
@@ -21,7 +21,7 @@
 
 	<ItemGroup>
 		<!-- PackageReference only (never a ProjectReference to the Swarm repo). -->
-		<PackageReference Include="SpawnDev.Swarm" Version="0.2.2" />
+		<PackageReference Include="SpawnDev.Swarm" Version="0.2.5" />
 		<!-- Pinned: Swarm's handshake needs RTC's verified DTLS fingerprint API, first in 2.5.0; 2.5.2 brings
 		     SpawnDev.SIPSorcery 10.0.13. Keep this equal to the version Swarm was built against. -->
 		<PackageReference Include="SpawnDev.RTC" Version="2.5.2" />

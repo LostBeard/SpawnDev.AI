@@ -98,6 +98,7 @@ internal static class HiveLongStreamChecks
         {
             OnSession = s =>
             {
+                HiveSwarmWire.Reserve(s);   // a hand-registered hive peer reserves the range like a binding does
                 s.Register(HiveSwarmWire.RequestType, SwarmRole.Worker, m => { requests.Writer.TryWrite((HiveSwarmWire.DecodeRequest(m.Payload), s)); return Task.CompletedTask; });
                 s.Register(HiveSwarmWire.CancelType, SwarmRole.Worker, _ => Task.CompletedTask);
                 s.Start();

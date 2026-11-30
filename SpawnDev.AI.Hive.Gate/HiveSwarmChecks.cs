@@ -36,7 +36,9 @@ using SpawnDev.Swarm.Transport;
 /// CanonicalReader, the channel rule, /v1/models and /api/version over Swarm, a 300 KB artifact (a ~400 KB JSON frame) over Bulk and a 200 KB request
 /// body over Control (both fragmented by Swarm), frames split across Control and Bulk reassembled in FrameSeq order (red-check: reordering off),
 /// Cancel reaching the peer, and a session closing under an in-flight call (the client's own close; the server's close, which FAILS on desktop
-/// SpawnDev.RTC 2.5.0-local.1, and so does the server host's check of the client's close).
+/// SpawnDev.RTC 2.5.0-local.1, and so does the server host's check of the client's close). Forward compatibility (Swarm 0.2.5): every payload's
+/// extension list (unknown tags skipped, malformed lists refused, both against CanonicalWriter / CanonicalReader), and over a real session pair an
+/// unknown type inside the reserved 0x100-0x1FF ignored and counted while one outside it still closes the session.
 /// </remarks>
 internal static class HiveSwarmChecks
 {
@@ -222,6 +224,7 @@ internal static class HiveSwarmChecks
     private static async Task UnitChecksAsync(IPortableCrypto crypto, AiApiRouter router, Action<bool, string> Check)
     {
         WireChecks(Check);
+        await ReservedRangeChecksAsync(crypto, router, Check);
 
         // ---- the served pair: routes over Swarm against the direct router call
         using (var b = await BoundPair.ConnectAsync(crypto, router))
@@ -389,32 +392,39 @@ internal static class HiveSwarmChecks
         var body = Encoding.UTF8.GetBytes("{\"model\":\"m\",\"x\":\"ü中\"}");
         var req = new HiveAiRequest(id, "POST", "/ai/artifacts/ü中", body);
         var mine = HiveSwarmWire.EncodeRequest(req);
-        var canon = new CanonicalWriter().Bytes(idBytes).String(req.Method).String(req.Path).Bytes(body).ToArray();
-        Check(mine.AsSpan().SequenceEqual(canon), $"unit: a Request payload is CanonicalWriter's Bytes(id) String(method) String(path) Bytes(body) byte for byte ({mine.Length} bytes)");
+        var canon = new CanonicalWriter().Bytes(idBytes).String(req.Method).String(req.Path).Bytes(body).Extensions(null).ToArray();
+        Check(mine.AsSpan().SequenceEqual(canon), $"unit: a Request payload is CanonicalWriter's Bytes(id) String(method) String(path) Bytes(body) Extensions(empty) byte for byte ({mine.Length} bytes)");
         var back = HiveSwarmWire.DecodeRequest(canon);
         var cr = new CanonicalReader(mine);
-        bool readerAgrees = cr.Bytes().AsSpan().SequenceEqual(idBytes) && cr.String() == req.Method && cr.String() == req.Path && cr.Bytes().AsSpan().SequenceEqual(body);
+        bool readerAgrees = cr.Bytes().AsSpan().SequenceEqual(idBytes) && cr.String() == req.Method && cr.String() == req.Path && cr.Bytes().AsSpan().SequenceEqual(body)
+            && cr.Extensions().Count == 0;
         cr.End();
         Check(back.RequestId == id && back.Method == req.Method && back.Path == req.Path && back.Body.Span.SequenceEqual(body) && readerAgrees,
             "unit: a Request decodes from CanonicalWriter's bytes, and CanonicalReader reads ours");
 
         var frame = new AiWireFrame { T = "event", Data = "{\"w\":\"1\"}" }.ToUtf8();
         var fMine = HiveSwarmWire.EncodeFrame(id, 7, frame);
-        var fCanon = new CanonicalWriter().Bytes(idBytes).U32(7).Bytes(frame).ToArray();
+        var fCanon = new CanonicalWriter().Bytes(idBytes).U32(7).Bytes(frame).Extensions(null).ToArray();
         var (fid, fseq, fbytes) = HiveSwarmWire.DecodeFrame(fCanon);
-        Check(fMine.AsSpan().SequenceEqual(fCanon) && fid == id && fseq == 7 && fbytes.Span.SequenceEqual(frame),
-            "unit: a Frame payload is CanonicalWriter's Bytes(id) U32(seq) Bytes(frame) byte for byte, and decodes back");
+        var fr = new CanonicalReader(fMine);
+        bool fReaderAgrees = fr.Bytes().AsSpan().SequenceEqual(idBytes) && fr.U32() == 7 && fr.Bytes().AsSpan().SequenceEqual(frame) && fr.Extensions().Count == 0;
+        fr.End();
+        Check(fMine.AsSpan().SequenceEqual(fCanon) && fid == id && fseq == 7 && fbytes.Span.SequenceEqual(frame) && fReaderAgrees,
+            "unit: a Frame payload is CanonicalWriter's Bytes(id) U32(seq) Bytes(frame) Extensions(empty) byte for byte, decodes back, and CanonicalReader reads ours");
         var cMine = HiveSwarmWire.EncodeCancel(id);
-        Check(cMine.AsSpan().SequenceEqual(new CanonicalWriter().Bytes(idBytes).ToArray()) && HiveSwarmWire.DecodeCancel(cMine) == id,
-            "unit: a Cancel payload is CanonicalWriter's Bytes(id) byte for byte, and decodes back");
+        var ccr = new CanonicalReader(cMine);
+        bool cReaderAgrees = ccr.Bytes().AsSpan().SequenceEqual(idBytes) && ccr.Extensions().Count == 0;
+        ccr.End();
+        Check(cMine.AsSpan().SequenceEqual(new CanonicalWriter().Bytes(idBytes).Extensions(null).ToArray()) && HiveSwarmWire.DecodeCancel(cMine) == id && cReaderAgrees,
+            "unit: a Cancel payload is CanonicalWriter's Bytes(id) Extensions(empty) byte for byte, decodes back, and CanonicalReader reads ours");
 
         // Malformed payloads: ours and Swarm's reader both refuse them.
         var bad = new (string What, byte[] Bytes)[]
         {
             ("its last byte cut", mine[..^1]),
             ("a trailing byte", mine.Append((byte)0).ToArray()),
-            ("a 15-byte id", new CanonicalWriter().Bytes(idBytes[..15]).String("GET").String("/").Bytes(Array.Empty<byte>()).ToArray()),
-            ("invalid UTF-8 in the path", new CanonicalWriter().Bytes(idBytes).String("GET").Bytes(new byte[] { 0x2f, 0xff }).Bytes(Array.Empty<byte>()).ToArray()),
+            ("a 15-byte id", new CanonicalWriter().Bytes(idBytes[..15]).String("GET").String("/").Bytes(Array.Empty<byte>()).Extensions(null).ToArray()),
+            ("invalid UTF-8 in the path", new CanonicalWriter().Bytes(idBytes).String("GET").Bytes(new byte[] { 0x2f, 0xff }).Bytes(Array.Empty<byte>()).Extensions(null).ToArray()),
         };
         foreach (var (what, bytes) in bad)
         {
@@ -423,14 +433,138 @@ internal static class HiveSwarmChecks
             try
             {
                 var rr = new CanonicalReader(bytes);
-                var rid = rr.Bytes(); rr.String(); rr.String(); rr.Bytes(); rr.End();
+                var rid = rr.Bytes(); rr.String(); rr.String(); rr.Bytes(); rr.Extensions(); rr.End();
                 if (rid.Length != 16) swarmRefuses = true;   // Swarm checks a 16-byte id itself, as its envelope's MsgId
             }
             catch (CanonicalFormatException) { swarmRefuses = true; }
             Check(oursRefuses && swarmRefuses, $"unit: a Request with {what} is refused (ours and CanonicalReader)");
         }
+
+        ExtensionChecks(Check, id, idBytes, req, body, frame);
         Check(HiveSwarmWire.ChannelFor(HiveSwarmWire.BulkThresholdBytes) == SwarmChannelKind.Control && HiveSwarmWire.ChannelFor(HiveSwarmWire.BulkThresholdBytes + 1) == SwarmChannelKind.Bulk,
             $"unit: a Frame payload of {HiveSwarmWire.BulkThresholdBytes} bytes goes on Control, one byte more on Bulk");
+    }
+
+    /// <summary>
+    /// Forward compatibility of the payloads (Swarm 0.2.5's extension list, the last field of every hive message): (a) unknown tags are skipped and
+    /// the message decodes to the same values, its Body / Frame still a slice of the received payload; ours encodes a non-empty list as
+    /// CanonicalWriter.Extensions does; (b) a malformed list is refused, by ours (HiveWireFormatException) and by CanonicalReader alike.
+    /// </summary>
+    private static void ExtensionChecks(Action<bool, string> Check, Guid id, byte[] idBytes, HiveAiRequest req, byte[] body, byte[] frame)
+    {
+        // Tags this version does not know (it knows none yet), one of them past 0x8000 so the u16 is read unsigned.
+        var unknown = new CanonicalExtension[] { new(7, Encoding.UTF8.GetBytes("a field from the future")), new(0x9001, new byte[] { 0, 1, 2, 255 }) };
+        var full = Enumerable.Range(1, HiveSwarmWire.MaxExtensionCount)
+            .Select(i => new CanonicalExtension((ushort)(i * 3), new byte[i == 1 ? HiveSwarmWire.MaxExtensionBytes - (HiveSwarmWire.MaxExtensionCount - 1) : 1])).ToArray();
+
+        foreach (var (what, ext) in new[] { ($"2 unknown tags (7, 0x9001)", unknown), ($"{full.Length} unknown tags with {HiveSwarmWire.MaxExtensionBytes} value bytes (the limits exactly)", full) })
+        {
+            var rq = new CanonicalWriter().Bytes(idBytes).String(req.Method).String(req.Path).Bytes(body).Extensions(ext).ToArray();
+            var fr = new CanonicalWriter().Bytes(idBytes).U32(9).Bytes(frame).Extensions(ext).ToArray();
+            var cn = new CanonicalWriter().Bytes(idBytes).Extensions(ext).ToArray();
+            bool same = false, slices = false, oursEncodes = false;
+            string? error = null;
+            try
+            {
+                var r = HiveSwarmWire.DecodeRequest(rq);
+                var (fid, fseq, fbytes) = HiveSwarmWire.DecodeFrame(fr);
+                var cid = HiveSwarmWire.DecodeCancel(cn);
+                same = r.RequestId == id && r.Method == req.Method && r.Path == req.Path && r.Body.Span.SequenceEqual(body)
+                    && fid == id && fseq == 9 && fbytes.Span.SequenceEqual(frame) && cid == id;
+                // Zero-copy: the Body and the Frame are slices of the received payload, not copies.
+                slices = System.Runtime.InteropServices.MemoryMarshal.TryGetArray(r.Body, out var rb) && ReferenceEquals(rb.Array, rq)
+                    && System.Runtime.InteropServices.MemoryMarshal.TryGetArray(fbytes, out var fb) && ReferenceEquals(fb.Array, fr);
+            }
+            catch (Exception ex) { error = $"{ex.GetType().Name}: {ex.Message}"; }
+            oursEncodes = HiveSwarmWire.EncodeRequest(req, ext).AsSpan().SequenceEqual(rq) && HiveSwarmWire.EncodeFrame(id, 9, frame, ext).AsSpan().SequenceEqual(fr)
+                && HiveSwarmWire.EncodeCancel(id, ext).AsSpan().SequenceEqual(cn);
+            Check(same && slices, $"unit: (a) a Request, a Frame and a Cancel carrying {what} decode to the same values, Body and Frame still slices of the payload{(error == null ? "" : " " + error)}");
+            Check(oursEncodes, $"unit: (a) ours encodes {what} as CanonicalWriter.Extensions does, byte for byte, in all three messages");
+        }
+
+        // Ours refuses to ENCODE what CanonicalWriter refuses (descending tags, over the limits), with its ArgumentException.
+        var unordered = new CanonicalExtension[] { new(5, new byte[1]), new(3, new byte[1]) };
+        var tooMany = Enumerable.Range(1, HiveSwarmWire.MaxExtensionCount + 1).Select(i => new CanonicalExtension((ushort)i, new byte[1])).ToArray();
+        var tooBig = new CanonicalExtension[] { new(1, new byte[HiveSwarmWire.MaxExtensionBytes + 1]) };
+        foreach (var (what, ext) in new[] { ("descending tags", unordered), ($"{tooMany.Length} entries", tooMany), ($"{HiveSwarmWire.MaxExtensionBytes + 1} value bytes", tooBig) })
+        {
+            bool oursRefuses = false, swarmRefuses = false;
+            try { HiveSwarmWire.EncodeFrame(id, 1, frame, ext); } catch (ArgumentException) { oursRefuses = true; }
+            try { new CanonicalWriter().Extensions(ext); } catch (ArgumentException) { swarmRefuses = true; }
+            Check(oursRefuses && swarmRefuses, $"unit: (b) an extension list with {what} is refused at encoding (ours and CanonicalWriter)");
+        }
+
+        // (b) Malformed extension lists after valid fields: every message refuses them (HiveWireFormatException), and so does CanonicalReader.
+        var messages = new (string Name, byte[] Prefix, Action<byte[]> Ours, Action<CanonicalReader> Fields)[]
+        {
+            ("Request", new CanonicalWriter().Bytes(idBytes).String(req.Method).String(req.Path).Bytes(body).ToArray(),
+                b => HiveSwarmWire.DecodeRequest(b), r => { r.Bytes(); r.String(); r.String(); r.Bytes(); }),
+            ("Frame", new CanonicalWriter().Bytes(idBytes).U32(9).Bytes(frame).ToArray(), b => HiveSwarmWire.DecodeFrame(b), r => { r.Bytes(); r.U32(); r.Bytes(); }),
+            ("Cancel", new CanonicalWriter().Bytes(idBytes).ToArray(), b => HiveSwarmWire.DecodeCancel(b), r => r.Bytes()),
+        };
+        var tails = new (string What, byte[] Tail)[]
+        {
+            ("no extension list (the pre-0.2.5 layout)", Array.Empty<byte>()),
+            ("descending tags", new CanonicalWriter().U32(2).U16(5).Bytes(new byte[1]).U16(3).Bytes(new byte[1]).ToArray()),
+            ("a repeated tag", new CanonicalWriter().U32(2).U16(5).Bytes(new byte[1]).U16(5).Bytes(new byte[1]).ToArray()),
+            ($"{tooMany.Length} entries (over {HiveSwarmWire.MaxExtensionCount})", new CanonicalWriter().Extensions(tooMany, maxCount: tooMany.Length).ToArray()),
+            ($"{HiveSwarmWire.MaxExtensionBytes + 1} value bytes (over {HiveSwarmWire.MaxExtensionBytes})", new CanonicalWriter().Extensions(tooBig, maxBytes: HiveSwarmWire.MaxExtensionBytes + 1).ToArray()),
+            ("a count with no entries after it", new CanonicalWriter().U32(1).ToArray()),
+            ("a value length past the end", new CanonicalWriter().U32(1).U16(1).U32(100).U8(1).U8(2).U8(3).ToArray()),
+            ("a cut count", new byte[] { 0, 0 }),
+            ("a byte after the list", new CanonicalWriter().Extensions(null).U8(0).ToArray()),
+        };
+        foreach (var (name, prefix, ours, fields) in messages)
+        {
+            var refused = new List<string>();
+            var missed = new List<string>();
+            foreach (var (what, tail) in tails)
+            {
+                var bytes = prefix.Concat(tail).ToArray();
+                bool oursRefuses = false, swarmRefuses = false;
+                try { ours(bytes); } catch (HiveWireFormatException) { oursRefuses = true; }
+                try { var r = new CanonicalReader(bytes); fields(r); r.Extensions(); r.End(); } catch (CanonicalFormatException) { swarmRefuses = true; }
+                (oursRefuses && swarmRefuses ? refused : missed).Add($"{what}{(oursRefuses ? "" : " [ours accepted]")}{(swarmRefuses ? "" : " [CanonicalReader accepted]")}");
+            }
+            Check(missed.Count == 0, $"unit: (b) a {name} whose extension list is malformed is refused, ours (HiveWireFormatException) and CanonicalReader: {refused.Count}/{tails.Length}"
+                + (missed.Count == 0 ? "" : " MISSED: " + string.Join("; ", missed)));
+        }
+    }
+
+    /// <summary>
+    /// Forward compatibility of the session (Swarm 0.2.5's ReserveRange, which every HiveSwarmBinding calls): (c) a message type inside 0x100-0x1FF
+    /// with no handler is dropped and counted on both a serving and a calling binding, and the session stays up and serves; (d) a type outside the
+    /// range still closes the session (UnknownType); a binding on a started session is refused with a clear error.
+    /// </summary>
+    private static async Task ReservedRangeChecksAsync(IPortableCrypto crypto, AiApiRouter router, Action<bool, string> Check)
+    {
+        using (var b = await BoundPair.ConnectAsync(crypto, router))
+        {
+            await b.Pair.B.SendAsync(0x1F7, new byte[] { 1, 2, 3 }, SwarmChannelKind.Control);
+            await b.Pair.B.SendAsync(HiveSwarmWire.LastReservedType, new byte[] { 4 }, SwarmChannelKind.Bulk);
+            await b.Pair.A.SendAsync(0x1F7, Array.Empty<byte>(), SwarmChannelKind.Control);
+            HiveAiResponse? hive = null;
+            Exception? e = null;
+            try { hive = await b.Client.SendAsync("GET", "/v1/models").WaitAsync(TimeSpan.FromSeconds(30)); } catch (Exception ex) { e = ex; }
+            bool counted = await WaitUntilAsync(() => b.Pair.A.IgnoredMessages == 2 && b.Pair.B.IgnoredMessages == 1, TimeSpan.FromSeconds(10));
+            Check(counted && hive?.Status == 200 && !b.Pair.A.Closed.IsCompleted && !b.Pair.B.Closed.IsCompleted && b.Server.ProtocolError == null && b.ClientSide.ProtocolError == null,
+                $"unit: (c) unknown types 0x1F7 / 0x1FF sent to a serving binding and 0x1F7 to a calling one are ignored and counted (IgnoredMessages {b.Pair.A.IgnoredMessages} / {b.Pair.B.IgnoredMessages}), "
+                + $"both sessions stay up ({b.Pair.A.Closed.Status} {b.Pair.A.CloseDetail} / {b.Pair.B.Closed.Status}) and a request is still served ({hive?.Status.ToString() ?? e?.Message})");
+
+            Exception? late = null;
+            try { HiveSwarmBinding.Connect(b.Pair.A); } catch (Exception ex) { late = ex; }
+            Check(late is InvalidOperationException && late.Message.Contains("before SwarmSession.Start"),
+                $"unit: a binding on a session that already started is refused with a clear error ({late?.GetType().Name}: {late?.Message})");
+        }
+
+        using (var b = await BoundPair.ConnectAsync(crypto, router))
+        {
+            const ushort outside = HiveSwarmWire.LastReservedType + 1;
+            await b.Pair.B.SendAsync(outside, new byte[] { 1 }, SwarmChannelKind.Control);
+            bool closed = await WaitUntilAsync(() => b.Pair.A.Closed.IsCompleted, TimeSpan.FromSeconds(10));
+            Check(closed && b.Pair.A.Closed.Result == SwarmCloseReason.UnknownType && b.Pair.A.IgnoredMessages == 0,
+                $"unit: (d) an unknown type outside 0x100-0x1FF (0x{outside:X}) still closes the session ({(closed ? b.Pair.A.Closed.Result.ToString() : "still open after 10 s")}, IgnoredMessages {b.Pair.A.IgnoredMessages})");
+        }
     }
 
     // ---------------------------------------------------------------------------------------------------- pairs
@@ -504,6 +638,7 @@ internal static class HiveSwarmChecks
         {
             var pair = await SwarmPair.ConnectAsync(crypto);
             var r = new RawPair { Pair = pair, ClientSide = HiveSwarmBinding.Connect(pair.B) };
+            HiveSwarmWire.Reserve(pair.A);   // a hand-registered hive peer reserves the range like a binding does
             pair.A.Register(HiveSwarmWire.RequestType, SwarmRole.Worker, m =>
             {
                 Interlocked.Increment(ref r._requestCount);

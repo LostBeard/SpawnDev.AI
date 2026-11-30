@@ -720,6 +720,7 @@ internal static class HiveFailoverChecks
         {
             var pair = await SwarmPair.ConnectAsync(crypto);
             var h = new HandPeer { Pair = pair, ClientSide = HiveSwarmBinding.Connect(pair.B) };
+            HiveSwarmWire.Reserve(pair.A);   // a hand-registered hive peer reserves the range like a binding does
             pair.A.Register(HiveSwarmWire.RequestType, SwarmRole.Worker, m =>
             {
                 Interlocked.Increment(ref h._count);
