@@ -18,11 +18,18 @@
 //                                               met through a loopback tracker with SwarmConnector, past several re-announces (default every 5 s, counted at the
 //                                               tracker): the session must stay the same one (HiveLongStreamChecks.cs). CPU, nothing loads, no GPU. -c Release.
 //
-//   hive-m2-test [cuda|opencl|cpu] [--small m] [--large m] [--red failover|budget]   SpawnDev.Hive M2 with SpawnDev.AI's host (HiveM2Gate.cs): a client and three
+//   hive-m2-test [cuda|opencl|cpu] [--small m] [--large m] [--red failover|budget|setbudget]   SpawnDev.Hive M2 with SpawnDev.AI's host (HiveM2Gate.cs): a client and three
 //                                               serving peers in this process over real RTC, SwarmCoordinator + HiveNode + SpawnDevAiHiveHost over real Managed
 //                                               registries and two real models; placement, SetBudget shares, a local route, a stale placement, a peer killed
 //                                               mid-stream (failover, resume, re-placement), no request lost. Loads models: GPU. -c Release.
 //   hive-m2-unit [model]                        SpawnDevAiHiveHost's mapping on a CPU registry and HiveLoopback (nothing loads, no GPU).
+//
+//   hive-m2-remote --tracker ws://host:5590/announce --enroll dir --expect N [--local-peers k] [--backend b] [--device-id id] [--small m] [--large m]
+//                [--red setbudget|die|failover] [--wait-minutes n]   the M2 scenarios across machines (HiveMultiMachine.cs, README-multi-machine.md): the
+//                                               coordinating client; enrols N hive-peer processes through the shared folder, runs M2Scenarios. Loads models: GPU.
+//   hive-peer --tracker ws://host:5590/announce --enroll dir --device-id id [--name n] [--backend cuda|opencl|cpu] [--share-bytes n] [--device-total n]
+//                [--models a,b]                 one serving peer process for hive-m2-remote; dies on its die file, stops on the run's stop file. GPU.
+//   hive-tracker [--listen ip] [--port n]       the WebTorrent-protocol tracker (default 127.0.0.1:5590) for a dry run on one machine.
 //
 // Exit code = failures.
 
@@ -66,10 +73,25 @@ if (args.Length > 0 && args[0] == "hive-m2-unit")
     Environment.ExitCode = await HiveM2Gate.RunUnitAsync(args);
     return;
 }
+if (args.Length > 0 && args[0] == "hive-m2-remote")
+{
+    Environment.ExitCode = await HiveMultiMachine.RemoteAsync(args);
+    return;
+}
+if (args.Length > 0 && args[0] == "hive-peer")
+{
+    Environment.ExitCode = await HiveMultiMachine.PeerAsync(args);
+    return;
+}
+if (args.Length > 0 && args[0] == "hive-tracker")
+{
+    Environment.ExitCode = await HiveMultiMachine.TrackerAsync(args);
+    return;
+}
 if (args.Length > 0 && args[0] == "hive-m1-test")
 {
     Environment.ExitCode = await HiveM1Gate.RunAsync(args);
     return;
 }
-Console.WriteLine("usage: SpawnDev.AI.Hive.Gate hive-swarm-test [model] [cuda|opencl|cpu] | hive-swarm-unit | hive-failover-test [model] [cuda|opencl|cpu] [--unassigned m] [--port n] [--no-process] | hive-failover-unit | hive-longstream-test [--events n] [--interval s] [--port n] | hive-m1-test [model] [cuda|opencl|cpu] [--no-model] [--headed] [--unassigned m] [--port n] | hive-m2-test [cuda|opencl|cpu] [--small m] [--large m] [--red failover|budget] | hive-m2-unit [model]");
+Console.WriteLine("usage: SpawnDev.AI.Hive.Gate hive-swarm-test [model] [cuda|opencl|cpu] | hive-swarm-unit | hive-failover-test [model] [cuda|opencl|cpu] [--unassigned m] [--port n] [--no-process] | hive-failover-unit | hive-longstream-test [--events n] [--interval s] [--port n] | hive-m1-test [model] [cuda|opencl|cpu] [--no-model] [--headed] [--unassigned m] [--port n] | hive-m2-test [cuda|opencl|cpu] [--small m] [--large m] [--red failover|budget|setbudget] | hive-m2-unit [model] | hive-m2-remote --tracker url --enroll dir --expect N [--local-peers k] [--red setbudget|die|failover] | hive-peer --tracker url --enroll dir --device-id id [--name n] [--backend b] | hive-tracker [--listen ip] [--port n]");
 Environment.ExitCode = 2;
