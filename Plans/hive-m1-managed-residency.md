@@ -175,3 +175,9 @@ The ML API asked for:
 Then: the load route takes `mayEvict` (assignment ids mapped to `chat:` keys; other kinds' keys never droppable) and answers 409
 `{ error: "needs_eviction", needs: [ids], shortBytes }` on a refusal, with hive-test checks: a load allowed to evict A does not drop B, and a load that
 would need B is refused with needs = [B] and nothing changed.
+- **Per-device budget (Hive finding F, agreed with Seven 2026-11-30):** hosts sharing a GPU (e.g. SpawnDev.AI chat + SpawnGen image) each run
+  their own ModelResidency and cannot see each other, so the planner groups peers by DeviceId, sums residents across hosts and assigns each
+  host a share. SpawnDev.AI TODO: `POST /ai/hive/budget {bytes}` applied as ModelResidency.BudgetBytes (trim or refuse locally); the
+  advert/state carries DeviceId (supplied by the host app), device total and, on CUDA, device-wide free memory; until a share arrives,
+  advertise half the device (or a configured share), never the whole card. Wire after Hive's SetBudget directive lands.
+- **Load wait (done, fedfd92):** a request for an assignment still Loading waits for the load (409 only if it fails).
