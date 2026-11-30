@@ -235,6 +235,11 @@ internal static class HiveChecks
         Check(sawWaiting && !loadB.IsCompleted && !Resident(idB) && wj.ValueKind == JsonValueKind.Object && wj.GetProperty("state").GetString() == "Loading"
             && wj.GetProperty("progress").GetProperty("stage").GetString() == "waiting" && !wj.GetProperty("resident").GetBoolean(),
             $"a load waiting for the decode gate is Loading (stage waiting) in the state and in GET /ai/hive/state, not an empty slot ({AsgB()})");
+        // A request reaching this peer while B loads: the Hive placement names the peer as soon as the Load is SENT, so it must wait for the load and be
+        // served, not answer 409 model_not_assigned (Hive M2 gate finding, Seven 2026-11-30).
+        var duringLoad = chat.ChatAsync(Ask(modelB, 8));
+        await Task.Delay(200);
+        bool waitedNotRefused = !duringLoad.IsCompleted;
         bool sawLoadingStage = false;
         holdGate.SetResult();
         var watcher = Task.Run(async () =>
@@ -248,6 +253,12 @@ internal static class HiveChecks
         await holder;
         await loadB;
         await watcher;
+        AiChatResult? servedDuringLoad = null;
+        Exception? duringLoadError = null;
+        try { servedDuringLoad = await duringLoad.WaitAsync(TimeSpan.FromSeconds(120)); } catch (Exception ex) { duringLoadError = ex; }
+        Check(waitedNotRefused && duringLoadError == null && servedDuringLoad is { GeneratedTokens: > 0 },
+            $"a chat for B sent while B was Loading waits for the load and is served, not refused 409 (waited: {waitedNotRefused}, "
+            + $"{(duringLoadError == null ? $"\"{servedDuringLoad?.Text}\"" : duringLoadError.GetType().Name + ": " + duringLoadError.Message)})");
         var doneB = AsgB();
         Check(sawLoadingStage, "while B's weights load, the state says Loading with stage loading");
         Check(doneB is { State: AiHiveAssignmentState.Resident, Resident: true, Progress: null, Error: null }, $"once loaded, B is Resident with no progress or error ({doneB})");

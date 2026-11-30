@@ -263,6 +263,26 @@ public sealed partial class ModelRegistry
         public int Loads;
         public AiLoadProgress? Progress;
         public string? Error;
+        // Completed when Loads returns to 0 (the load succeeded or failed): requests that reached this peer while it loads wait on it (WaitForLoadAsync).
+        public TaskCompletionSource? Settled;
+    }
+
+    // A placement names a peer as soon as the coordinator SENDS the Load, so requests arrive during the load. They wait for it to settle instead of a 409
+    // (Hive M2 gate, Seven, 2026-11-30: a 409 there sent traffic elsewhere for nothing); a load that fails still ends in the 409 that follows.
+    private async Task WaitForLoadAsync(Assignment? a, CancellationToken ct)
+    {
+        if (a == null) return;
+        Task? settled;
+        lock (_assigned) settled = a.Loads > 0 ? (a.Settled ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task : null;
+        if (settled != null) await settled.WaitAsync(ct).ConfigureAwait(false);
+    }
+
+    // Under lock(_assigned): the load count reached 0, so the waiters may look again.
+    private static void Settle(Assignment a)
+    {
+        a.Progress = null;
+        a.Settled?.TrySetResult();
+        a.Settled = null;
     }
 
     private ResidencyMode _mode;
@@ -470,6 +490,7 @@ public sealed partial class ModelRegistry
             return;
         }
         var a = FindAssignment(canonical, adapter);
+        await WaitForLoadAsync(a, ct).ConfigureAwait(false);
         if (a == null || !_residency.Resident.Any(r => r.Key == a.Key)) throw new ModelNotAssignedException(modelName, adapter, AssignedIds());
     }
 
@@ -496,6 +517,7 @@ public sealed partial class ModelRegistry
     {
         var canonical = await _provider.ResolveAsync(modelName, ct).ConfigureAwait(false);
         var a = canonical == null ? null : FindAssignment(canonical, adapter);
+        await WaitForLoadAsync(a, ct).ConfigureAwait(false);
         var lease = a == null ? null : _residency.TryAcquireResident<LoadedModel>(a.Key, a.Key);
         if (lease == null) throw new ModelNotAssignedException(modelName, adapter, AssignedIds());
         try { await WaitGateAsync(a!.Key, ct).ConfigureAwait(false); }
@@ -646,7 +668,7 @@ public sealed partial class ModelRegistry
                 Report("ready", 1);
             }
             finally { _gate.Release(); }
-            lock (_assigned) if (--a.Loads == 0) a.Progress = null;
+            lock (_assigned) if (--a.Loads == 0) Settle(a);
             return id;
         }
         catch (Exception ex)
@@ -657,7 +679,7 @@ public sealed partial class ModelRegistry
             {
                 a.Loads--;
                 a.Error = ex is OperationCanceledException ? "The load was cancelled." : $"{ex.GetType().Name}: {ex.Message}";
-                if (a.Loads == 0) a.Progress = null;
+                if (a.Loads == 0) Settle(a);
             }
             throw;
         }
