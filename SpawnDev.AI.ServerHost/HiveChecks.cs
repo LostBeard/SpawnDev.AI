@@ -29,8 +29,12 @@ using SpawnDev.ILGPU.ML.Pipelines;
 /// waiting) in the state and GET /ai/hive/state, then Loading (stage loading) while the weights load, then Resident; ModelRegistry.ModelEvicted and the state's
 /// RecentEvictions report the Unload's drop (Released) and each squeeze's drop with the right id, bytes and reason (Trimmed), never the pinned model; squeezed-out
 /// assignments report Evicted. `hive-unit` also checks Cached (the real cache lists modelA by its canonical name; a synthetic cache lists the model whose blob is on
-/// disk and not the one whose blob is missing, until it arrives), a failed load staying assigned as Failed with its reason (409 for requests, Unload removes it),
-/// and a load with mayEvict refused with 501 (SpawnDev.ILGPU.ML's ModelResidency cannot yet be limited to given victims).
+/// disk and not the one whose blob is missing, until it arrives), a failed load staying assigned as Failed with its reason (409 for requests, Unload removes it).
+/// Load with mayEvict (SpawnDev.ILGPU.ML 5.8.47 planned AcquireAsync; MayEvictChecksAsync): only the named assignments are dropped (A, never the least recently used
+/// B), a load that would need another is refused 409 model_room with needs and nothing changed, mayEvict [] loads only what fits as is, and without mayEvict the
+/// residency drops the least recently used as before (the red pair); GET /ai/hive/canfit with mayEvict answers the same plan first. `hive-unit` checks the
+/// model-free half: unknown or malformed mayEvict ids are 400s, a load that does not fit with nothing allowed to go is a 409 with the plan's shortBytes whose new
+/// assignment is removed again, and an existing assignment refused for room stays Failed with the reason.
 /// </summary>
 internal static class HiveChecks
 {
@@ -334,6 +338,9 @@ internal static class HiveChecks
         Check(st.Assigned.Count == 2 && st.Assigned.All(a => !a.Resident && a.State == AiHiveAssignmentState.Evicted),
             "squeezed-out models stay assigned and report not resident, state Evicted");
 
+        // ---- Load with mayEvict (SpawnDev.ILGPU.ML 5.8.47's planned AcquireAsync): only the named assignments are dropped, or a 409 model_room with nothing changed
+        failures += await MayEvictChecksAsync(registry, residency, acc, router, chat, modelA, modelB, idA, idB, fixture, EvictionCount, EvictionsSince, ShowEv);
+
         // ---- Drain: new requests refused (503), the running and the queued request finish, then Drained; Resume serves again
         await registry.UnloadAsync(refB);
         await registry.LoadAsync(refA);
@@ -462,6 +469,148 @@ internal static class HiveChecks
         return failures;
     }
 
+    /// <summary>
+    /// POST /ai/hive/load with <c>mayEvict</c> and GET /ai/hive/canfit with <c>mayEvict</c>, on real loads under residency budget squeezes. A and B resident and idle, B the
+    /// least recently used (a request on A after their loads), C = A + the fixture adapter (loaded once and unloaded, so the plan uses its measured size); each case starts from that state:
+    /// (a) a budget that dropping A or B makes room in: the load of C with mayEvict [A] drops exactly A (MakeRoom for C) and B stays, though B is the residency's own first
+    /// choice; the canfit plan says so first (drops [A]; strict: needs [B]); (b) free 0 with a reserve that A's bytes cannot cover: mayEvict [A] is refused 409 model_room
+    /// with needs [B] and the canfit plan's shortBytes, and nothing changed (A and B resident, no eviction, C not assigned, LoadGeneration the same); (c) mayEvict [] is
+    /// refused the same way under that budget and loads C, dropping nothing, once C fits as is; (d) the load without mayEvict under (a)'s budget drops B (the least recently
+    /// used), as before: the red pair of (a). Leaves A and B assigned (B Evicted), C unassigned, the budget and reserve restored. Returns the failures.
+    /// </summary>
+    private static async Task<int> MayEvictChecksAsync(ModelRegistry registry, ModelResidency residency, Accelerator acc, AiApiRouter router, AiChatEngine chat,
+        string modelA, string modelB, string idA, string idB, string fixture, Func<int> evictionCount, Func<int, AiHiveEviction[]> evictionsSince,
+        Func<IEnumerable<AiHiveEviction>, string> showEv)
+    {
+        int failures = 0;
+        void Check(bool ok, string what) { Console.WriteLine($"TEST: {what}|{(ok ? "PASS" : "FAIL")}"); if (!ok) failures++; }
+        var refA = new ModelRef(modelA);
+        var refB = new ModelRef(modelB);
+        var refC = new ModelRef(modelA, new[] { new AdapterRef(fixture, 1f) });
+        bool Resident(string id) => registry.GetState().Resident.Any(r => r.Id == id);
+        long BytesOf(string id) => registry.GetState().Resident.FirstOrDefault(r => r.Id == id)?.Bytes ?? 0;
+        string Show() => "[" + string.Join(", ", registry.GetState().Resident.Select(r => $"{r.Id} {r.Bytes >> 20} MB")) + "]";
+        var hi = new AiChatRequest
+        {
+            Model = modelA,
+            Messages = new[] { new AiChatMessage("user", "Hi") },
+            Options = new AiGenerationOptions { Strategy = "greedy", Temperature = 0, MaxOutputTokens = 4 },
+        };
+        object LoadC(string[]? mayEvict) => mayEvict == null
+            ? new { model = modelA, adapters = new[] { new { path = fixture } } }
+            : new { model = modelA, adapters = new[] { new { path = fixture } }, mayEvict };
+        string CanFitC(string mayEvict) => "/ai/hive/canfit?model=" + Uri.EscapeDataString(modelA) + "&adapter=" + Uri.EscapeDataString(fixture) + "&mayEvict=" + Uri.EscapeDataString(mayEvict);
+        static string[] Ids(JsonElement j, string name) => j.GetProperty(name).EnumerateArray().Select(e => e.GetProperty("id").GetString() ?? "").ToArray();
+        // A budget with exactly `room` free beside what is allocated, the idle pools given back first (ILGPU's free = budget - allocated).
+        async Task SqueezeAsync(long room)
+        {
+            await acc.SynchronizeAsync();
+            acc.ReclaimDeviceMemory(acc.ReclaimableDeviceBytes());
+            residency.BudgetBytes = acc.AllocatedDeviceBytes + room;
+        }
+
+        // Each case starts from the same state, whatever the one before did (so each red-checks on its own): no budget, C off, A and B resident and idle, B the
+        // least recently used (a request on A last).
+        async Task ResetAsync()
+        {
+            residency.BudgetBytes = null;
+            await registry.UnloadAsync(refC);
+            await registry.LoadAsync(refA);
+            await registry.LoadAsync(refB);
+            await chat.ChatAsync(hi);
+        }
+
+        long? oldBudget = residency.BudgetBytes;
+        long oldReserve = residency.ReserveBytes;
+        try
+        {
+            // ---- setup: A and B resident; C loaded once (its measured size is what a load of it makes room for) and taken off again
+            await registry.LoadAsync(refA);
+            await registry.LoadAsync(refB);
+            string idC = await registry.LoadAsync(refC);
+            await registry.UnloadAsync(refC);
+            long bytesA = BytesOf(idA), bytesB = BytesOf(idB), knownC = residency.KnownSizes.GetValueOrDefault("chat:" + idC);
+            Check(Resident(idA) && Resident(idB) && !Resident(idC) && bytesA > 0 && bytesB > 0 && knownC > bytesA && bytesB > knownC,
+                $"mayEvict setup: A {bytesA >> 20} MB and B {bytesB >> 20} MB resident, C = A + adapter measured at {knownC >> 20} MB and not resident {Show()}");
+
+            // ---- (a) dropping A or B makes room: mayEvict [A] drops A, never B (the residency's own least-recently-used choice)
+            await ResetAsync();
+            residency.ReserveBytes = 1 << 20;
+            long need = knownC + residency.ReserveBytes;
+            await SqueezeAsync(need - bytesA / 2);
+            var planA = await RouteGetAsync(router, CanFitC(idA));
+            var planStrict = await RouteGetAsync(router, CanFitC(""));
+            Check(planA.Status == 200 && planA.Json is { } pa && pa.GetProperty("fits").GetBoolean() && Ids(pa, "drops").SequenceEqual(new[] { idA }) && Ids(pa, "needs").Length == 0
+                && pa.GetProperty("shortBytes").GetInt64() == 0 && pa.GetProperty("bytesSource").GetString() == "Measured" && pa.GetProperty("bytes").GetInt64() == knownC,
+                $"(a) GET /ai/hive/canfit with mayEvict=A: fits by dropping A ({planA.Status}: {planA.Body})");
+            Check(planStrict.Status == 200 && planStrict.Json is { } ps && !ps.GetProperty("fits").GetBoolean() && Ids(ps, "drops").Length == 0
+                && Ids(ps, "needs").SequenceEqual(new[] { idB }) && ps.GetProperty("shortBytes").GetInt64() > 0,
+                $"(a) red-check: canfit with mayEvict= (none) does not fit and would need B, the least recently used ({planStrict.Status}: {planStrict.Body})");
+            int mark = evictionCount();
+            var ra = await RouteAsync(router, "/ai/hive/load", LoadC(new[] { idA }));
+            var evA = evictionsSince(mark);
+            Check(ra.Status == 200 && ra.Json is { } raj && raj.GetProperty("loaded").GetString() == idC && Resident(idC) && !Resident(idA) && Resident(idB)
+                && evA.Length == 1 && evA[0] is { Reason: ModelEvictionReason.MakeRoom } && evA[0].Id == idA && evA[0].For == idC,
+                $"(a) POST /ai/hive/load mayEvict [A] drops exactly A for C and B stays, though B is least recently used (status {ra.Status}; dropped {showEv(evA)}; resident {Show()})");
+
+            // ---- (b) free 0 and a reserve A's bytes cannot cover: mayEvict [A] cannot make room; 409 with needs [B], nothing changed
+            await ResetAsync();
+            residency.ReserveBytes = 64 << 20;
+            need = knownC + residency.ReserveBytes;
+            await SqueezeAsync(0);
+            Check(bytesA < need && bytesB >= need, $"(b) setup: A's {bytesA >> 20} MB cannot cover C's {need >> 20} MB with the reserve, B's {bytesB >> 20} MB can");
+            var planB = await RouteGetAsync(router, CanFitC(idA));
+            long planShort = planB.Json is { } pbj && planB.Status == 200 ? pbj.GetProperty("shortBytes").GetInt64() : -1;
+            Check(planB.Status == 200 && planB.Json is { } pb && !pb.GetProperty("fits").GetBoolean() && Ids(pb, "drops").SequenceEqual(new[] { idA })
+                && Ids(pb, "needs").SequenceEqual(new[] { idB }) && planShort > 0,
+                $"(b) canfit with mayEvict=A: does not fit even with A dropped, needs B ({planB.Status}: {planB.Body})");
+            mark = evictionCount();
+            long gen = registry.LoadGeneration;
+            var before = registry.GetState();
+            var rb = await RouteAsync(router, "/ai/hive/load", LoadC(new[] { idA }));
+            var after = registry.GetState();
+            bool unchanged = evictionsSince(mark).Length == 0 && registry.LoadGeneration == gen && Resident(idA) && Resident(idB) && !Resident(idC)
+                && after.Assigned.Select(a => a.Id).OrderBy(x => x).SequenceEqual(before.Assigned.Select(a => a.Id).OrderBy(x => x))
+                && after.Assigned.All(a => a.State != AiHiveAssignmentState.Loading) && after.Assigned.All(a => a.Id != idC);
+            Check(rb.Status == 409 && rb.Json is { } rbj && rbj.GetProperty("error").GetString() == "model_room" && rbj.GetProperty("model").GetString() == modelA
+                && rbj.GetProperty("id").GetString() == idC && Ids(rbj, "needs").SequenceEqual(new[] { idB }) && rbj.GetProperty("needs")[0].GetProperty("bytes").GetInt64() == bytesB
+                && rbj.GetProperty("shortBytes").GetInt64() == planShort && rbj.GetProperty("dropped").GetArrayLength() == 0,
+                $"(b) POST /ai/hive/load mayEvict [A] that would need B: 409 model_room with needs [B] and the plan's shortBytes (status {rb.Status}, {rb.Body})");
+            Check(unchanged, $"(b) and nothing changed: A and B resident, nothing dropped or loaded, C not assigned, nothing Loading (resident {Show()}; assigned {string.Join(", ", after.Assigned.Select(a => a.Id + " " + a.State))})");
+
+            // ---- (c) mayEvict []: drop nothing. Refused under (b)'s budget (needs B, the least recently used, covers it); loads once C fits as is
+            await ResetAsync();
+            await SqueezeAsync(0);
+            mark = evictionCount();
+            var rc = await RouteAsync(router, "/ai/hive/load", LoadC(Array.Empty<string>()));
+            Check(rc.Status == 409 && rc.Json is { } rcj && rcj.GetProperty("error").GetString() == "model_room" && Ids(rcj, "needs").SequenceEqual(new[] { idB })
+                && evictionsSince(mark).Length == 0 && Resident(idA) && Resident(idB) && !Resident(idC) && registry.GetState().Assigned.All(a => a.Id != idC),
+                $"(c) mayEvict [] that does not fit as is: 409 model_room, nothing dropped (status {rc.Status}, {rc.Body})");
+            await SqueezeAsync(need + (1 << 20));
+            var rc2 = await RouteAsync(router, "/ai/hive/load", LoadC(Array.Empty<string>()));
+            Check(rc2.Status == 200 && Resident(idA) && Resident(idB) && Resident(idC) && evictionsSince(mark).Length == 0,
+                $"(c) mayEvict [] that fits as is: loads C and drops nothing (status {rc2.Status}; resident {Show()})");
+
+            // ---- (d) no mayEvict under (a)'s budget: the residency's own choice, the least recently used B (the red pair of (a), as before this change)
+            await ResetAsync();
+            residency.ReserveBytes = 1 << 20;
+            need = knownC + residency.ReserveBytes;
+            await SqueezeAsync(need - bytesA / 2);
+            mark = evictionCount();
+            var rd = await RouteAsync(router, "/ai/hive/load", LoadC(null));
+            var evD = evictionsSince(mark);
+            Check(rd.Status == 200 && Resident(idC) && Resident(idA) && !Resident(idB) && evD.Length == 1 && evD[0].Id == idB && evD[0].Reason == ModelEvictionReason.MakeRoom,
+                $"(d) the same load without mayEvict drops B, the least recently used, as before (status {rd.Status}; dropped {showEv(evD)}; resident {Show()})");
+        }
+        finally
+        {
+            residency.BudgetBytes = oldBudget;
+            residency.ReserveBytes = oldReserve;
+        }
+        await registry.UnloadAsync(refC);
+        return failures;
+    }
+
     /// <summary>`hive-unit [model]`: the model-free CanFit checks alone (CPU accelerator; the estimate is read from the GGUF header, nothing loads, no GPU).</summary>
     public static async Task<int> RunUnitAsync(string[] args)
     {
@@ -473,7 +622,7 @@ internal static class HiveChecks
         await using var registry = new ModelRegistry(new OllamaCacheModelProvider(new OllamaModelStore()), acc, 8192, residency);
         var router = new AiApiRouter(new AiChatEngine(registry));
         int failures = await CanFitEmptyChecksAsync(registry, residency, acc, router, model, 8192);
-        failures += await StateUnitChecksAsync(registry, router, model);
+        failures += await StateUnitChecksAsync(registry, residency, acc, router, model);
         failures += await CachedStoreChecksAsync(acc);
         // Nothing loaded: no model resident, none ever measured by the residency (every finished load records its size), nothing dropped. Not LoadGeneration,
         // which the state checks' mode switches move without a load (SetModeAsync).
@@ -542,12 +691,15 @@ internal static class HiveChecks
 
     /// <summary>
     /// The model-free state checks (Hive M2): GET /ai/hive/state lists the cached models (the real Ollama cache: <paramref name="model"/> is in it, each listed name
-    /// resolves to itself, a model the cache does not hold is not) where the synchronous GetState leaves Cached null; a load carrying <c>mayEvict</c> is refused
-    /// with 501 and nothing is assigned or loaded (ModelResidency cannot yet be limited to those victims); a load that fails (an adapter directory that does not
+    /// resolves to itself, a model the cache does not hold is not) where the synchronous GetState leaves Cached null; a load whose <c>mayEvict</c> names an id that is
+    /// not an assignment, or is not an array of strings, is a 400 with nothing assigned (canfit too); under a budget of half the estimate the strict plan
+    /// (<c>mayEvict=</c>) does not fit (red pair: twice the estimate fits) and the strict load is a 409 model_room with the plan's shortBytes, its new assignment removed
+    /// again and nothing loaded; a load that fails (an adapter directory that does not
     /// exist: the load delegate throws before any weight moves) leaves the assignment as Failed with the reason, in the C# state and the route's JSON, a request
-    /// for it gets ModelNotAssignedException, and Unload takes it off. Leaves the registry in OnDemand mode with nothing assigned. Returns the failures.
+    /// for it gets ModelNotAssignedException, a strict mayEvict load of it refused for room leaves it Failed with that reason (not Loading, not removed), and Unload
+    /// takes it off. Leaves the registry in OnDemand mode with nothing assigned, and the residency's budget and reserve as they were. Returns the failures.
     /// </summary>
-    private static async Task<int> StateUnitChecksAsync(ModelRegistry registry, AiApiRouter router, string model)
+    private static async Task<int> StateUnitChecksAsync(ModelRegistry registry, ModelResidency residency, Accelerator acc, AiApiRouter router, string model)
     {
         int failures = 0;
         void Check(bool ok, string what) { Console.WriteLine($"TEST: {what}|{(ok ? "PASS" : "FAIL")}"); if (!ok) failures++; }
@@ -568,13 +720,45 @@ internal static class HiveChecks
             && j.GetProperty("recentEvictions").ValueKind == JsonValueKind.Array && j.GetProperty("atUtc").ValueKind == JsonValueKind.String,
             $"GET /ai/hive/state carries cached (with {id}), recentEvictions and atUtc (status {tr.Status})");
 
-        // ---- mayEvict: refused (501), never an unconstrained load
+        // ---- mayEvict, model-free: malformed or unknown ids are 400s; a load that does not fit with nothing allowed to go is a 409 model_room before any weight moves
         await registry.SetModeAsync(ResidencyMode.Managed);
         long gen = registry.LoadGeneration;
-        var me = await RouteAsync(router, "/ai/hive/load", new { model, mayEvict = new[] { "some-other-model:1b" } });
-        Check(me.Status == 501 && me.Json is { } mj && mj.GetProperty("error").GetString() == "may_evict_unsupported"
-            && registry.GetState() is { Assigned.Count: 0, Resident.Count: 0 } && registry.LoadGeneration == gen,
-            $"POST /ai/hive/load with mayEvict is refused with 501 may_evict_unsupported, and nothing is assigned or loaded (status {me.Status}, {me.Body})");
+        bool Nothing() => registry.GetState() is { Assigned.Count: 0, Resident.Count: 0 } && registry.LoadGeneration == gen;
+        string ErrorOf(RecordingTransport r) => r.Json is { } j && j.TryGetProperty("error", out var e) ? e.GetString() ?? "" : "";
+        var unknownId = await RouteAsync(router, "/ai/hive/load", new { model, mayEvict = new[] { "some-other-model:1b" } });
+        Check(unknownId.Status == 400 && ErrorOf(unknownId).Contains("not an assignment") && Nothing(),
+            $"POST /ai/hive/load with a mayEvict id that is not an assignment is a 400, and nothing is assigned or loaded (status {unknownId.Status}, {unknownId.Body})");
+        var notArray = await RouteAsync(router, "/ai/hive/load", new { model, mayEvict = "all" });
+        var notString = await RouteAsync(router, "/ai/hive/load", new { model, mayEvict = new object[] { 5 } });
+        Check(notArray.Status == 400 && notString.Status == 400 && Nothing(),
+            $"a mayEvict that is not an array, or an entry that is not a string, is a 400 ({notArray.Status}, {notString.Status}), and nothing happens");
+        var canFitUnknown = await RouteGetAsync(router, "/ai/hive/canfit?model=" + Uri.EscapeDataString(model) + "&mayEvict=some-other-model%3A1b");
+        Check(canFitUnknown.Status == 400 && ErrorOf(canFitUnknown).Contains("not an assignment"), $"GET /ai/hive/canfit with a mayEvict id that is not an assignment is a 400 ({canFitUnknown.Status}, {canFitUnknown.Body})");
+
+        long estimate = await registry.Provider.EstimateDeviceBytesAsync(id, 8192);
+        long? oldBudget = residency.BudgetBytes;
+        long oldReserve = residency.ReserveBytes;
+        string canFitStrict = "/ai/hive/canfit?model=" + Uri.EscapeDataString(model) + "&mayEvict=";
+        try
+        {
+            long Held() => acc.AllocatedDeviceBytes - acc.ReclaimableDeviceBytes();
+            residency.BudgetBytes = Held() + residency.ReserveBytes + 2 * estimate;
+            var roomy = await RouteGetAsync(router, canFitStrict);
+            Check(roomy.Status == 200 && roomy.Json is { } rj && rj.GetProperty("fits").GetBoolean() && rj.GetProperty("shortBytes").GetInt64() == 0
+                && rj.GetProperty("drops").GetArrayLength() == 0 && rj.GetProperty("needs").GetArrayLength() == 0 && rj.GetProperty("bytes").GetInt64() == estimate,
+                $"GET /ai/hive/canfit with mayEvict= (drop nothing) on a budget of twice the estimate: fits, nothing to drop ({roomy.Status}: {roomy.Body})");
+            residency.BudgetBytes = Held() + residency.ReserveBytes + estimate / 2;
+            var tight = await RouteGetAsync(router, canFitStrict);
+            long tightShort = tight.Json is { } tj0 && tight.Status == 200 ? tj0.GetProperty("shortBytes").GetInt64() : -1;
+            Check(tight.Status == 200 && tight.Json is { } tj && !tj.GetProperty("fits").GetBoolean() && tightShort > 0 && tj.GetProperty("needs").GetArrayLength() == 0,
+                $"red-check: on half its estimate the plan does not fit, short {tightShort >> 20} MB with nothing else to drop ({tight.Status}: {tight.Body})");
+            var room = await RouteAsync(router, "/ai/hive/load", new { model, mayEvict = Array.Empty<string>() });
+            Check(room.Status == 409 && room.Json is { } mj && mj.GetProperty("error").GetString() == "model_room" && mj.GetProperty("model").GetString() == model
+                && mj.GetProperty("id").GetString() == id && mj.GetProperty("shortBytes").GetInt64() == tightShort && mj.GetProperty("needs").GetArrayLength() == 0
+                && mj.GetProperty("dropped").GetArrayLength() == 0 && Nothing(),
+                $"POST /ai/hive/load with mayEvict [] that does not fit: 409 model_room with the plan's shortBytes, and the new assignment is removed again: nothing assigned or loaded (status {room.Status}, {room.Body})");
+        }
+        finally { residency.BudgetBytes = oldBudget; residency.ReserveBytes = oldReserve; }
 
         // ---- Failed: a load that fails stays assigned as Failed with the reason
         string bogus = Path.Combine(AppContext.BaseDirectory, "no-such-adapter-dir");
@@ -592,6 +776,17 @@ internal static class HiveChecks
         ModelNotAssignedException? refused = null;
         try { await (await registry.AcquireAsync(model, badRef.Adapters![0])).DisposeAsync(); } catch (ModelNotAssignedException ex) { refused = ex; }
         Check(refused != null && refused.Assigned.Contains(failed?.Id ?? "?"), $"a request for the failed assignment is refused (409) ({refused?.Message ?? "served"})");
+        // An EXISTING assignment refused for room stays, Failed with the refusal as its reason (the room check comes before the load, so the bad adapter is never read)
+        try
+        {
+            residency.BudgetBytes = acc.AllocatedDeviceBytes - acc.ReclaimableDeviceBytes() + residency.ReserveBytes + estimate / 2;
+            var again = await RouteAsync(router, "/ai/hive/load", new { model, adapters = new[] { new { path = bogus } }, mayEvict = Array.Empty<string>() });
+            var still = registry.GetState().Assigned.SingleOrDefault();
+            Check(again.Status == 409 && still is { State: AiHiveAssignmentState.Failed, Error: { } roomErr } && still.Id == failed?.Id && roomErr.Contains(nameof(ModelRoomRefusedException))
+                && registry.GetState().Resident.Count == 0,
+                $"a room refusal of an existing assignment leaves it assigned, Failed with the refusal as its reason, not Loading (status {again.Status}; {still})");
+        }
+        finally { residency.BudgetBytes = oldBudget; residency.ReserveBytes = oldReserve; }
         Check(await registry.UnloadAsync(badRef) && registry.GetState().Assigned.Count == 0, "Unload takes the failed assignment off");
         await registry.SetModeAsync(ResidencyMode.OnDemand);
         return failures;

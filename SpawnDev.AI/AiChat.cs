@@ -82,9 +82,9 @@ public sealed class AiChatRequest
     /// </summary>
     /// <remarks>
     /// The resumed text is re-tokenized, so the continuation equals the uninterrupted generation when that text's tokenization is the one the
-    /// model produced (the usual case for byte-level BPE output; a model can emit a non-canonical split that re-encoding does not reproduce).
-    /// A SentencePiece vocabulary that is not byte-level is refused (<see cref="NotSupportedException"/>, a 400): its detokenizer drops the
-    /// leading space of the first generated text, which would lose the space at the splice.
+    /// model produced (the usual case; a model can emit a non-canonical split that re-encoding does not reproduce). Any vocabulary: on a
+    /// SentencePiece vocabulary (gemma, Llama 2, Mistral) the continuation keeps the leading space of its first text (the space at the splice),
+    /// which a fresh answer drops; a byte-level BPE vocabulary (qwen, Llama 3, smollm2) has no such trim.
     /// </remarks>
     public bool ResumeFinalMessage { get; init; }
 }

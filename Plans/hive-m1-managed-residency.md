@@ -156,25 +156,22 @@ Done (`ModelRegistry.Hive.cs`, `ModelRegistry.cs`, the providers, `AiApiRouter`;
   caching source holds complete), in `GetStateAsync` / GET /ai/hive/state (the synchronous `GetState` leaves it null).
 - **Evictions:** `ModelRegistry.ModelEvicted` (id, bytes, reason, for, at) and the last 32 in the state's `RecentEvictions`.
 
-**Not done: Load with `mayEvict`.** It needs a SpawnDev.ILGPU.ML change (asked of Tuvok). ModelResidency (5.8.46) makes room by dropping the least
-recently used idle models itself and has no way to limit the victims. Holding a lease on every model that may not go does not do it correctly:
-`TryAcquireResident` and the lease's end both re-stamp `LastUsed` (ModelResidency.cs 339, 533, 544), so protecting them rewrites the LRU order
-that every later load evicts by (and the LastUsed this registry reports); registered holders (`Register`) cannot be protected at all; and a
-"does it fit" check made outside the residency's room lock is not atomic with the load, while `MakeRoomAsync` loads anyway when it is still short
-after dropping every idle model (645), which is the opposite of a refusal. Until ML has it, POST /ai/hive/load with `mayEvict` answers 501
-`may_evict_unsupported` and does nothing, so a planner never gets an unconstrained load it did not ask for.
-
-The ML API asked for:
-- `AcquireAsync<T>(key, load, expectedBytes, tag, Func<string, bool> mayDrop)` (or an options overload): under the room lock, make room by dropping
-  ONLY idle models (and holders) whose key `mayDrop` accepts, least recently used first; when that cannot reach the room needed, throw (say
-  `ModelRoomRefusedException`) WITHOUT adding the entry or dropping anything, carrying `Needs` (the idle keys it may not drop that would have to go,
-  least recently used first, with their bytes) and `ShortBytes` (what is still missing after every idle model, leased ones never count). Never
-  "load anyway" on this path. A key already resident succeeds as today.
-- `CanFit(bytes, Func<string, bool> mayDrop)` returning the same Needs / ShortBytes, so the planner and GET /ai/hive/canfit can answer "fits if
-  these go" without a trial load.
-Then: the load route takes `mayEvict` (assignment ids mapped to `chat:` keys; other kinds' keys never droppable) and answers 409
-`{ error: "needs_eviction", needs: [ids], shortBytes }` on a refusal, with hive-test checks: a load allowed to evict A does not drop B, and a load that
-would need B is refused with needs = [B] and nothing changed.
+**Done on ML 5.8.47 (2026-11-30): Load with `mayEvict`.** SpawnDev.ILGPU.ML 5.8.47 added the planned path asked for (`ModelResidency.AcquireAsync(key,
+load, expectedBytes, tag, mayDrop)`, `CanFit(bytes, mayDrop)` -> `ModelDropPlan`, `ModelRoomException { Key, ShortBytes, Needs }`), so the 501 is gone:
+- POST /ai/hive/load `mayEvict: [assignment ids]` (`ModelRegistry.LoadAsync(ModelRef, IReadOnlyCollection<string>?, ...)`): `mayDrop` accepts exactly the residency
+  keys of those assignments (another kind's keys never). `[]` = drop nothing (load only if it fits as is); absent or null = the residency's own least recently used
+  choice, as before; an id that is not an assignment is a 400 before anything happens.
+- A refusal is 409 `{ error: "model_room", model, id, shortBytes, needs: [{ id, bytes }], dropped: [], message }` with nothing loaded or dropped (`needs` by
+  assignment id, another kind's by its residency key; `dropped` is non-empty only when ML's plan used wrong sizes and its allowed drops happened anyway).
+  The assignment after a refusal: one this load CREATED is removed again (nothing changed at all); one that existed (Evicted, or Failed earlier) is Failed with
+  the refusal as its reason. Never left Loading.
+- GET /ai/hive/canfit `&mayEvict=id1,id2` (`mayEvict=` empty = none) answers the plan first: `{ id, bytes, bytesSource, resident, fits, drops, needs,
+  shortBytes, freeBytes, reclaimableBytes }` (`AiHiveDropPlan`); without it the AiHiveFit answer is unchanged.
+- Gated by `hive-test` (CUDA, 90/90): (a) mayEvict [A] drops exactly A though B is the least recently used; (b) a load that would need B is a 409 with
+  needs [B], nothing changed; (c) `[]` refused, then loads once it fits as is; (d) without mayEvict B is dropped as before (the red pair). Red-check with
+  `mayDrop = _ => true`: (a), (b), (c) fail, (d) passes. `hive-unit` (CPU): the 400s, the 409 shape on a strict load with its new assignment removed, and an
+  existing assignment refused for room staying Failed with the reason.
+- Not built yet: the SpawnDev.Hive host adapter (`HiveHost.LoadAsync(skill, models, mayEvict, ...)`) that will call this route; Pin has no `mayEvict`.
 - **Per-device budget (Hive finding F, agreed with Seven 2026-11-30):** hosts sharing a GPU (e.g. SpawnDev.AI chat + SpawnGen image) each run
   their own ModelResidency and cannot see each other, so the planner groups peers by DeviceId, sums residents across hosts and assigns each
   host a share. SpawnDev.AI TODO: `POST /ai/hive/budget {bytes}` applied as ModelResidency.BudgetBytes (trim or refuse locally); the

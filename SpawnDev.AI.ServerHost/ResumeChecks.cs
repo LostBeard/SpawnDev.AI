@@ -4,27 +4,40 @@ using ILGPU.Runtime;
 using SpawnDev.AI;
 using SpawnDev.AI.Server;
 using SpawnDev.ILGPU.ML;
+using SpawnDev.ILGPU.ML.Pipelines;
+using SpawnDev.ILGPU.ML.Preprocessing;
 
 /// <summary>
-/// `resume-test [model] [cuda|opencl|cpu]`: <c>resume_final_message</c> (AiChatRequest.ResumeFinalMessage), the continuation a hive router's failover
-/// resends to the next peer. On a real model (default smollm2:360m-instruct-q8_0, a byte-level BPE vocab), through the real router (the worker path):
+/// `resume-test [model[,model...]] [cuda|opencl|cpu]`: <c>resume_final_message</c> (AiChatRequest.ResumeFinalMessage), the continuation a hive router's
+/// failover resends to the next peer. On real models, by default smollm2:360m-instruct-q8_0 (a byte-level BPE vocab, the batch decoder) and gemma3:270m (a
+/// SentencePiece vocab, the session engine: the smallest cached model whose ML tokenizer has ByteLevelBpe false), each through the real router (the worker path):
 /// <list type="bullet">
+/// <item>each model's vocabulary kind is asserted, not assumed: the default pair must be one byte-level and one SentencePiece model;</item>
 /// <item>a greedy streamed /api/chat is cut after k deltas (several k, a length-capped run included); the request resent with those deltas as a
 /// trailing assistant message and the flag continues it: prefix + continuation is the uninterrupted text, and done_reason and eval_count are the
 /// uninterrupted run's (the cap counts the resumed tokens);</item>
 /// <item>resumed past the cap: nothing more is generated, done_reason length;</item>
 /// <item>the same resume on /v1/chat/completions and /v1/messages (non-streamed): prefix + content is the full text (the field is protocol-agnostic);</item>
-/// <item>red-check: the same trailing assistant message WITHOUT the flag is a closed turn, and prefix + reply is not the uninterrupted text.</item>
+/// <item>red-check: the same trailing assistant message WITHOUT the flag is a closed turn, and prefix + reply is not the uninterrupted text;</item>
+/// <item>the splice space (GenerationConfig.Continuation, SpawnDev.ILGPU.ML 5.8.47): resumed at a delta that starts with a space, the resumed pass's own
+/// prompt ids generated again on the model's generator with Continuation true give exactly the pass's text (the pair), and with Continuation false
+/// (red-check) a SentencePiece vocab gives that text without its leading space, so prefix + it is NOT the uninterrupted text; a byte-level vocab gives
+/// the same text either way (unchanged).</item>
 /// </list>
-/// `resume-unit [model]`: the model-free half (CPU, nothing loads): the field's 400s on every chat route, and its acceptance (an unknown model's 404, not a 400).
+/// `resume-unit [model[,model...]]`: the model-free half (CPU, nothing loads): the field's 400s on every chat route, its acceptance (an unknown model's 404, not
+/// a 400), and each default model's vocabulary kind read from its GGUF header (smollm2 byte-level, gemma3:270m SentencePiece).
 /// </summary>
 internal static class ResumeChecks
 {
     private static readonly JsonSerializerOptions J = new(JsonSerializerDefaults.Web);
 
+    /// <summary>The default models: one byte-level BPE vocab (batch decoder) and one SentencePiece vocab (session engine).</summary>
+    private const string DefaultModels = "smollm2:360m-instruct-q8_0,gemma3:270m";
+
     public static async Task<int> RunAsync(string[] args)
     {
-        var model = args.Length > 1 ? args[1] : "smollm2:360m-instruct-q8_0";
+        bool defaults = args.Length <= 1;
+        var models = (defaults ? DefaultModels : args[1]).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var which = args.Length > 2 ? args[2] : "cuda";
         int failures = 0;
         void Check(bool ok, string what) { Console.WriteLine($"TEST: {what.Replace('|', '/')}|{(ok ? "PASS" : "FAIL")}"); if (!ok) failures++; }
@@ -36,14 +49,31 @@ internal static class ResumeChecks
             "cpu" => MLContext.CreateCpuAccelerator(context),
             _ => context.Devices.First(d => d.AcceleratorType == AcceleratorType.Cuda).CreateAccelerator(context),
         };
-        Console.WriteLine($"accelerator: {acc.Name} ({acc.AcceleratorType}), model {model}");
+        Console.WriteLine($"accelerator: {acc.Name} ({acc.AcceleratorType}), models {string.Join(", ", models)}");
         await using var residency = new ModelResidency(acc);
         await using var registry = new ModelRegistry(new OllamaCacheModelProvider(new OllamaModelStore()), acc, 4096, residency);
         var chat = new AiChatEngine(registry) { PerfLog = l => { if (l.StartsWith("resuming")) Console.WriteLine("  " + l); } };
         var router = new AiApiRouter(chat);
-        _ = await registry.Provider.ResolveAsync(model) ?? throw new FileNotFoundException($"{model} is not in the Ollama cache");
+        foreach (var m in models) _ = await registry.Provider.ResolveAsync(m) ?? throw new FileNotFoundException($"{m} is not in the Ollama cache");
 
-        await UnitChecksAsync(router, model, Check);
+        await UnitChecksAsync(router, models[0], Check);
+        var kinds = new List<bool>();
+        foreach (var model in models) kinds.Add(await ModelChecksAsync(registry, chat, router, model, Check));
+        if (defaults)
+            Check(kinds.Count == 2 && kinds[0] && !kinds[1], $"the default models cover both vocabulary kinds: {models[0]} byte-level BPE, {models[1]} SentencePiece "
+                + $"(ByteLevelBpe {string.Join(" / ", kinds)})");
+
+        Console.WriteLine($"RESULTS: Failed: {failures}");
+        return failures;
+    }
+
+    // One model's checks (see the class summary). Returns its tokenizer's ByteLevelBpe.
+    private static async Task<bool> ModelChecksAsync(ModelRegistry registry, AiChatEngine chat, AiApiRouter router, string model, Action<bool, string> Check)
+    {
+        bool byteLevel;
+        GgufEngine engine;
+        await using (var lease = await registry.AcquireAsync(model)) { byteLevel = lease.Model.Tokenizer.ByteLevelBpe; engine = lease.Model.Generator.Engine; }
+        Console.WriteLine($"model {model}: {(byteLevel ? "byte-level BPE" : "SentencePiece")} vocabulary, {engine}");
 
         var cases = new (string Name, object[] Messages, int NumPredict, double[] Cuts)[]
         {
@@ -102,16 +132,70 @@ internal static class ResumeChecks
                 Check(past.Deltas.Count == 0 && past.Done == "length" && past.Eval == full.Eval,
                     $"{c.Name}: resumed with the whole capped text, nothing more is generated (done {past.Done}, {past.Deltas.Count} deltas, eval_count {past.Eval})");
             }
-        }
 
-        Console.WriteLine($"RESULTS: Failed: {failures}");
-        return failures;
+            if (c.Name == "explain") await SpliceSpaceChecksAsync(registry, chat, router, model, byteLevel, c.Messages, c.NumPredict, full, Check);
+        }
+        return byteLevel;
+    }
+
+    /// <summary>
+    /// The space at the splice (GenerationConfig.Continuation): cut where the next delta starts with a space (the one nearest the middle), resume through the
+    /// router, then generate the resumed pass's own prompt ids (AiChatPass.PromptTokenIds, the same end-of-turn ids and token budget) on the model's generator
+    /// with Continuation true (the pair: exactly the pass's text) and false (the red-check: a SentencePiece vocab drops the leading space, so prefix + that text
+    /// is not the uninterrupted text; a byte-level vocab is the same either way).
+    /// </summary>
+    private static async Task SpliceSpaceChecksAsync(ModelRegistry registry, AiChatEngine chat, AiApiRouter router, string model, bool byteLevel, object[] messages,
+        int numPredict, Streamed full, Action<bool, string> Check)
+    {
+        string fullText = string.Concat(full.Deltas);
+        int mid = full.Deltas.Count / 2, k = -1;
+        for (int d = 0; d < full.Deltas.Count && k < 0; d++)
+            foreach (int i in new[] { mid + d, mid - d })
+                if (i >= 1 && i < full.Deltas.Count && full.Deltas[i].StartsWith(' ')) { k = i; break; }
+        Check(k > 0, $"{model}: splice: a delta that starts with a space to cut before (delta {k} of {full.Deltas.Count})");
+        if (k <= 0) return;
+        string prefix = string.Concat(full.Deltas.Take(k));
+        AiChatPass? pass = null;
+        chat.PassObserver = p => pass = p;
+        Streamed resumed;
+        try
+        {
+            resumed = await StreamAsync(router, Json(new { model, messages = messages.Append(new { role = "assistant", content = prefix }).ToArray(), stream = true,
+                resume_final_message = true, options = new { temperature = 0, num_predict = numPredict } }));
+        }
+        finally { chat.PassObserver = null; }
+        string continuation = string.Concat(resumed.Deltas);
+        Check(prefix + continuation == fullText && continuation.StartsWith(' ') && pass != null,
+            $"{model}: resumed before a space-led delta ({k} of {full.Deltas.Count}), the continuation starts with the space and prefix + continuation is the uninterrupted text "
+            + $"(\"{Short(prefix)}\" + \"{Short(continuation)}\")");
+        if (pass == null) return;
+
+        async Task<string> GenerateAsync(bool continuationFlag)
+        {
+            await using var lease = await registry.AcquireAsync(model);
+            var cfg = new GenerationConfig { Strategy = "greedy", Temperature = 0, MaxNewTokens = Math.Max(1, pass.GeneratedTokenIds.Length), Continuation = continuationFlag };
+            var res = await lease.Model.Generator.GenerateAsync(pass.PromptTokenIds, cfg, null, pass.EndOfTurnTokenIds);
+            return res.Text;
+        }
+        string withFlag = await GenerateAsync(true);
+        string withoutFlag = await GenerateAsync(false);
+        Console.WriteLine($"    Continuation true: \"{Short(withFlag)}\"; false: \"{Short(withoutFlag)}\"");
+        Check(withFlag == pass.RawOutput && withFlag == continuation,
+            $"{model}: the resumed pass's prompt ids generated again with Continuation true give exactly its text (the pair)");
+        if (byteLevel)
+            Check(withoutFlag == withFlag, $"{model}: byte-level BPE: Continuation false gives the same text (the flag changes nothing on this vocabulary)");
+        else
+            Check(withoutFlag == withFlag[1..] && prefix + withoutFlag != fullText,
+                $"{model}: red-check: SentencePiece with Continuation false loses the leading space, and prefix + that text is not the uninterrupted text "
+                + $"(\"{Short(prefix)}\" + \"{Short(withoutFlag)}\")");
     }
 
     /// <summary>`resume-unit [model]`: the model-free checks alone (CPU accelerator, nothing loads, no GPU).</summary>
     public static async Task<int> RunUnitAsync(string[] args)
     {
-        var model = args.Length > 1 ? args[1] : "smollm2:360m-instruct-q8_0";
+        bool defaults = args.Length <= 1;
+        var models = (defaults ? DefaultModels : args[1]).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var model = models[0];
         int failures = 0;
         void Check(bool ok, string what) { Console.WriteLine($"TEST: {what.Replace('|', '/')}|{(ok ? "PASS" : "FAIL")}"); if (!ok) failures++; }
         using var context = MLContext.Create().ToContext();
@@ -120,6 +204,22 @@ internal static class ResumeChecks
         await using var registry = new ModelRegistry(new OllamaCacheModelProvider(new OllamaModelStore()), acc, 2048, residency);
         var router = new AiApiRouter(new AiChatEngine(registry));
         await UnitChecksAsync(router, model, Check);
+        // The vocabulary kind of each model, from its GGUF header alone (SpawnDev.ILGPU.ML's tokenizer, the one a load builds; no weights read): resume-test
+        // relies on the default pair being one byte-level and one SentencePiece model.
+        var store = new OllamaModelStore();
+        var kinds = new List<bool>();
+        foreach (var m in models)
+        {
+            var meta = store.Resolve(m) ?? throw new FileNotFoundException($"{m} is not in the Ollama cache");
+            await using var hs = File.OpenRead(meta.GgufPath);
+            var header = await SpawnDev.ILGPU.ML.GGUF.GGUFParser.ParseHeaderAsync(hs);
+            var tok = SpawnDev.ILGPU.ML.Preprocessing.SentencePieceTokenizer.FromGGUF(header);
+            Console.WriteLine($"  {m}: ByteLevelBpe {tok?.ByteLevelBpe}");
+            kinds.Add(tok?.ByteLevelBpe ?? false);
+            Check(tok != null, $"unit: {m}: the GGUF header has a tokenizer");
+        }
+        if (defaults)
+            Check(kinds.Count == 2 && kinds[0] && !kinds[1], $"unit: {models[0]} is a byte-level BPE vocabulary and {models[1]} a SentencePiece one (ByteLevelBpe {string.Join(" / ", kinds)})");
         Check(registry.GetState().Resident.Count == 0, "unit: nothing was loaded");
         Console.WriteLine($"RESULTS: Failed: {failures}");
         return failures;

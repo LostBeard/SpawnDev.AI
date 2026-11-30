@@ -182,6 +182,54 @@ public enum AiHiveFitBytesSource
 public sealed record AiHiveFit(string Id, long Bytes, AiHiveFitBytesSource BytesSource, bool Resident, bool Fits, bool FitsWithoutDropping, long FreeBytes,
     long ReclaimableBytes, long DroppableBytes);
 
+/// <summary>A model on the device by its assignment id (or, for a model that is not one of this registry's assignments, its residency key as is) and its bytes.</summary>
+/// <param name="Id">The assignment id (model, or model + adapter @ strength); another kind's engine or model sharing the residency is reported by its residency key.</param>
+/// <param name="Bytes">What it holds on the device.</param>
+public sealed record AiHiveModelBytes(string Id, long Bytes);
+
+/// <summary>
+/// Would a candidate model fit on this server now when only the named assignments may be dropped for it (<see cref="ModelRegistry.CanFitAsync(ModelRef, IReadOnlyCollection{string}, CancellationToken)"/>,
+/// GET /ai/hive/canfit with <c>mayEvict</c>): SpawnDev.ILGPU.ML's <see cref="ModelResidency.CanFit(long, Func{string, bool})"/> (<see cref="ModelDropPlan"/>), the plan a load with the
+/// same <c>mayEvict</c> follows, for the bytes the registry would make room for.
+/// </summary>
+/// <param name="Id">The assignment id the candidate would have.</param>
+/// <param name="Bytes">The bytes assumed for it (see <paramref name="BytesSource"/>).</param>
+/// <param name="BytesSource">Where <paramref name="Bytes"/> came from.</param>
+/// <param name="Resident">The candidate is already on the device under this id (a load is then a no-op; the plan is for a second copy's bytes).</param>
+/// <param name="Fits">It fits after dropping <paramref name="Drops"/>.</param>
+/// <param name="Drops">The allowed idle assignments that would be dropped, least recently used first, only as many as needed.</param>
+/// <param name="Needs">When it does not fit: the other idle models that would also have to go, least recently used first (leased and pinned ones never go and are not listed).</param>
+/// <param name="ShortBytes">Bytes still missing after every allowed drop (0 when it fits).</param>
+/// <param name="FreeBytes">Free bytes within the budget (-1 = the device cannot say and no budget is set: nothing limits, it fits).</param>
+/// <param name="ReclaimableBytes">Idle pool scratch the device would give back first.</param>
+public sealed record AiHiveDropPlan(string Id, long Bytes, AiHiveFitBytesSource BytesSource, bool Resident, bool Fits, IReadOnlyList<AiHiveModelBytes> Drops,
+    IReadOnlyList<AiHiveModelBytes> Needs, long ShortBytes, long FreeBytes, long ReclaimableBytes);
+
+/// <summary>
+/// A Load with <c>mayEvict</c> (<see cref="ModelRegistry.LoadAsync(ModelRef, IReadOnlyCollection{string}?, IProgress{AiLoadProgress}?, CancellationToken)"/>) that cannot make room by
+/// dropping only the named assignments (SpawnDev.ILGPU.ML <see cref="ModelRoomException"/>): nothing was loaded and nothing was dropped (<see cref="Dropped"/> is empty), and an
+/// assignment the load created is removed again. The router answers 409 <c>{ error: "model_room", model, id, shortBytes, needs: [{ id, bytes }], dropped }</c>.
+/// </summary>
+public sealed class ModelRoomRefusedException(string model, string id, long shortBytes, IReadOnlyList<AiHiveModelBytes> needs, IReadOnlyList<AiHiveModelBytes> dropped, Exception inner)
+    : Exception($"'{id}' does not fit on this server: {shortBytes >> 20} MB short after dropping only the models 'mayEvict' allows" +
+        (needs.Count > 0 ? $"; it would also need {string.Join(", ", needs.Select(n => $"'{n.Id}' ({n.Bytes >> 20} MB)"))} dropped." : ".") +
+        (dropped.Count > 0 ? $" The sizes the plan used were wrong: {string.Join(", ", dropped.Select(n => $"'{n.Id}'"))} WAS dropped and it is still short." : " Nothing was loaded or dropped."), inner)
+{
+    /// <summary>The model the load named.</summary>
+    public string Model { get; } = model;
+    /// <summary>The assignment id it would have had.</summary>
+    public string Id { get; } = id;
+    /// <summary>Bytes still missing after every allowed drop.</summary>
+    public long ShortBytes { get; } = shortBytes;
+    /// <summary>The other idle models that would also have to go, least recently used first, by assignment id (another kind's by its residency key).</summary>
+    public IReadOnlyList<AiHiveModelBytes> Needs { get; } = needs;
+    /// <summary>
+    /// Empty, unless the plan's sizes were wrong (a model held more or less than measured): then the allowed drops happened and it was still short
+    /// (SpawnDev.ILGPU.ML throws with no <see cref="Needs"/> then). They are also in <see cref="ModelRegistry.ModelEvicted"/> and the state's RecentEvictions.
+    /// </summary>
+    public IReadOnlyList<AiHiveModelBytes> Dropped { get; } = dropped;
+}
+
 /// <summary>
 /// A Managed-mode request for a model that is not assigned to this server, or is assigned and not resident (evicted, still loading, unloading).
 /// Nothing was loaded. The router answers 409 <c>{ error: "model_not_assigned", model, assigned }</c> so a hive router tries another peer.
@@ -341,10 +389,26 @@ public sealed partial class ModelRegistry
     /// <see cref="AiHiveAssignmentState.Failed"/> with the reason, until it is loaded again or unloaded.
     /// </summary>
     public Task<string> LoadAsync(ModelRef model, IProgress<AiLoadProgress>? progress = null, CancellationToken ct = default)
-        => LoadCoreAsync(model, pin: false, progress, ct);
+        => LoadCoreAsync(model, pin: false, null, progress, ct);
+
+    /// <summary>
+    /// <see cref="LoadAsync(ModelRef, IProgress{AiLoadProgress}?, CancellationToken)"/> where the planner decides what may go (SpawnDev.Hive's <c>mayEvict</c>): room is made by
+    /// dropping ONLY the idle assignments in <paramref name="mayEvict"/> (assignment ids, as <see cref="AiHiveAssignment.Id"/>), least recently used first and no more than needed
+    /// (SpawnDev.ILGPU.ML <see cref="ModelResidency.AcquireAsync{T}(string, Func{Task{T}}, long, string?, Func{string, bool})"/>). Never another kind's model, never a pinned or
+    /// leased one, and never a load over the budget: when that is not enough it throws <see cref="ModelRoomRefusedException"/> (what else would have to go, and how short) having
+    /// loaded and dropped nothing. An empty list drops nothing (load only if it fits as is); null is the other overload (the residency drops the least recently used idle
+    /// models, and loads anyway when still short). A model already resident is a no-op either way. An id that is not an assignment of this server throws
+    /// <see cref="ArgumentException"/> before anything happens.
+    /// <para>
+    /// After a refusal for room, an assignment this load CREATED is removed again (the registry is as it was: nothing assigned, loaded or dropped), and one that existed
+    /// (Evicted, or Failed earlier) is <see cref="AiHiveAssignmentState.Failed"/> with the refusal as its reason, like any failed load of it. Never left Loading.
+    /// </para>
+    /// </summary>
+    public Task<string> LoadAsync(ModelRef model, IReadOnlyCollection<string>? mayEvict, IProgress<AiLoadProgress>? progress, CancellationToken ct = default)
+        => LoadCoreAsync(model, pin: false, mayEvict, progress, ct);
 
     /// <summary>Hold a lease on <paramref name="model"/> so the residency never drops it (loads and assigns it first if needed). Pinning twice is one pin.</summary>
-    public Task PinAsync(ModelRef model, CancellationToken ct = default) => LoadCoreAsync(model, pin: true, null, ct);
+    public Task PinAsync(ModelRef model, CancellationToken ct = default) => LoadCoreAsync(model, pin: true, null, null, ct);
 
     /// <summary>Dispose the pin's lease: the model stays assigned and resident, and can be dropped for room again. Returns false when it was not pinned.</summary>
     public async Task<bool> UnpinAsync(ModelRef model, CancellationToken ct = default)
@@ -450,6 +514,31 @@ public sealed partial class ModelRegistry
     /// </summary>
     public async Task<AiHiveFit> CanFitAsync(ModelRef model, CancellationToken ct = default)
     {
+        var (key, id, bytes, source) = await CandidateAsync(model, ct).ConfigureAwait(false);
+        var fit = _residency.CanFit(bytes);
+        bool resident = _residency.Resident.Any(r => r.Key == key);
+        return new AiHiveFit(id, bytes, source, resident, fit.Fits, fit.FitsWithoutDropping, fit.FreeBytes, fit.ReclaimableBytes, fit.DroppableBytes);
+    }
+
+    /// <summary>
+    /// <see cref="CanFitAsync(ModelRef, CancellationToken)"/> when only the assignments in <paramref name="mayEvict"/> (assignment ids; empty = none) may be dropped: the plan
+    /// <see cref="LoadAsync(ModelRef, IReadOnlyCollection{string}?, IProgress{AiLoadProgress}?, CancellationToken)"/> with the same list follows (SpawnDev.ILGPU.ML
+    /// <see cref="ModelResidency.CanFit(long, Func{string, bool})"/>): which of them would go, and if that is not enough, how short and what else would have to go. Any mode;
+    /// nothing loads, nothing is assigned or dropped. Throws as the other overload does, and <see cref="ArgumentException"/> for an id that is not an assignment of this server.
+    /// </summary>
+    public async Task<AiHiveDropPlan> CanFitAsync(ModelRef model, IReadOnlyCollection<string> mayEvict, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(mayEvict);
+        var (key, id, bytes, source) = await CandidateAsync(model, ct).ConfigureAwait(false);
+        var mayDrop = MayDropKeys(mayEvict);
+        var plan = _residency.CanFit(bytes, mayDrop.Contains);
+        bool resident = _residency.Resident.Any(r => r.Key == key);
+        return new AiHiveDropPlan(id, bytes, source, resident, plan.Fits, ToIds(plan.Drops), ToIds(plan.Needs), plan.ShortBytes, plan.FreeBytes, plan.ReclaimableBytes);
+    }
+
+    // A fit candidate: its key and id, and the bytes a load of it makes room for with their source. Refuses what the load would refuse, without loading.
+    private async Task<(string Key, string Id, long Bytes, AiHiveFitBytesSource Source)> CandidateAsync(ModelRef model, CancellationToken ct)
+    {
         var (key, id, canonical) = await ResolveRefAsync(model, ct).ConfigureAwait(false);
         if (model.Adapters is { Count: 1 } adapters)
         {
@@ -461,9 +550,7 @@ public sealed partial class ModelRegistry
                 throw new FileNotFoundException($"Adapter '{nameOrPath}' is neither a registered adapter name nor a PEFT adapter directory.");
         }
         var (bytes, source) = await LoadSizeAsync(key, canonical, ct).ConfigureAwait(false);
-        var fit = _residency.CanFit(bytes);
-        bool resident = _residency.Resident.Any(r => r.Key == key);
-        return new AiHiveFit(id, bytes, source, resident, fit.Fits, fit.FitsWithoutDropping, fit.FreeBytes, fit.ReclaimableBytes, fit.DroppableBytes);
+        return (key, id, bytes, source);
     }
 
     /// <summary>
@@ -631,14 +718,40 @@ public sealed partial class ModelRegistry
         return (LoadPeftDirectory(dir) with { Strength = ad.Strength }, Path.GetFileName(Path.TrimEndingDirectorySeparator(dir)));
     }
 
-    private async Task<string> LoadCoreAsync(ModelRef model, bool pin, IProgress<AiLoadProgress>? progress, CancellationToken ct)
+    // The residency keys of the assignments a planner named (mayEvict): what the residency may drop for a load. Every id must be an assignment of this server, so a
+    // planner's stale or mistyped id is a 400 rather than a silently narrower plan. Another kind's keys are never in it.
+    private HashSet<string> MayDropKeys(IReadOnlyCollection<string> mayEvict)
+    {
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        lock (_assigned)
+            foreach (var id in mayEvict)
+            {
+                var a = _assigned.Values.FirstOrDefault(x => string.Equals(x.Id, id, StringComparison.Ordinal))
+                    ?? throw new ArgumentException($"mayEvict: '{id}' is not an assignment of this server (assigned: {(_assigned.Count == 0 ? "none" : string.Join(", ", _assigned.Values.Select(x => x.Id)))}).");
+                keys.Add(a.Key);
+            }
+        return keys;
+    }
+
+    // A residency key as the planner knows it: this registry's assignment id, else the key as is (another kind's engine or model, an OnDemand model).
+    private IReadOnlyList<AiHiveModelBytes> ToIds(IEnumerable<ResidentModel> models)
+    {
+        lock (_assigned)
+            return models.Select(m => new AiHiveModelBytes(_assigned.TryGetValue(m.Key, out var a) ? a.Id : m.Key, m.Bytes)).ToList();
+    }
+
+    private async Task<string> LoadCoreAsync(ModelRef model, bool pin, IReadOnlyCollection<string>? mayEvict, IProgress<AiLoadProgress>? progress, CancellationToken ct)
     {
         RequireManaged();
         var (key, id, canonical) = await ResolveRefAsync(model, ct).ConfigureAwait(false);
+        // null = the residency's own choice (least recently used idle models); else only these keys (none for an empty list)
+        HashSet<string>? mayDrop = mayEvict != null ? MayDropKeys(mayEvict) : null;
         Assignment a;
+        bool created;
         lock (_assigned)
         {
-            a = _assigned.TryGetValue(key, out var existing) ? existing : (_assigned[key] = new Assignment(key, id, canonical, model));
+            created = !_assigned.TryGetValue(key, out var existing);
+            a = existing ?? (_assigned[key] = new Assignment(key, id, canonical, model));
             // Loading from here (AiHiveAssignmentState): a coordinator reading the state sees the load in progress, never an empty slot.
             a.Loads++;
             a.Error = null;
@@ -650,6 +763,13 @@ public sealed partial class ModelRegistry
             lock (_assigned) a.Progress = p;
             progress?.Report(p);
         }
+        // A planned load's own drops (MakeRoom for this id): empty on a refusal, unless the plan's sizes were wrong (ModelRoomRefusedException.Dropped).
+        var droppedFor = new List<AiHiveModelBytes>();
+        void OnDropped(AiHiveEviction e)
+        {
+            if (e.Reason == ModelEvictionReason.MakeRoom && e.For == id) lock (droppedFor) droppedFor.Add(new AiHiveModelBytes(e.Id, e.Bytes));
+        }
+        if (mayDrop != null) ModelEvicted += OnDropped;
         try
         {
             Report("waiting", 0);
@@ -657,11 +777,15 @@ public sealed partial class ModelRegistry
             try
             {
                 Report("loading", 0);
-                var lease = await _residency.AcquireAsync(key, () =>
+                Task<LoadedModel> Load()
                 {
                     var (set, label) = ReadAdapter(model);
                     return LoadModelAsync(key, canonical, set, label, ct);
-                }, await ExpectedBytesAsync(key, canonical, ct).ConfigureAwait(false), key).ConfigureAwait(false);
+                }
+                long expected = await ExpectedBytesAsync(key, canonical, ct).ConfigureAwait(false);
+                var lease = mayDrop == null
+                    ? await _residency.AcquireAsync(key, Load, expected, key).ConfigureAwait(false)
+                    : await _residency.AcquireAsync(key, Load, expected, key, mayDrop.Contains).ConfigureAwait(false);
                 bool kept = false;
                 if (pin) lock (_assigned) if (a.Pin == null && _assigned.TryGetValue(key, out var still) && ReferenceEquals(still, a)) { a.Pin = lease; kept = true; }
                 if (!kept) await lease.DisposeAsync().ConfigureAwait(false);
@@ -670,6 +794,21 @@ public sealed partial class ModelRegistry
             finally { _gate.Release(); }
             lock (_assigned) if (--a.Loads == 0) Settle(a);
             return id;
+        }
+        catch (ModelRoomException room) when (mayDrop != null)
+        {
+            // Refused for room: nothing loaded. A new assignment goes again (the registry is as before the load); an existing one is Failed with the reason.
+            List<AiHiveModelBytes> dropped;
+            lock (droppedFor) dropped = droppedFor.ToList();
+            var refused = new ModelRoomRefusedException(model.Model, id, room.ShortBytes, ToIds(room.Needs), dropped, room);
+            lock (_assigned)
+            {
+                a.Loads--;
+                if (created && a.Loads == 0 && a.Pin == null && _assigned.TryGetValue(key, out var still) && ReferenceEquals(still, a)) _assigned.Remove(key);
+                else a.Error = $"{nameof(ModelRoomRefusedException)}: {refused.Message}";
+                if (a.Loads == 0) Settle(a);
+            }
+            throw refused;
         }
         catch (Exception ex)
         {
@@ -683,6 +822,7 @@ public sealed partial class ModelRegistry
             }
             throw;
         }
+        finally { if (mayDrop != null) ModelEvicted -= OnDropped; }
     }
 
     private async Task ReleaseAssignmentAsync(Assignment a)

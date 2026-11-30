@@ -351,13 +351,9 @@ public sealed class AiChatEngine : IAiChatService
         int resumedTokens = 0;
         if (resumedText != null)
         {
-            // 🔴 Byte-level BPE only. ML's streaming detokenizer trims ONE leading space from the first text a generation produces (the
-            // SentencePiece word-start marker, SentencePieceStreamingDecoder), which is right for a fresh answer and wrong for a continuation:
-            // " orange" after "Red," would arrive as "orange". A byte-level vocabulary (qwen, llama 3, smollm2) has no such trim. Refused, not
-            // silently spliced without the space.
-            if (!lm.Tokenizer.ByteLevelBpe)
-                throw new NotSupportedException($"resume_final_message needs a byte-level BPE vocabulary; {request.Model}'s SentencePiece detokenizer drops "
-                    + "the leading space of the first generated text, which would lose the space at the splice");
+            // Any vocabulary. The generation config below says Continuation, so a SentencePiece vocab keeps the leading space of the first generated
+            // text (" orange" after "Red,"), which a fresh answer drops (SpawnDev.ILGPU.ML 5.8.47 GenerationConfig.Continuation; a byte-level BPE vocab
+            // has no such trim, so it is unchanged).
             var resumedIds = lm.Tokenizer.Encode(resumedText);
             resumedTokens = resumedIds.Length;
             promptIds = [.. promptIds, .. resumedIds];
@@ -368,6 +364,11 @@ public sealed class AiChatEngine : IAiChatService
         var cfg = ToConfig(request.Options, lm.Generator.Engine);
         if (resumedText != null)
         {
+            // The text streamed from here CONTINUES the resumed message: on a SentencePiece vocab the detokenizer keeps the first token's leading space
+            // (the space at the splice) instead of trimming it as it does for a fresh answer. Both GGUF engines (session and batch decoder) read it.
+            // 🔴 Without it the splice loses its space: gemma3:270m's resumed " other colors. This scattering..." came out as "other colors. This
+            // scattering..." (resume-test's SentencePiece red-check, ML 5.8.47, CUDA, 2026-11-30).
+            cfg.Continuation = true;
             // The cap covers the whole message: the resumed tokens were generated already (by the interrupted request).
             cfg.MaxNewTokens -= resumedTokens;
             if (cfg.MaxNewTokens <= 0)
@@ -485,12 +486,12 @@ public sealed class AiChatEngine : IAiChatService
     // prompt tweak makes it reliable (measured on qwen2.5-0.5b, both Ollama + HF GGUFs, 2026-07-13). When the
     // user clearly wants an image we bypass the routing decision entirely and run generate_image ourselves.
     //
-    // CAPTION SOURCE — deterministic first, model only as fallback (PERF, 2026-07-13). Stripping the imperative
+    // CAPTION SOURCE - deterministic first, model only as fallback (PERF, 2026-07-13). Stripping the imperative
     // wrapper off the user text ("draw a cat" → "a cat") yields a caption ~identical to what the model writes,
     // and BETTER for detailed prompts (no 48-token truncation). Critically, deriving it touches NO model, so a
     // resident SD-Turbo stays resident across consecutive image requests (~10s warm, like the direct button).
     // The old always-run model caption pass thrashed VRAM: captioning loaded the LLM (evicting SD-Turbo), then
-    // image-gen evicted the LLM to reload SD-Turbo — two big loads per image (~35s). We only fall back to a
+    // image-gen evicted the LLM to reload SD-Turbo - two big loads per image (~35s). We only fall back to a
     // model caption pass when the derived caption has no subject (e.g. bare "make a picture").
     private async Task<AiChatResult?> TryForcedImageAsync(AiChatRequest request, IReadOnlyList<string>? toolsJson,
         Func<string, Task>? onDelta, CancellationToken ct)

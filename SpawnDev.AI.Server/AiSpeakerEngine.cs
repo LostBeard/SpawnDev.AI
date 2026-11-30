@@ -66,7 +66,7 @@ public sealed class AiSpeakerEngine : IDisposable
     /// Device memory the model's working buffers hold between embeddings (the session's free pool), in bytes; 0 when not loaded.
     /// ReDimNet2 runs a fixed 6 s window, so this is the same after every clip. It is reclaimable: ILGPU's memory pressure takes it back
     /// before an allocation would cut into the device headroom (<c>Accelerator.DeviceMemoryHeadroomBytes</c>), so it never spills a
-    /// later model. <see cref="ReleaseWorkingMemory"/> frees it now.
+    /// later model. <see cref="ReleaseWorkingMemoryAsync"/> frees it now.
     /// </summary>
     public long WorkingMemoryBytes => _session?.PooledFreeBytes ?? 0;
 

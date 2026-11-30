@@ -431,15 +431,21 @@ public sealed class AiApiRouter
     /// "strength": 0.5 } ] }</c> (<see cref="ModelRef"/>; strength defaults to 1).
     /// <list type="bullet">
     /// <item><c>mode</c> <c>{ "mode": "managed" | "ondemand" }</c>: switch modes (<see cref="ModelRegistry.SetModeAsync"/>).</item>
-    /// <item><c>load</c> (model body): assign and load; answers once it is resident, with its id in <c>loaded</c>. The assignment is in the state meanwhile
-    /// (<c>state: "Loading"</c> with its <c>progress</c>), and after a failure (<c>state: "Failed"</c> with its <c>error</c>). A body with <c>mayEvict</c> is refused with
-    /// 501 <c>{ "error": "may_evict_unsupported" }</c> and nothing happens (the residency cannot yet be limited to those victims).</item>
+    /// <item><c>load</c> (model body, optional <c>"mayEvict": [assignment ids]</c>): assign and load; answers once it is resident, with its id in <c>loaded</c>. The
+    /// assignment is in the state meanwhile (<c>state: "Loading"</c> with its <c>progress</c>), and after a failure (<c>state: "Failed"</c> with its <c>error</c>).
+    /// <c>mayEvict</c> (<see cref="ModelRegistry.LoadAsync(ModelRef, IReadOnlyCollection{string}?, IProgress{AiLoadProgress}?, CancellationToken)"/>): room is made by dropping
+    /// only those idle assignments, least recently used first and no more than needed; <c>[]</c> drops nothing (load only if it fits as is); absent or null = the residency
+    /// drops the least recently used idle models itself, as before. When the allowed drops cannot make room: 409 <c>{ "error": "model_room", "model", "id", "shortBytes",
+    /// "needs": [ { "id", "bytes" } ], "dropped": [], "message" }</c> with nothing loaded or dropped (<c>needs</c>: the other idle models that would also have to go, least
+    /// recently used first, by assignment id, or by residency key for another kind's; <c>dropped</c> lists drops only when the plan's sizes were wrong); an assignment the
+    /// load created is removed again, an existing one is Failed with the reason. An id in <c>mayEvict</c> that is not an assignment of this server is a 400.</item>
     /// <item><c>pin</c> / <c>unpin</c> (model body): hold / drop the lease that keeps it resident under memory pressure.</item>
     /// <item><c>unload</c> (model body): unassign; a model in use drops after its running request.</item>
     /// <item><c>drain</c> <c>{}</c>: refuse new requests (503), answer once the queued and running ones finished (state.drained = true).</item>
     /// <item><c>resume</c> <c>{}</c>: take requests again.</item>
     /// </list>
-    /// Errors: 404 an unknown model or adapter, 400 a bad body or a directive outside Managed mode, both <c>{ "error": message }</c>.
+    /// Errors: 404 an unknown model or adapter, 400 a bad body (a mayEvict id that is not an assignment included) or a directive outside Managed mode, both
+    /// <c>{ "error": message }</c>; 409 <c>model_room</c> (above) for a load whose <c>mayEvict</c> cannot make room.
     /// </summary>
     private async Task<bool> HiveRoute(string directive, JsonElement req, IAiServerTransport t)
     {
@@ -458,17 +464,13 @@ public sealed class AiApiRouter
                     };
                     await registry.SetModeAsync(mode, t.Aborted); break;
                 case "load":
-                    // A planner that names what may be evicted (SpawnDev.Hive M2, PLAN-Hive finding A) must never get an unconstrained load: ModelResidency drops
-                    // the least recently used idle models itself, which may not be the ones named. Refused until SpawnDev.ILGPU.ML can make room from a given set
-                    // only (asked of ML, 2026-11-30); never silently ignored.
-                    if (req.ValueKind == JsonValueKind.Object && req.TryGetProperty("mayEvict", out _))
-                    {
-                        await t.WriteJsonAsync(501, new { error = "may_evict_unsupported", message = "This server cannot yet restrict which models a load may drop ('mayEvict'): " +
-                            "SpawnDev.ILGPU.ML's ModelResidency chooses its own victims (least recently used). Nothing was loaded or dropped. Send the load without 'mayEvict' " +
-                            "only if any idle model may go." });
-                        return true;
-                    }
-                    loaded = await registry.LoadAsync(ReadModelRef(req), null, t.Aborted); break;
+                    // mayEvict (SpawnDev.Hive M2, PLAN-Hive finding A): only the named assignments may be dropped for this load (SpawnDev.ILGPU.ML 5.8.47's planned
+                    // AcquireAsync), never an unconstrained load the planner did not ask for. Absent or null: the residency's own least-recently-used choice, as before.
+                    var mayEvict = ReadMayEvict(req);
+                    loaded = mayEvict != null
+                        ? await registry.LoadAsync(ReadModelRef(req), mayEvict, null, t.Aborted)
+                        : await registry.LoadAsync(ReadModelRef(req), null, t.Aborted);
+                    break;
                 case "pin": await registry.PinAsync(ReadModelRef(req), t.Aborted); break;
                 case "unpin": await registry.UnpinAsync(ReadModelRef(req), t.Aborted); break;
                 case "unload": await registry.UnloadAsync(ReadModelRef(req), t.Aborted); break;
@@ -478,6 +480,14 @@ public sealed class AiApiRouter
             }
             await t.WriteJsonAsync(200, new { loaded, state = await registry.GetStateAsync(t.Aborted) });
         }
+        catch (ModelRoomRefusedException ex)
+        {
+            await t.WriteJsonAsync(409, new
+            {
+                error = "model_room", model = ex.Model, id = ex.Id, shortBytes = ex.ShortBytes,
+                needs = ex.Needs.Select(n => new { id = n.Id, bytes = n.Bytes }), dropped = ex.Dropped.Select(n => new { id = n.Id, bytes = n.Bytes }), message = ex.Message,
+            });
+        }
         catch (FileNotFoundException ex) { await t.WriteJsonAsync(404, new { error = ex.Message }); }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or NotSupportedException)
         { await t.WriteJsonAsync(400, new { error = ex.Message }); }
@@ -485,10 +495,13 @@ public sealed class AiApiRouter
     }
 
     /// <summary>
-    /// GET /ai/hive/canfit?model=qwen3:1.7b[&amp;adapter=name-or-dir[&amp;strength=0.5]]: would that model fit on this server now, before anything loads
-    /// (<see cref="ModelRegistry.CanFitAsync"/>, any mode). 200 <see cref="AiHiveFit"/>: <c>{ id, bytes, bytesSource, resident, fits, fitsWithoutDropping,
-    /// freeBytes, reclaimableBytes, droppableBytes }</c>. 400 a missing model, a strength without an adapter or one that is not a number; 404 a model or adapter the
-    /// server does not know; both <c>{ "error": message }</c>.
+    /// GET /ai/hive/canfit?model=qwen3:1.7b[&amp;adapter=name-or-dir[&amp;strength=0.5]][&amp;mayEvict=id1,id2]: would that model fit on this server now, before anything
+    /// loads (any mode). Without <c>mayEvict</c> (<see cref="ModelRegistry.CanFitAsync(ModelRef, CancellationToken)"/>): 200 <see cref="AiHiveFit"/>: <c>{ id, bytes,
+    /// bytesSource, resident, fits, fitsWithoutDropping, freeBytes, reclaimableBytes, droppableBytes }</c>. With it (comma-separated assignment ids; <c>mayEvict=</c> empty
+    /// = drop nothing), the plan a load with that <c>mayEvict</c> follows (<see cref="ModelRegistry.CanFitAsync(ModelRef, IReadOnlyCollection{string}, CancellationToken)"/>):
+    /// 200 <see cref="AiHiveDropPlan"/>: <c>{ id, bytes, bytesSource, resident, fits, drops: [ { id, bytes } ], needs: [ { id, bytes } ], shortBytes, freeBytes,
+    /// reclaimableBytes }</c>. 400 a missing model, a strength without an adapter or one that is not a number, a mayEvict id that is not an assignment; 404 a model or
+    /// adapter the server does not know; both <c>{ "error": message }</c>.
     /// </summary>
     private async Task HiveCanFit(string query, IAiServerTransport t)
     {
@@ -505,7 +518,10 @@ public sealed class AiApiRouter
                     throw new ArgumentException($"'strength' must be a number (got '{s}')");
             }
             var modelRef = new ModelRef(model, string.IsNullOrEmpty(adapter) ? null : new[] { new AdapterRef(adapter, strength) });
-            await t.WriteJsonAsync(200, await _engine.Registry.CanFitAsync(modelRef, t.Aborted));
+            if (args.TryGetValue("mayEvict", out var mayEvict))
+                await t.WriteJsonAsync(200, await _engine.Registry.CanFitAsync(modelRef, mayEvict.Split(',', StringSplitOptions.RemoveEmptyEntries), t.Aborted));
+            else
+                await t.WriteJsonAsync(200, await _engine.Registry.CanFitAsync(modelRef, t.Aborted));
         }
         catch (FileNotFoundException ex) { await t.WriteJsonAsync(404, new { error = ex.Message }); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException) { await t.WriteJsonAsync(400, new { error = ex.Message }); }
@@ -522,6 +538,17 @@ public sealed class AiApiRouter
             args[Decode(eq < 0 ? pair : pair[..eq])] = eq < 0 ? "" : Decode(pair[(eq + 1)..]);
         }
         return args;
+    }
+
+    // The load body's optional "mayEvict": null when absent or null (the residency's own choice), else the assignment ids (an empty array = drop nothing).
+    private static IReadOnlyList<string>? ReadMayEvict(JsonElement req)
+    {
+        if (req.ValueKind != JsonValueKind.Object || !req.TryGetProperty("mayEvict", out var me) || me.ValueKind == JsonValueKind.Null) return null;
+        if (me.ValueKind != JsonValueKind.Array) throw new ArgumentException("'mayEvict' must be an array of assignment ids (or null / absent)");
+        var ids = new List<string>();
+        foreach (var e in me.EnumerateArray())
+            ids.Add(e.ValueKind == JsonValueKind.String && e.GetString() is { Length: > 0 } s ? s : throw new ArgumentException("each 'mayEvict' entry must be a non-empty assignment id string"));
+        return ids;
     }
 
     private static ModelRef ReadModelRef(JsonElement req)
@@ -730,7 +757,7 @@ public sealed class AiApiRouter
         await t.WriteEventAsync(null, OllamaDoneFrame(model, created, "response", "", res2, OllamaDone(res2)));
     }
 
-    // ── Anthropic Messages: /v1/messages (+count_tokens) — Claude CLI ──
+    // ── Anthropic Messages: /v1/messages (+count_tokens) - Claude CLI ──
     private async Task V1CountTokens(JsonElement req, IAiServerTransport t)
     {
         string model = GetString(req, "model") ?? "";
