@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-	<!-- The hive-over-Swarm gates (`hive-swarm-test`, `hive-swarm-unit`, `hive-m1-test`). A separate console app, NOT a ServerHost subcommand: ServerHost is in the
-	     Server release gate's cold nuget.org-only restore, and SpawnDev.AI.Hive pulls SpawnDev.Swarm / SpawnDev.RTC 2.5.0 from the local feed only. -->
+	<!-- The hive-over-Swarm gates (`hive-swarm-test`, `hive-swarm-unit`, `hive-m1-test`). A separate console app, NOT a ServerHost subcommand: ServerHost is the
+	     Server release gate's host and stays free of the hive packages (SpawnDev.Swarm, SpawnDev.RTC, SpawnDev.RTC.Server; on nuget.org since 2026-11-29). -->
 	<PropertyGroup>
 		<TargetFramework>net10.0</TargetFramework>
 		<ImplicitUsings>enable</ImplicitUsings>
@@ -21,7 +21,7 @@
 
 	<!-- hive-m1-test (HiveM1Gate.cs): this process is the desktop hive host, and it also serves the published demo, the WebTorrent-protocol tracker
 	     (SpawnDev.RTC.Server's UseRtcSignaling, as SpawnDev.Swarm's PlaywrightMultiTest mounts it) and the gate's control endpoints on one loopback
-	     Kestrel, and drives installed Chrome with Playwright. RTC.Server is local-feed only, like Swarm: this project is never in a nuget.org-only restore. -->
+	     Kestrel, and drives installed Chrome with Playwright. RTC.Server is on nuget.org, like Swarm and RTC. -->
 	<ItemGroup>
 		<FrameworkReference Include="Microsoft.AspNetCore.App" />
 		<PackageReference Include="SpawnDev.RTC.Server" Version="2.5.2" />

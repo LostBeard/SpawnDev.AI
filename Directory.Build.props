@@ -1,9 +1,10 @@
 <Project>
   <!--
     The hive gate build of the demo (SpawnDev.AI.Hive.Gate `hive-m1-test` publishes SpawnDev.AI.Demo with -p:SpawnDevAIHive=true, a global property, so
-    it reaches every project the demo references). That build references SpawnDev.AI.Hive, whose SpawnDev.Swarm / SpawnDev.RTC 2.5.0 exist only on the
-    local feed, so it gets its OWN intermediate and output roots (obj-hive/, bin-hive/): the normal obj/project.assets.json, which the Pages workflow and
-    the release gate's nuget.org-only restore rely on, never contains a local-feed package, and a hive publish never races a normal one in obj/.
+    it reaches every project the demo references). That build references SpawnDev.AI.Hive (SpawnDev.Swarm, SpawnDev.RTC; on nuget.org since
+    2026-11-29, they were local-feed only before), so it gets its OWN intermediate and output roots (obj-hive/, bin-hive/): the normal
+    obj/project.assets.json, which the Pages workflow and the release gate's restore rely on, never contains the hive packages, and a hive publish never
+    races a normal one in obj/.
     Each build's default globs must skip the OTHER build's roots, or the generated AssemblyInfo.cs under them compiles twice (CS0579, measured).
     Set here because BaseIntermediateOutputPath must be decided before Microsoft.Common.props, which imports this file first.
   -->

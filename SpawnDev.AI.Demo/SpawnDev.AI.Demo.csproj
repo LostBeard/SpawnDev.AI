@@ -33,12 +33,12 @@
 		<ProjectReference Include="..\SpawnDev.AI.Server\SpawnDev.AI.Server.csproj" />
 	</ItemGroup>
 
-	<!-- 🔴 THE HIVE GATE BUILD (SpawnDev.Hive M1), OFF unless -p:SpawnDevAIHive=true. SpawnDev.AI.Hive pulls SpawnDev.Swarm and SpawnDev.RTC 2.5.0,
-	     which exist only on the local feed (D:\users\SpawnDevPackages), and this demo's normal publish (the Pages workflow, the TestRunner, the
-	     release gate's cold nuget.org-only restore) must keep resolving from nuget.org alone. So without the property this project has NO
+	<!-- 🔴 THE HIVE GATE BUILD (SpawnDev.Hive M1), OFF unless -p:SpawnDevAIHive=true. SpawnDev.AI.Hive pulls SpawnDev.Swarm and SpawnDev.RTC (on
+	     nuget.org since 2026-11-29), and this demo's normal publish (the Pages workflow, the TestRunner, the release gate's cold nuget.org-only
+	     restore) must not carry the hive packages or the hive test pages. So without the property this project has NO
 	     reference to SpawnDev.AI.Hive and Tests/Hive/ is not compiled. Only SpawnDev.AI.Hive.Gate (`hive-m1-test`) sets it, and with it the
 	     repo's Directory.Build.props moves every project's intermediate and output roots to obj-hive/ and bin-hive/, so the normal
-	     obj/project.assets.json never sees the local-feed packages either. -->
+	     obj/project.assets.json never sees the hive packages either. -->
 	<ItemGroup Condition="'$(SpawnDevAIHive)' != 'true'">
 		<Compile Remove="Tests\Hive\**" />
 	</ItemGroup>
