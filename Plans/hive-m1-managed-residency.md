@@ -138,3 +138,8 @@ reclaimable and droppable bytes. Gated by `hive-test` (needs the GPU) and `hive-
   2026-11-29: qwen3:8b (Q4_K_M) chat-bench greedy with GGUF_MMV_TC on vs 0, contextWords 0 and 1300: IDENTICAL (single sequence,
   prefill > 8 rows: the unchanged paths). Still to add: a Q4_K_M short follow-up golden (2-turn chat whose new part after the
   cached prefix is 2..8 tokens) so the one 5.8.45 path SpawnDev.AI can reach gets a real A/B.
+- **Crash detection settings (Swarm 0.2.2, 2026-11-30):** the app that creates the `SwarmConnector` sets `HeartbeatInterval` /
+  `MissedBeatsBeforeClose` on it (init properties; before 0.2.2 a connector user could not change them). Default 6 beats (~7 s crash
+  detection, measured 6.98 s) is right whenever a browser peer may be in the hive: hidden-tab timers gap up to ~3 s, and 0.2.2's
+  heartbeat echo answers from the receive event (worst 2.07 s). A DESKTOP-ONLY hive sets `MissedBeatsBeforeClose = 3` (~4 s, measured
+  3.97 s). SpawnDev.AI.Hive itself never creates a connector, so it has no setting of its own.
