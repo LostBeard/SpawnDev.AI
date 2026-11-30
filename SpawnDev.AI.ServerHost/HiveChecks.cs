@@ -25,6 +25,12 @@ using SpawnDev.ILGPU.ML.Pipelines;
 /// serves, the red-check), an unassigned adapter or strength gets ModelNotAssignedException / 409 with the adapter and the assigned list and loads nothing;
 /// OnDemand refuses an adapter the server does not run the model with (AdapterMismatchException / 400 on every chat route, nothing loads) and serves it
 /// once SetAdapterAsync set that adapter (the red-check).
+/// Hive M2 state: LastUsed stays put while idle and a request moves it to a moment within the request; a Load waiting for the decode gate is Loading (stage
+/// waiting) in the state and GET /ai/hive/state, then Loading (stage loading) while the weights load, then Resident; ModelRegistry.ModelEvicted and the state's
+/// RecentEvictions report the Unload's drop (Released) and each squeeze's drop with the right id, bytes and reason (Trimmed), never the pinned model; squeezed-out
+/// assignments report Evicted. `hive-unit` also checks Cached (the real cache lists modelA by its canonical name; a synthetic cache lists the model whose blob is on
+/// disk and not the one whose blob is missing, until it arrives), a failed load staying assigned as Failed with its reason (409 for requests, Unload removes it),
+/// and a load with mayEvict refused with 501 (SpawnDev.ILGPU.ML's ModelResidency cannot yet be limited to given victims).
 /// </summary>
 internal static class HiveChecks
 {
@@ -55,6 +61,12 @@ internal static class HiveChecks
         string idB = await registry.Provider.ResolveAsync(modelB) ?? throw new FileNotFoundException(modelB);
         var refA = new ModelRef(modelA);
         var refB = new ModelRef(modelB);
+        // ModelRegistry.ModelEvicted: every drop of this registry's chat models, in order
+        var evictions = new List<AiHiveEviction>();
+        registry.ModelEvicted += e => { lock (evictions) evictions.Add(e); };
+        AiHiveEviction[] EvictionsSince(int mark) { lock (evictions) return evictions.Skip(mark).ToArray(); }
+        int EvictionCount() { lock (evictions) return evictions.Count; }
+        string ShowEv(IEnumerable<AiHiveEviction> es) => "[" + string.Join(", ", es.Select(e => $"{e.Id} {e.Bytes >> 20} MB {e.Reason}")) + "]";
         AiChatRequest Ask(string model, int tokens = 32, string? adapter = null, float? strength = null, string question = "Name three colors of the rainbow.") => new()
         {
             Model = model,
@@ -155,7 +167,19 @@ internal static class HiveChecks
         var mWarm = Tel(idA);
         Check(mWarm is { Completed: 1, DecodeTokensPerSecond: null, TimeToFirstTokenMs: null, TimeToFirstDeltaMs: null },
             $"Managed: the reloaded model's telemetry started over (OnDemand had 2 passes) and the warm-up pass is counted, not averaged ({Show(mWarm)})");
+        // LastUsed: the residency's LRU clock in UTC. Idle it stays put (red pair); a request moves it to a moment within that request.
+        var lu0 = Res(idA)?.LastUsedUtc;
+        await Task.Delay(300);
+        var idleState = registry.GetState();
+        var lu0b = idleState.Resident.FirstOrDefault(r => r.Id == idA)?.LastUsedUtc;
+        Check(lu0 is DateTime a0 && lu0b is DateTime a1 && Math.Abs((a1 - a0).TotalMilliseconds) < 20 && a1 <= idleState.AtUtc,
+            $"LastUsed stays put while the model is idle (300 ms apart: {lu0:O} / {lu0b:O}, state at {idleState.AtUtc:O})");
+        var reqStart = DateTime.UtcNow;
         var served1 = await chat.ChatAsync(Ask(modelA, question: "Name two planets."));
+        var reqEnd = DateTime.UtcNow;
+        var lu1 = Res(idA)?.LastUsedUtc;
+        Check(lu1 is DateTime b1 && lu0b is DateTime b0 && b1 - b0 >= TimeSpan.FromMilliseconds(300) && b1 >= reqStart.AddMilliseconds(-5) && b1 <= reqEnd.AddMilliseconds(5),
+            $"a request moves LastUsed to a moment within it ({lu0b:O} -> {lu1:O}; request {reqStart:O} .. {reqEnd:O})");
         var t1 = Tel(idA);
         var s1 = passStats;
         Console.WriteLine($"  Managed telemetry {idA}: {Show(t1)}; {ShowStats(s1)}");
@@ -188,6 +212,9 @@ internal static class HiveChecks
         try { await chat.ChatAsync(Ask(modelA)); } catch (ModelNotAssignedException ex) { afterUnload = ex; }
         Check(afterUnload != null, "the next request after Unload is refused (ModelNotAssignedException)");
         Check(!Resident(idA) && registry.GetState().Assigned.Count == 0, "the unloaded model was dropped when its last lease ended");
+        var lastEv = EvictionsSince(EvictionCount() - 1).FirstOrDefault();
+        Check(lastEv is { Reason: ModelEvictionReason.Released, Bytes: > 0 } && lastEv.Id == idA && registry.GetState().RecentEvictions.LastOrDefault() == lastEv,
+            $"ModelEvicted reports the Unload's drop of {idA} (Released), and the state's recent evictions end with it ({lastEv})");
 
         // ---- Pin survives a residency budget squeeze (and only the pin: unpinned, the same squeeze drops it)
         await registry.LoadAsync(refA);
@@ -195,7 +222,35 @@ internal static class HiveChecks
         Check(reloaded is { Completed: 0, PrefillTokensPerSecond: null, DecodeTokensPerSecond: null, TimeToFirstTokenMs: null, TimeToFirstDeltaMs: null },
             $"telemetry resets after Unload / Load: completed 0 and no rates (it was {t2?.Completed} with rates before the Unload) ({Show(reloaded)})");
         await registry.PinAsync(refA);
-        await registry.LoadAsync(refB);
+        // ---- Loading: B's load waits for the decode gate (held by a request on A), then loads; the state says Loading with its stage throughout, never an empty slot
+        var holdGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gateHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holder = chat.ChatStreamAsync(Ask(modelA, 16), async _ => { gateHeld.TrySetResult(); await holdGate.Task; });
+        await gateHeld.Task.WaitAsync(TimeSpan.FromSeconds(120));
+        var loadB = registry.LoadAsync(refB);
+        AiHiveAssignment? AsgB() => registry.GetState().Assigned.FirstOrDefault(a => a.Id == idB);
+        bool sawWaiting = await WaitUntilAsync(() => AsgB() is { State: AiHiveAssignmentState.Loading, Progress.Stage: "waiting" }, TimeSpan.FromSeconds(30));
+        var waitingJson = await RouteGetAsync(router, "/ai/hive/state");
+        var wj = waitingJson.Json is { } wjs ? wjs.GetProperty("assigned").EnumerateArray().FirstOrDefault(e => e.GetProperty("id").GetString() == idB) : default;
+        Check(sawWaiting && !loadB.IsCompleted && !Resident(idB) && wj.ValueKind == JsonValueKind.Object && wj.GetProperty("state").GetString() == "Loading"
+            && wj.GetProperty("progress").GetProperty("stage").GetString() == "waiting" && !wj.GetProperty("resident").GetBoolean(),
+            $"a load waiting for the decode gate is Loading (stage waiting) in the state and in GET /ai/hive/state, not an empty slot ({AsgB()})");
+        bool sawLoadingStage = false;
+        holdGate.SetResult();
+        var watcher = Task.Run(async () =>
+        {
+            while (!loadB.IsCompleted)
+            {
+                if (AsgB() is { State: AiHiveAssignmentState.Loading, Progress.Stage: "loading" }) sawLoadingStage = true;
+                await Task.Delay(2);
+            }
+        });
+        await holder;
+        await loadB;
+        await watcher;
+        var doneB = AsgB();
+        Check(sawLoadingStage, "while B's weights load, the state says Loading with stage loading");
+        Check(doneB is { State: AiHiveAssignmentState.Resident, Resident: true, Progress: null, Error: null }, $"once loaded, B is Resident with no progress or error ({doneB})");
         var st = registry.GetState();
         long bytesA = st.Resident.FirstOrDefault(r => r.Id == idA)?.Bytes ?? 0, bytesB = st.Resident.FirstOrDefault(r => r.Id == idB)?.Bytes ?? 0;
         Check(Resident(idA) && Resident(idB) && st.Assigned.Any(a => a.Id == idA && a.Pinned) && st.Assigned.Any(a => a.Id == idB && !a.Pinned),
@@ -241,17 +296,32 @@ internal static class HiveChecks
                 $"reclaimable {acc.ReclaimableDeviceBytes() >> 20} MB, reserve {residency.ReserveBytes >> 20} MB, resident [" +
                 string.Join(", ", residency.Resident.Select(r => $"{r.Key} {r.Bytes >> 20} MB leases {r.Leases}")) + "]");
             Diag("before trim 1");
+            int mark1 = EvictionCount();
             int dropped1 = await residency.TrimAsync();
             Diag($"after trim 1 (dropped {dropped1})");
             Check(Resident(idA) && !Resident(idB), $"a pinned model survives a budget squeeze that drops the unpinned one (A {Resident(idA)}, B {Resident(idB)})");
+            var ev1 = EvictionsSince(mark1);
+            Check(ev1.Length == 1 && ev1[0] is { Reason: ModelEvictionReason.Trimmed } && ev1[0].Id == idB && ev1[0].Bytes == bytesB,
+                $"ModelEvicted reports exactly B's drop with its bytes and reason Trimmed, not pinned A ({ShowEv(ev1)}; B held {bytesB >> 20} MB)");
+            var evState = registry.GetState();
+            var evJson = await RouteGetAsync(router, "/ai/hive/state");
+            var lastJson = evJson.Json is { } ej ? ej.GetProperty("recentEvictions").EnumerateArray().LastOrDefault() : default;
+            Check(evState.RecentEvictions.LastOrDefault() == ev1.FirstOrDefault() && evState.Assigned.Any(a => a.Id == idB && a.State == AiHiveAssignmentState.Evicted)
+                && evState.Assigned.Any(a => a.Id == idA && a.State == AiHiveAssignmentState.Resident)
+                && lastJson.ValueKind == JsonValueKind.Object && lastJson.GetProperty("id").GetString() == idB && lastJson.GetProperty("reason").GetString() == "Trimmed",
+                $"the state's recent evictions (C# and GET /ai/hive/state) end with B's drop; B reports Evicted, A Resident ({evJson.Body.Length} bytes of JSON)");
             Check(await registry.UnpinAsync(refA), "Unpin drops the pin");
             residency.BudgetBytes = Math.Max(1, Held() - bytesA / 2 + residency.ReserveBytes);
+            int mark2 = EvictionCount();
             await residency.TrimAsync();
             Check(!Resident(idA), "red-check: unpinned, the same squeeze drops A");
+            var ev2 = EvictionsSince(mark2);
+            Check(ev2.Length == 1 && ev2[0] is { Reason: ModelEvictionReason.Trimmed } && ev2[0].Id == idA, $"ModelEvicted reports A's drop once unpinned ({ShowEv(ev2)})");
         }
         finally { residency.BudgetBytes = oldBudget; residency.ReserveBytes = oldReserve; }
         st = registry.GetState();
-        Check(st.Assigned.Count == 2 && st.Assigned.All(a => !a.Resident), "squeezed-out models stay assigned and report not resident");
+        Check(st.Assigned.Count == 2 && st.Assigned.All(a => !a.Resident && a.State == AiHiveAssignmentState.Evicted),
+            "squeezed-out models stay assigned and report not resident, state Evicted");
 
         // ---- Drain: new requests refused (503), the running and the queued request finish, then Drained; Resume serves again
         await registry.UnloadAsync(refB);
@@ -392,7 +462,11 @@ internal static class HiveChecks
         await using var registry = new ModelRegistry(new OllamaCacheModelProvider(new OllamaModelStore()), acc, 8192, residency);
         var router = new AiApiRouter(new AiChatEngine(registry));
         int failures = await CanFitEmptyChecksAsync(registry, residency, acc, router, model, 8192);
-        bool nothing = registry.GetState().Resident.Count == 0 && registry.LoadGeneration == 0;
+        failures += await StateUnitChecksAsync(registry, router, model);
+        failures += await CachedStoreChecksAsync(acc);
+        // Nothing loaded: no model resident, none ever measured by the residency (every finished load records its size), nothing dropped. Not LoadGeneration,
+        // which the state checks' mode switches move without a load (SetModeAsync).
+        bool nothing = registry.GetState() is { Resident.Count: 0, RecentEvictions.Count: 0 } && residency.KnownSizes.Count == 0;
         Console.WriteLine($"TEST: unit: nothing was loaded|{(nothing ? "PASS" : "FAIL")}");
         if (!nothing) failures++;
         Console.WriteLine($"RESULTS: Failed: {failures}");
@@ -452,6 +526,102 @@ internal static class HiveChecks
                 $"an unknown adapter 404 ({noAdapter.Status}: {noAdapter.Body})");
         }
         finally { residency.BudgetBytes = oldBudget; residency.ReserveBytes = oldReserve; }
+        return failures;
+    }
+
+    /// <summary>
+    /// The model-free state checks (Hive M2): GET /ai/hive/state lists the cached models (the real Ollama cache: <paramref name="model"/> is in it, each listed name
+    /// resolves to itself, a model the cache does not hold is not) where the synchronous GetState leaves Cached null; a load carrying <c>mayEvict</c> is refused
+    /// with 501 and nothing is assigned or loaded (ModelResidency cannot yet be limited to those victims); a load that fails (an adapter directory that does not
+    /// exist: the load delegate throws before any weight moves) leaves the assignment as Failed with the reason, in the C# state and the route's JSON, a request
+    /// for it gets ModelNotAssignedException, and Unload takes it off. Leaves the registry in OnDemand mode with nothing assigned. Returns the failures.
+    /// </summary>
+    private static async Task<int> StateUnitChecksAsync(ModelRegistry registry, AiApiRouter router, string model)
+    {
+        int failures = 0;
+        void Check(bool ok, string what) { Console.WriteLine($"TEST: {what}|{(ok ? "PASS" : "FAIL")}"); if (!ok) failures++; }
+        string id = await registry.Provider.ResolveAsync(model) ?? throw new FileNotFoundException(model);
+
+        // ---- Cached: the models loadable without a download, by the loader's own names
+        const string notCached = "no-such-model-spawndev:404";
+        var sync = registry.GetState();
+        var st = await registry.GetStateAsync();
+        Check(sync.Cached == null && st.Cached is { Count: > 0 } c && c.Contains(id) && !c.Contains(notCached),
+            $"GetStateAsync lists the cached models ({st.Cached?.Count} incl. {id}, not {notCached}); GetState leaves Cached null ({(sync.Cached == null ? "null" : "a list")})");
+        var unresolved = new List<string>();
+        foreach (var name in st.Cached ?? Array.Empty<string>())
+            if (await registry.Provider.ResolveAsync(name) != name) unresolved.Add(name);
+        Check(unresolved.Count == 0, $"every cached name is the loader's canonical name (resolves to itself) ({(unresolved.Count == 0 ? "all" : "not: " + string.Join(", ", unresolved))})");
+        var tr = await RouteGetAsync(router, "/ai/hive/state");
+        Check(tr.Status == 200 && tr.Json is { } j && j.GetProperty("cached").EnumerateArray().Any(e => e.GetString() == id)
+            && j.GetProperty("recentEvictions").ValueKind == JsonValueKind.Array && j.GetProperty("atUtc").ValueKind == JsonValueKind.String,
+            $"GET /ai/hive/state carries cached (with {id}), recentEvictions and atUtc (status {tr.Status})");
+
+        // ---- mayEvict: refused (501), never an unconstrained load
+        await registry.SetModeAsync(ResidencyMode.Managed);
+        long gen = registry.LoadGeneration;
+        var me = await RouteAsync(router, "/ai/hive/load", new { model, mayEvict = new[] { "some-other-model:1b" } });
+        Check(me.Status == 501 && me.Json is { } mj && mj.GetProperty("error").GetString() == "may_evict_unsupported"
+            && registry.GetState() is { Assigned.Count: 0, Resident.Count: 0 } && registry.LoadGeneration == gen,
+            $"POST /ai/hive/load with mayEvict is refused with 501 may_evict_unsupported, and nothing is assigned or loaded (status {me.Status}, {me.Body})");
+
+        // ---- Failed: a load that fails stays assigned as Failed with the reason
+        string bogus = Path.Combine(AppContext.BaseDirectory, "no-such-adapter-dir");
+        var badRef = new ModelRef(model, new[] { new AdapterRef(bogus) });
+        Exception? loadError = null;
+        try { await registry.LoadAsync(badRef); } catch (Exception ex) { loadError = ex; }
+        var failed = registry.GetState().Assigned.SingleOrDefault();
+        Check(loadError is FileNotFoundException && failed is { State: AiHiveAssignmentState.Failed, Resident: false, Progress: null, Error: { } err } && err.Contains("no-such-adapter-dir")
+            && registry.GetState().Resident.Count == 0 && registry.LoadGeneration == gen,
+            $"a failed load stays assigned as Failed with the reason, and nothing loaded ({loadError?.GetType().Name}; {failed})");
+        var fs = await RouteGetAsync(router, "/ai/hive/state");
+        var fa = fs.Json is { } fj ? fj.GetProperty("assigned").EnumerateArray().FirstOrDefault() : default;
+        Check(fa.ValueKind == JsonValueKind.Object && fa.GetProperty("state").GetString() == "Failed" && fa.GetProperty("error").GetString()!.Contains("no-such-adapter-dir")
+            && !fa.GetProperty("resident").GetBoolean(), $"GET /ai/hive/state reports it as \"state\": \"Failed\" with its error ({fs.Body})");
+        ModelNotAssignedException? refused = null;
+        try { await (await registry.AcquireAsync(model, badRef.Adapters![0])).DisposeAsync(); } catch (ModelNotAssignedException ex) { refused = ex; }
+        Check(refused != null && refused.Assigned.Contains(failed?.Id ?? "?"), $"a request for the failed assignment is refused (409) ({refused?.Message ?? "served"})");
+        Check(await registry.UnloadAsync(badRef) && registry.GetState().Assigned.Count == 0, "Unload takes the failed assignment off");
+        await registry.SetModeAsync(ResidencyMode.OnDemand);
+        return failures;
+    }
+
+    /// <summary>
+    /// Cached against a cache whose contents the test controls: an Ollama models folder with two manifests, one whose GGUF blob is on disk and one whose blob is
+    /// not. Cached lists exactly the first; red-check: once the second blob is there, it is listed too. The folder (a few bytes, under this program's bin) is deleted.
+    /// </summary>
+    private static async Task<int> CachedStoreChecksAsync(Accelerator acc)
+    {
+        int failures = 0;
+        void Check(bool ok, string what) { Console.WriteLine($"TEST: {what}|{(ok ? "PASS" : "FAIL")}"); if (!ok) failures++; }
+        string root = Path.Combine(AppContext.BaseDirectory, "_hive-unit-ollama");
+        if (Directory.Exists(root)) Directory.Delete(root, true);
+        try
+        {
+            string hexHeld = new('a', 64), hexMissing = new('b', 64);
+            void Manifest(string name, string tag, string hex)
+            {
+                string dir = Path.Combine(root, "manifests", "registry.ollama.ai", "library", name);
+                Directory.CreateDirectory(dir);
+                File.WriteAllText(Path.Combine(dir, tag),
+                    $"{{\"layers\":[{{\"mediaType\":\"application/vnd.ollama.image.model\",\"digest\":\"sha256:{hex}\",\"size\":4}}]}}");
+            }
+            void Blob(string hex) => File.WriteAllBytes(Path.Combine(root, "blobs", "sha256-" + hex), new byte[] { 0x47, 0x47, 0x55, 0x46 });
+            Directory.CreateDirectory(Path.Combine(root, "blobs"));
+            Manifest("hivecached", "v1", hexHeld);
+            Manifest("hivemissing", "v1", hexMissing);
+            Blob(hexHeld);
+            await using var residency = new ModelResidency(acc);
+            await using var registry = new ModelRegistry(new OllamaCacheModelProvider(new OllamaModelStore(root)), acc, 8192, residency);
+            var held = (await registry.GetStateAsync()).Cached;
+            Check(held != null && held.SequenceEqual(new[] { "hivecached:v1" }) && await registry.Provider.ResolveAsync("hivecached:v1") == "hivecached:v1",
+                $"Cached lists the model whose blob the cache holds and not the one whose blob is missing ({string.Join(", ", held ?? Array.Empty<string>())})");
+            Blob(hexMissing);
+            var both = (await registry.GetStateAsync()).Cached;
+            Check(both != null && both.SequenceEqual(new[] { "hivecached:v1", "hivemissing:v1" }),
+                $"red-check: once the missing blob is on disk, that model is listed too ({string.Join(", ", both ?? Array.Empty<string>())})");
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
         return failures;
     }
 

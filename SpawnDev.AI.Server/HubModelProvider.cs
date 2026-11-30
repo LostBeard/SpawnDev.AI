@@ -132,6 +132,19 @@ public sealed class HubModelProvider : IAiModelProvider
         return state.TotalBytes > 0 ? Math.Clamp((double)state.BytesWritten / state.TotalBytes, 0d, 1d) : 0d;
     }
 
+    /// <summary>
+    /// The configured models whose file this device holds COMPLETE (<see cref="CachedFractionAsync"/> = 1: a finished entry in the caching source's store, not a partial
+    /// or an active download), by their configured name (what <see cref="ResolveAsync"/> returns). A source that does not cache lists none. Cost: one store query per
+    /// configured model (OPFS in the browser).
+    /// </summary>
+    public async Task<IReadOnlyList<string>> ListCachedAsync(CancellationToken ct = default)
+    {
+        var cached = new List<string>();
+        foreach (var m in _models)
+            if (await CachedFractionAsync(m.Name, ct).ConfigureAwait(false) == 1d) cached.Add(m.Name);
+        return cached;
+    }
+
     /// <summary>Name, size, purpose and how much is cached - what a picker needs before asking.</summary>
     /// <remarks>
     /// The size is the CONFIGURED figure (<c>ApproxSizeBytes</c>), which is hand-entered and worth checking

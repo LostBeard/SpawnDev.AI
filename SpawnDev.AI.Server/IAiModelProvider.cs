@@ -42,4 +42,14 @@ public interface IAiModelProvider
     /// </summary>
     async Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, CancellationToken ct = default)
         => (await ShowAsync(name, ct).ConfigureAwait(false))?.SizeBytes ?? 0;
+
+    /// <summary>
+    /// The models this provider can load now WITHOUT a download, by canonical name (exactly what <see cref="ResolveAsync"/> returns for them, which is what
+    /// <see cref="LoadAsync(string, Accelerator, int, bool, CancellationToken)"/> loads): the hive planner prefers a peer that has a model's weights already
+    /// (<see cref="AiHiveState.Cached"/>). No weights are touched. The default is none (a provider that cannot tell claims nothing, so a planner never counts on a
+    /// download-free load that is not); <see cref="OllamaCacheModelProvider"/> lists every model whose GGUF blob is on disk, <see cref="HubModelProvider"/> every
+    /// configured model its caching source holds complete.
+    /// </summary>
+    Task<IReadOnlyList<string>> ListCachedAsync(CancellationToken ct = default)
+        => Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
 }

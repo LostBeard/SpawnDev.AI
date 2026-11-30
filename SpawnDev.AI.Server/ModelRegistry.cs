@@ -273,10 +273,37 @@ public sealed partial class ModelRegistry : IAsyncDisposable
         lock (_waitingByKey) return _waitingByKey.GetValueOrDefault(key);
     }
 
+    /// <summary>How many of the latest evictions <see cref="AiHiveState.RecentEvictions"/> keeps.</summary>
+    public const int RecentEvictionCapacity = 32;
+    private readonly Queue<AiHiveEviction> _recentEvictions = new();   // lock(_recentEvictions)
+
+    /// <summary>
+    /// One of this registry's chat models was dropped from the device (SpawnDev.ILGPU.ML <see cref="ModelResidency.Evicted"/>, filtered to this registry's keys):
+    /// an OnDemand swap, an Unload, a mode change, a budget trim, or another load making room (which may be another kind's load in a shared residency). For a
+    /// hive host, a consistency check of what its coordinator planned. Raised on the thread that dropped it, after the drop, inside the residency's own
+    /// eviction path: keep handlers short, and do not throw from one (the exception reaches the call that made the room).
+    /// The last <see cref="RecentEvictionCapacity"/> are also in <see cref="AiHiveState.RecentEvictions"/>.
+    /// </summary>
+    public event Action<AiHiveEviction>? ModelEvicted;
+
     // One of our models was dropped (a swap, an Unload, or another kind's load making room): the warm state is gone.
     private void OnEvicted(ModelEviction eviction)
     {
-        if (eviction.Key.StartsWith(KeyPrefix, StringComparison.Ordinal)) Interlocked.Increment(ref _loadGeneration);
+        if (!eviction.Key.StartsWith(KeyPrefix, StringComparison.Ordinal)) return;
+        Interlocked.Increment(ref _loadGeneration);
+        string? forId = eviction.ForKey is { } f && f.StartsWith(KeyPrefix, StringComparison.Ordinal) ? f[KeyPrefix.Length..] : eviction.ForKey;
+        var e = new AiHiveEviction(eviction.Key[KeyPrefix.Length..], eviction.Bytes, eviction.Reason, forId, DateTime.UtcNow);
+        lock (_recentEvictions)
+        {
+            _recentEvictions.Enqueue(e);
+            while (_recentEvictions.Count > RecentEvictionCapacity) _recentEvictions.Dequeue();
+        }
+        ModelEvicted?.Invoke(e);
+    }
+
+    private IReadOnlyList<AiHiveEviction> RecentEvictions()
+    {
+        lock (_recentEvictions) return _recentEvictions.ToArray();
     }
 
     /// <summary>

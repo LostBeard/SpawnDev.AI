@@ -96,7 +96,7 @@ public sealed class AiApiRouter
             case ("POST", "/api/generate"): await ChatRoute(Body(body), t, Protocol.Ollama, tt => RefusalsAsBadRequest(tt, Protocol.Ollama, ttt => ApiGenerate(Body(body), ttt))); return true;
             case ("POST", "/v1/messages"): await ChatRoute(Body(body), t, Protocol.Anthropic, tt => RefusalsAsBadRequest(tt, Protocol.Anthropic, ttt => V1Messages(Body(body), ttt))); return true;
             case ("POST", "/v1/messages/count_tokens"): await ChatRoute(Body(body), t, Protocol.Anthropic, tt => V1CountTokens(Body(body), tt)); return true;
-            case ("GET", "/ai/hive/state"): await t.WriteJsonAsync(200, _engine.Registry.GetState()); return true;
+            case ("GET", "/ai/hive/state"): await t.WriteJsonAsync(200, await _engine.Registry.GetStateAsync(t.Aborted)); return true;
             case ("GET", "/ai/hive/canfit"): await HiveCanFit(query, t); return true;
             case ("POST", _) when path.StartsWith("/ai/hive/", StringComparison.Ordinal): return await HiveRoute(path["/ai/hive/".Length..], Body(body), t);
             case ("POST", "/v1/images/generations") when Images != null: await V1ImagesGenerations(Body(body), t); return true;
@@ -431,7 +431,9 @@ public sealed class AiApiRouter
     /// "strength": 0.5 } ] }</c> (<see cref="ModelRef"/>; strength defaults to 1).
     /// <list type="bullet">
     /// <item><c>mode</c> <c>{ "mode": "managed" | "ondemand" }</c>: switch modes (<see cref="ModelRegistry.SetModeAsync"/>).</item>
-    /// <item><c>load</c> (model body): assign and load; answers once it is resident, with its id in <c>loaded</c>.</item>
+    /// <item><c>load</c> (model body): assign and load; answers once it is resident, with its id in <c>loaded</c>. The assignment is in the state meanwhile
+    /// (<c>state: "Loading"</c> with its <c>progress</c>), and after a failure (<c>state: "Failed"</c> with its <c>error</c>). A body with <c>mayEvict</c> is refused with
+    /// 501 <c>{ "error": "may_evict_unsupported" }</c> and nothing happens (the residency cannot yet be limited to those victims).</item>
     /// <item><c>pin</c> / <c>unpin</c> (model body): hold / drop the lease that keeps it resident under memory pressure.</item>
     /// <item><c>unload</c> (model body): unassign; a model in use drops after its running request.</item>
     /// <item><c>drain</c> <c>{}</c>: refuse new requests (503), answer once the queued and running ones finished (state.drained = true).</item>
@@ -455,7 +457,18 @@ public sealed class AiApiRouter
                         _ => throw new ArgumentException("body needs 'mode': managed or ondemand"),
                     };
                     await registry.SetModeAsync(mode, t.Aborted); break;
-                case "load": loaded = await registry.LoadAsync(ReadModelRef(req), null, t.Aborted); break;
+                case "load":
+                    // A planner that names what may be evicted (SpawnDev.Hive M2, PLAN-Hive finding A) must never get an unconstrained load: ModelResidency drops
+                    // the least recently used idle models itself, which may not be the ones named. Refused until SpawnDev.ILGPU.ML can make room from a given set
+                    // only (asked of ML, 2026-11-30); never silently ignored.
+                    if (req.ValueKind == JsonValueKind.Object && req.TryGetProperty("mayEvict", out _))
+                    {
+                        await t.WriteJsonAsync(501, new { error = "may_evict_unsupported", message = "This server cannot yet restrict which models a load may drop ('mayEvict'): " +
+                            "SpawnDev.ILGPU.ML's ModelResidency chooses its own victims (least recently used). Nothing was loaded or dropped. Send the load without 'mayEvict' " +
+                            "only if any idle model may go." });
+                        return true;
+                    }
+                    loaded = await registry.LoadAsync(ReadModelRef(req), null, t.Aborted); break;
                 case "pin": await registry.PinAsync(ReadModelRef(req), t.Aborted); break;
                 case "unpin": await registry.UnpinAsync(ReadModelRef(req), t.Aborted); break;
                 case "unload": await registry.UnloadAsync(ReadModelRef(req), t.Aborted); break;
@@ -463,7 +476,7 @@ public sealed class AiApiRouter
                 case "resume": registry.Resume(); break;
                 default: return false;
             }
-            await t.WriteJsonAsync(200, new { loaded, state = registry.GetState() });
+            await t.WriteJsonAsync(200, new { loaded, state = await registry.GetStateAsync(t.Aborted) });
         }
         catch (FileNotFoundException ex) { await t.WriteJsonAsync(404, new { error = ex.Message }); }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or NotSupportedException)

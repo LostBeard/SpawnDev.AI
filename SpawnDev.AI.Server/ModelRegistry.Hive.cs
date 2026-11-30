@@ -18,8 +18,38 @@ public sealed record ModelRef(string Model, IReadOnlyList<AdapterRef>? Adapters 
 /// <summary>Where a directive's load is: <c>waiting</c> (for the decode gate), <c>loading</c>, <c>ready</c>.</summary>
 public sealed record AiLoadProgress(string Model, string Stage, double Fraction);
 
+/// <summary>
+/// Where an assignment is (<see cref="AiHiveAssignment.State"/>), stated rather than inferred from <see cref="AiHiveAssignment.Resident"/> = false, so a coordinator that
+/// reads the state (a new one after a term change included) never takes a load in progress for an empty slot. JSON: "Loading" / "Resident" / "Failed" / "Evicted".
+/// </summary>
+[System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter<AiHiveAssignmentState>))]
+public enum AiHiveAssignmentState
+{
+    /// <summary>A Load or Pin directive for it is in progress (waiting for the decode gate, or loading): <see cref="AiHiveAssignment.Progress"/> is its latest stage. Its
+    /// expected bytes are already counted against <see cref="AiHiveState.FreeBytes"/> once the residency reserved them (the "loading" stage).</summary>
+    Loading,
+    /// <summary>On the device and servable.</summary>
+    Resident,
+    /// <summary>Its last load failed (or was cancelled) and none is in progress: <see cref="AiHiveAssignment.Error"/> says why. Still assigned (requests get 409) until it is
+    /// loaded again or unloaded.</summary>
+    Failed,
+    /// <summary>Assigned, loaded once, and no longer on the device (dropped for room, a budget trim, a released residency): requests get 409; Load brings it back.</summary>
+    Evicted,
+}
+
 /// <summary>An assignment as <see cref="ModelRegistry.GetState"/> reports it.</summary>
-public sealed record AiHiveAssignment(string Id, string Model, IReadOnlyList<AdapterRef> Adapters, bool Pinned, bool Resident, long Bytes, int Leases);
+/// <param name="Id">The assignment id: model, or model + adapter @ strength (the residency key without its <c>chat:</c> prefix).</param>
+/// <param name="Model">The canonical model name (the provider's ResolveAsync).</param>
+/// <param name="Adapters">Its adapters as the directive named them.</param>
+/// <param name="Pinned">A pin lease holds it on the device.</param>
+/// <param name="Resident">On the device now (<see cref="State"/> = Resident).</param>
+/// <param name="Bytes">What it holds on the device (0 when not resident).</param>
+/// <param name="Leases">Live leases on it (requests running or queued, plus a pin).</param>
+/// <param name="State">Loading, Resident, Failed or Evicted.</param>
+/// <param name="Progress">The latest stage of the load in progress (<c>waiting</c> for the decode gate, <c>loading</c>, <c>ready</c>), null when none is.</param>
+/// <param name="Error">Why its last load failed (State = Failed), else null.</param>
+public sealed record AiHiveAssignment(string Id, string Model, IReadOnlyList<AdapterRef> Adapters, bool Pinned, bool Resident, long Bytes, int Leases,
+    AiHiveAssignmentState State, AiLoadProgress? Progress, string? Error);
 
 /// <summary>A chat model on the device (<see cref="ModelResidency.Resident"/>, this registry's keys).</summary>
 /// <param name="Id">The assignment id (model, or model + adapter @ strength); in OnDemand mode the model alone.</param>
@@ -27,7 +57,28 @@ public sealed record AiHiveAssignment(string Id, string Model, IReadOnlyList<Ada
 /// <param name="Leases">Live leases: a running or queued request each (Managed mode leases before the queue), plus a pin.</param>
 /// <param name="QueueDepth">Requests for this model waiting on the decode gate now (the gate is shared by every model of the registry: <see cref="AiHiveState.QueueDepth"/> is the total).</param>
 /// <param name="Telemetry">What serving it has measured since it loaded.</param>
-public sealed record AiHiveResidentModel(string Id, long Bytes, int Leases, int QueueDepth, AiModelTelemetry Telemetry);
+/// <param name="LastUsedUtc">
+/// When it was last used, by the residency's own least-recently-used clock (SpawnDev.ILGPU.ML <see cref="ResidentModel.LastUsedTimestamp"/>, the order it drops idle models
+/// in): stamped when a lease is taken and when one ends, so a request moves it when it starts (Managed mode: when it is queued) and again when it completes. A Load or Pin
+/// directive on the model takes a lease too and moves it the same way. Converted to UTC on this server's clock; compare it with <see cref="AiHiveState.AtUtc"/>, not with
+/// another machine's clock.
+/// </param>
+public sealed record AiHiveResidentModel(string Id, long Bytes, int Leases, int QueueDepth, AiModelTelemetry Telemetry, DateTime LastUsedUtc);
+
+/// <summary>
+/// One of this registry's chat models dropped from the device (SpawnDev.ILGPU.ML <see cref="ModelResidency.Evicted"/>): <see cref="ModelRegistry.ModelEvicted"/> and
+/// <see cref="AiHiveState.RecentEvictions"/>.
+/// </summary>
+/// <param name="Id">The dropped model's assignment id (model, or model + adapter @ strength; in OnDemand mode the model alone).</param>
+/// <param name="Bytes">What it held on the device when it was dropped.</param>
+/// <param name="Reason">Why: <c>MakeRoom</c> (another load needed the room, least recently used first), <c>Released</c> (an Unload, an OnDemand swap, a mode change, a
+/// session-engine adapter change), <c>Trimmed</c> (the residency was trimmed under a lowered budget).</param>
+/// <param name="For">For MakeRoom, what the room was made for: an assignment id when it was one of this registry's models, else the other kind's residency key as is
+/// (an image pipeline sharing the residency); null otherwise.</param>
+/// <param name="AtUtc">When it was dropped (this server's clock).</param>
+public sealed record AiHiveEviction(string Id, long Bytes,
+    [property: System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter<ModelEvictionReason>))] ModelEvictionReason Reason,
+    string? For, DateTime AtUtc);
 
 /// <summary>
 /// The planner's per-model numbers, measured on this server since the model loaded (a reload, an eviction or an in-place adapter change starts them over).
@@ -72,6 +123,14 @@ public sealed record AiModelTelemetry(int Completed, double? PrefillTokensPerSec
 /// null when the device cannot say and no budget is set (nothing limits a load then).</param>
 /// <param name="ReclaimableBytes">Idle pool scratch the device would give back before dropping a model (<see cref="ModelFit.ReclaimableBytes"/>).</param>
 /// <param name="DroppableBytes">Bytes of idle kept models (no lease, not pinned) the residency would drop for room, every kind sharing it (<see cref="ModelFit.DroppableBytes"/>).</param>
+/// <param name="RecentEvictions">This registry's last <see cref="ModelRegistry.RecentEvictionCapacity"/> (32) chat-model drops, oldest first (<see cref="ModelRegistry.ModelEvicted"/>),
+/// so a coordinator that polls the state sees them too.</param>
+/// <param name="Cached">
+/// The models this server can load without a download (the provider's <see cref="IAiModelProvider.ListCachedAsync"/>), as canonical names (what ResolveAsync returns,
+/// what the loader loads). Null from <see cref="ModelRegistry.GetState"/>, which does not list them (a disk or browser-storage walk); filled by
+/// <see cref="ModelRegistry.GetStateAsync"/> and GET /ai/hive/state.
+/// </param>
+/// <param name="AtUtc">When this state was taken (this server's clock): the reference for <see cref="AiHiveResidentModel.LastUsedUtc"/> and <see cref="AiHiveEviction.AtUtc"/>.</param>
 public sealed record AiHiveState(
     ResidencyMode Mode,
     IReadOnlyList<AiHiveAssignment> Assigned,
@@ -85,7 +144,10 @@ public sealed record AiHiveState(
     long ReserveBytes,
     long? FreeBytes,
     long ReclaimableBytes,
-    long DroppableBytes);
+    long DroppableBytes,
+    IReadOnlyList<AiHiveEviction> RecentEvictions,
+    IReadOnlyList<string>? Cached,
+    DateTime AtUtc);
 
 /// <summary>Where <see cref="AiHiveFit.Bytes"/> came from.</summary>
 [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter<AiHiveFitBytesSource>))]
@@ -196,6 +258,11 @@ public sealed partial class ModelRegistry
         public readonly string Key = key, Id = id, Canonical = canonical;
         public readonly ModelRef Model = model;
         public ModelLease<LoadedModel>? Pin;
+        // The load state (AiHiveAssignmentState), all under lock(_assigned): Load / Pin directives in progress for it, the latest stage one of them reported,
+        // and why the last one failed (cleared when the next one starts).
+        public int Loads;
+        public AiLoadProgress? Progress;
+        public string? Error;
     }
 
     private ResidencyMode _mode;
@@ -249,7 +316,9 @@ public sealed partial class ModelRegistry
     /// Assign <paramref name="model"/> to this server and load it (Managed mode). Waits for the decode gate (a load runs between generations, as an OnDemand
     /// swap does), makes room through the residency with the expected bytes (the size measured at its last load, else GGUF file size + KV cache), and returns
     /// the assignment id. The model stays resident while there is room; <see cref="PinAsync"/> keeps it there under pressure. Loading an assigned model again
-    /// is a no-op when it is resident.
+    /// is a no-op when it is resident. While it runs the assignment's state is <see cref="AiHiveAssignmentState.Loading"/> with the latest stage in
+    /// <see cref="AiHiveAssignment.Progress"/>; when it fails (or is cancelled) the exception is thrown here and the assignment STAYS, as
+    /// <see cref="AiHiveAssignmentState.Failed"/> with the reason, until it is loaded again or unloaded.
     /// </summary>
     public Task<string> LoadAsync(ModelRef model, IProgress<AiLoadProgress>? progress = null, CancellationToken ct = default)
         => LoadCoreAsync(model, pin: false, progress, ct);
@@ -305,23 +374,51 @@ public sealed partial class ModelRegistry
         lock (_drainLock) { _draining = false; _drained = null; }
     }
 
-    /// <summary>The planner's view: see <see cref="AiHiveState"/>.</summary>
+    /// <summary>
+    /// The planner's view: see <see cref="AiHiveState"/>. Synchronous and cheap (in-memory tables only), so its <see cref="AiHiveState.Cached"/> is null:
+    /// <see cref="GetStateAsync"/> lists the cached models too.
+    /// </summary>
     public AiHiveState GetState()
     {
-        var resident = _residency.Resident.Where(r => r.Key.StartsWith(KeyPrefix, StringComparison.Ordinal))
-            .Select(r => new AiHiveResidentModel(r.Key[KeyPrefix.Length..], r.Bytes, r.Leases, WaitingFor(r.Key), TelemetrySnapshot(r.Key))).ToList();
+        // One clock reading converts every residency timestamp, so the LastUsed values and AtUtc of one state are consistent with each other. Read after the
+        // residency's table, so no LastUsed is later than AtUtc.
+        var onDevice = _residency.Resident;
+        DateTime now = DateTime.UtcNow;
+        long ticksNow = System.Diagnostics.Stopwatch.GetTimestamp();
+        DateTime ToUtc(long timestamp) => now - System.Diagnostics.Stopwatch.GetElapsedTime(timestamp, ticksNow);
+        var resident = onDevice.Where(r => r.Key.StartsWith(KeyPrefix, StringComparison.Ordinal))
+            .Select(r => new AiHiveResidentModel(r.Key[KeyPrefix.Length..], r.Bytes, r.Leases, WaitingFor(r.Key), TelemetrySnapshot(r.Key), ToUtc(r.LastUsedTimestamp))).ToList();
         List<AiHiveAssignment> assigned;
         lock (_assigned)
             assigned = _assigned.Values.Select(a =>
             {
                 var r = resident.FirstOrDefault(m => m.Id == a.Id);
-                return new AiHiveAssignment(a.Id, a.Canonical, a.Model.Adapters ?? Array.Empty<AdapterRef>(), a.Pin != null, r != null, r?.Bytes ?? 0, r?.Leases ?? 0);
+                // On the device wins (a re-sent Load of a resident model is a no-op, not a load); the residency lists a model only once its load finished.
+                var state = r != null ? AiHiveAssignmentState.Resident
+                    : a.Loads > 0 ? AiHiveAssignmentState.Loading
+                    : a.Error != null ? AiHiveAssignmentState.Failed
+                    : AiHiveAssignmentState.Evicted;
+                return new AiHiveAssignment(a.Id, a.Canonical, a.Model.Adapters ?? Array.Empty<AdapterRef>(), a.Pin != null, r != null, r?.Bytes ?? 0, r?.Leases ?? 0,
+                    state, state == AiHiveAssignmentState.Loading ? a.Progress : null, state == AiHiveAssignmentState.Failed ? a.Error : null);
             }).ToList();
         bool draining; int active;
         lock (_drainLock) { draining = _draining; active = _active; }
         var room = _residency.CanFit(0);   // the residency's own figures (budget-aware free, idle scratch, idle droppable models), as a load would see them
         return new AiHiveState(_mode, assigned, resident, resident.Sum(r => r.Bytes), Volatile.Read(ref _waiting), active, draining, draining && active == 0,
-            _residency.BudgetBytes, _residency.ReserveBytes, room.FreeBytes >= 0 ? room.FreeBytes : null, room.ReclaimableBytes, room.DroppableBytes);
+            _residency.BudgetBytes, _residency.ReserveBytes, room.FreeBytes >= 0 ? room.FreeBytes : null, room.ReclaimableBytes, room.DroppableBytes,
+            RecentEvictions(), null, now);
+    }
+
+    /// <summary>
+    /// <see cref="GetState"/> plus <see cref="AiHiveState.Cached"/>: the models the provider can load without a download (<see cref="IAiModelProvider.ListCachedAsync"/>).
+    /// What that costs is the provider's: <see cref="OllamaCacheModelProvider"/> walks Ollama's manifest folder and reads each manifest (the same walk every
+    /// ResolveAsync, i.e. every request, already makes); <see cref="HubModelProvider"/> asks its model store once per configured model (OPFS in the browser).
+    /// GET /ai/hive/state answers with this.
+    /// </summary>
+    public async Task<AiHiveState> GetStateAsync(CancellationToken ct = default)
+    {
+        var cached = await _provider.ListCachedAsync(ct).ConfigureAwait(false);
+        return GetState() with { Cached = cached };
     }
 
     /// <summary>
@@ -516,20 +613,28 @@ public sealed partial class ModelRegistry
     {
         RequireManaged();
         var (key, id, canonical) = await ResolveRefAsync(model, ct).ConfigureAwait(false);
-        bool added;
         Assignment a;
         lock (_assigned)
         {
-            added = !_assigned.TryGetValue(key, out var existing);
-            a = existing ?? (_assigned[key] = new Assignment(key, id, canonical, model));
+            a = _assigned.TryGetValue(key, out var existing) ? existing : (_assigned[key] = new Assignment(key, id, canonical, model));
+            // Loading from here (AiHiveAssignmentState): a coordinator reading the state sees the load in progress, never an empty slot.
+            a.Loads++;
+            a.Error = null;
+        }
+        // Every stage goes to the assignment (GetState's Progress) and to the caller's progress.
+        void Report(string stage, double fraction)
+        {
+            var p = new AiLoadProgress(id, stage, fraction);
+            lock (_assigned) a.Progress = p;
+            progress?.Report(p);
         }
         try
         {
-            progress?.Report(new AiLoadProgress(id, "waiting", 0));
+            Report("waiting", 0);
             await _gate.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                progress?.Report(new AiLoadProgress(id, "loading", 0));
+                Report("loading", 0);
                 var lease = await _residency.AcquireAsync(key, () =>
                 {
                     var (set, label) = ReadAdapter(model);
@@ -538,14 +643,22 @@ public sealed partial class ModelRegistry
                 bool kept = false;
                 if (pin) lock (_assigned) if (a.Pin == null && _assigned.TryGetValue(key, out var still) && ReferenceEquals(still, a)) { a.Pin = lease; kept = true; }
                 if (!kept) await lease.DisposeAsync().ConfigureAwait(false);
-                progress?.Report(new AiLoadProgress(id, "ready", 1));
+                Report("ready", 1);
             }
             finally { _gate.Release(); }
+            lock (_assigned) if (--a.Loads == 0) a.Progress = null;
             return id;
         }
-        catch
+        catch (Exception ex)
         {
-            if (added) lock (_assigned) if (_assigned.TryGetValue(key, out var mine) && ReferenceEquals(mine, a)) _assigned.Remove(key);
+            // The assignment stays, as Failed with the reason (a new assignment too: the coordinator reads why, and requests for it get 409 as for any assignment
+            // not on the device). Load it again to retry, Unload to take it off.
+            lock (_assigned)
+            {
+                a.Loads--;
+                a.Error = ex is OperationCanceledException ? "The load was cancelled." : $"{ex.GetType().Name}: {ex.Message}";
+                if (a.Loads == 0) a.Progress = null;
+            }
             throw;
         }
     }

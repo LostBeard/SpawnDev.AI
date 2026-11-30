@@ -44,6 +44,13 @@ public sealed class OllamaCacheModelProvider : IAiModelProvider
     public Task<string?> ResolveAsync(string name, CancellationToken ct = default)
         => Task.FromResult(_store.Resolve(name)?.Name);
 
+    /// <summary>
+    /// Every model of the Ollama cache whose GGUF blob is on disk (<see cref="OllamaModelStore.List"/>, the list <see cref="ResolveAsync"/> matches against, so each
+    /// name resolves to itself). Cost: one walk of the manifests folder, reading each manifest (and its params blob), the same as one ResolveAsync.
+    /// </summary>
+    public Task<IReadOnlyList<string>> ListCachedAsync(CancellationToken ct = default)
+        => Task.FromResult<IReadOnlyList<string>>(_store.List().Select(m => m.Name).ToList());
+
     /// <summary>The GGUF file's size plus its KV cache at <paramref name="maxSeqLen"/> (<see cref="ModelRegistry.EstimateKvBytes"/>), read from the header; the file size alone when the header is unreadable.</summary>
     public async Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, CancellationToken ct = default)
     {

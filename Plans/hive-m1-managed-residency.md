@@ -143,3 +143,35 @@ reclaimable and droppable bytes. Gated by `hive-test` (needs the GPU) and `hive-
   detection, measured 6.98 s) is right whenever a browser peer may be in the hive: hidden-tab timers gap up to ~3 s, and 0.2.2's
   heartbeat echo answers from the receive event (worst 2.07 s). A DESKTOP-ONLY hive sets `MissedBeatsBeforeClose = 3` (~4 s, measured
   3.97 s). SpawnDev.AI.Hive itself never creates a connector, so it has no setting of its own.
+
+## Hive M2, the host side (Data, 2026-11-30; agreed with Seven, PLAN-Hive "M2 design" findings A and C)
+
+Done (`ModelRegistry.Hive.cs`, `ModelRegistry.cs`, the providers, `AiApiRouter`; checks in `hive-test` and `hive-unit`):
+- **Loading state:** each assignment has `State` (`AiHiveAssignmentState`: Loading, Resident, Failed, Evicted) with `Progress` (the latest
+  AiLoadProgress stage) while Loading and `Error` when Failed. A failed load now STAYS assigned as Failed (it used to vanish), until it is loaded
+  again or unloaded, so a new coordinator reads why instead of an empty slot.
+- **LastUsed** per resident model (`LastUsedUtc`): ModelResidency's own LRU clock (`ResidentModel.LastUsedTimestamp`, stamped at lease start and
+  end), converted on this server's clock; the state's `AtUtc` is the reference.
+- **Cached:** `IAiModelProvider.ListCachedAsync` (default none; Ollama: every model whose GGUF blob is on disk; hub: every configured model its
+  caching source holds complete), in `GetStateAsync` / GET /ai/hive/state (the synchronous `GetState` leaves it null).
+- **Evictions:** `ModelRegistry.ModelEvicted` (id, bytes, reason, for, at) and the last 32 in the state's `RecentEvictions`.
+
+**Not done: Load with `mayEvict`.** It needs a SpawnDev.ILGPU.ML change (asked of Tuvok). ModelResidency (5.8.46) makes room by dropping the least
+recently used idle models itself and has no way to limit the victims. Holding a lease on every model that may not go does not do it correctly:
+`TryAcquireResident` and the lease's end both re-stamp `LastUsed` (ModelResidency.cs 339, 533, 544), so protecting them rewrites the LRU order
+that every later load evicts by (and the LastUsed this registry reports); registered holders (`Register`) cannot be protected at all; and a
+"does it fit" check made outside the residency's room lock is not atomic with the load, while `MakeRoomAsync` loads anyway when it is still short
+after dropping every idle model (645), which is the opposite of a refusal. Until ML has it, POST /ai/hive/load with `mayEvict` answers 501
+`may_evict_unsupported` and does nothing, so a planner never gets an unconstrained load it did not ask for.
+
+The ML API asked for:
+- `AcquireAsync<T>(key, load, expectedBytes, tag, Func<string, bool> mayDrop)` (or an options overload): under the room lock, make room by dropping
+  ONLY idle models (and holders) whose key `mayDrop` accepts, least recently used first; when that cannot reach the room needed, throw (say
+  `ModelRoomRefusedException`) WITHOUT adding the entry or dropping anything, carrying `Needs` (the idle keys it may not drop that would have to go,
+  least recently used first, with their bytes) and `ShortBytes` (what is still missing after every idle model, leased ones never count). Never
+  "load anyway" on this path. A key already resident succeeds as today.
+- `CanFit(bytes, Func<string, bool> mayDrop)` returning the same Needs / ShortBytes, so the planner and GET /ai/hive/canfit can answer "fits if
+  these go" without a trial load.
+Then: the load route takes `mayEvict` (assignment ids mapped to `chat:` keys; other kinds' keys never droppable) and answers 409
+`{ error: "needs_eviction", needs: [ids], shortBytes }` on a refusal, with hive-test checks: a load allowed to evict A does not drop B, and a load that
+would need B is refused with needs = [B] and nothing changed.
