@@ -29,10 +29,11 @@ using SpawnDev.Swarm.Transport;
 /// &lt;dir&gt;/peers/&lt;name&gt;.done     a peer's exit report (JSON); &lt;dir&gt;/logs/&lt;name&gt;.log each peer's log, logs/remote.log the client's
 /// </code>
 /// Every file is written under a temporary name and renamed into place, and every reader polls and tolerates a missing, locked or foreign file, so the folder
-/// can be a share on another machine. No private key is ever written anywhere: SpawnDev.Swarm 0.2.7's SwarmKey has no way to sign with stored private bytes
-/// (GenerateAsync keeps device keys non-extractable by design, and there is no import of a private key), so each process holds its key in memory for its
-/// lifetime and each run enrols the keys its processes publish. Nothing here depends on the machines' clocks agreeing (run ids are compared by content,
-/// never by file times; Swarm's lease runs on each member's own monotonic clock).
+/// can be a share on another machine. Private keys never go in the shared folder: a peer's device key is SwarmKey.LoadOrCreateAsync's (SpawnDev.Swarm 0.2.10,
+/// SpawnJS.Cryptography 2.2.0's key store: a per-user file under %LOCALAPPDATA%\SpawnDev.SpawnJS.Cryptography\Keys, DPAPI-protected on Windows, or
+/// --key-dir), so the same peer keeps one identity across restarts; the root key and the client's own keys live only in the hive-m2-remote process (each run
+/// is a new hive). Nothing here depends on the machines' clocks agreeing (run ids are compared by content, never by file times; Swarm's lease runs on each
+/// member's own monotonic clock).
 /// </summary>
 internal static class HiveMultiMachine
 {
@@ -78,14 +79,15 @@ internal static class HiveMultiMachine
 
     /// <summary>
     /// `hive-peer --tracker ws://host:5590/announce --enroll dir --device-id id [--name n] [--backend cuda|opencl|cpu] [--share-bytes n] [--device-total n]
-    /// [--models a,b]`: one serving hive peer (SpawnDevAiHiveHost over a Managed registry on the backend), enrolled through the folder, serving until the run's
+    /// [--models a,b] [--key-dir d]`: one serving hive peer (SpawnDevAiHiveHost over a Managed registry on the backend), enrolled through the folder, serving until the run's
     /// stop file, Ctrl+C, or a newer run; its die file makes it kill its own process with no goodbye. --models: the models this peer must have in its Ollama
     /// cache (checked at start; default the run's two). --device-total: the hive total it advertises for its DeviceId (default the run's, from root.pub);
-    /// --share-bytes: the budget it applies until a share arrives (default half the device total).
+    /// --share-bytes: the budget it applies until a share arrives (default half the device total). --key-dir: where its device key is kept (default the
+    /// per-user key store; never inside the shared folder).
     /// </summary>
     public static async Task<int> PeerAsync(string[] args)
     {
-        string? tracker = null, dir = null, deviceId = null, models = null;
+        string? tracker = null, dir = null, deviceId = null, models = null, keyDir = null;
         string name = Environment.MachineName.ToLowerInvariant(), backend = "cuda";
         long? shareBytes = null, deviceTotalArg = null;
         for (int i = 1; i < args.Length; i++)
@@ -100,6 +102,7 @@ internal static class HiveMultiMachine
                 case "--share-bytes": shareBytes = long.Parse(args[++i]); break;
                 case "--device-total": deviceTotalArg = long.Parse(args[++i]); break;
                 case "--models": models = args[++i]; break;
+                case "--key-dir": keyDir = args[++i]; break;
                 default: Console.WriteLine($"unknown argument {args[i]}"); return 2;
             }
         }
@@ -114,9 +117,17 @@ internal static class HiveMultiMachine
         var stopping = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; Console.WriteLine("Ctrl+C: stopping"); stopping.Cancel(); };
         var crypto = new DotNetCrypto();
-        // In memory for this process's life (see the class remarks): the private half is never written anywhere.
-        var key = await SwarmKey.GenerateAsync(crypto);
-        Console.WriteLine($"device key {Convert.ToHexString(key.PublicKey)[..16].ToLowerInvariant()}... (generated for this process; the private key stays in memory)");
+        if (keyDir != null) crypto.KeyStoreDirectory = Path.GetFullPath(keyDir);
+        // The device key: kept in the key store (per user, DPAPI on Windows), so this peer is the same device on every start. Never in the shared folder,
+        // which every machine of the test can read.
+        var store = Path.GetFullPath(crypto.KeyStoreDirectory);
+        if ((store + Path.DirectorySeparatorChar).StartsWith(dir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        {
+            Console.WriteLine($"--key-dir {store} is inside the shared folder {dir}: the device's private key must stay off the share");
+            return 2;
+        }
+        var key = await SwarmKey.LoadOrCreateAsync(crypto, "spawndev-ai-hive-peer-" + name);
+        Console.WriteLine($"device key {Convert.ToHexString(key.PublicKey)[..16].ToLowerInvariant()}... (key store {Path.Combine(store, "ed25519")}, name spawndev-ai-hive-peer-{name})");
 
         // ---- enrolment: publish the public key for the current run, wait for a registry signed by that run's root that enrols it
         RootInfo? run = null;

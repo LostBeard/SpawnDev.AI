@@ -33,6 +33,8 @@ internal sealed class M2Member
     public required HiveNode Node { get; init; }
     public HiveChatRouter Chat { get; set; } = null!;
     public SpawnDevAiHiveHost? Host { get; init; }
+    /// <summary>What the node sees of <see cref="Host"/> (advert freeze, the setbudget red mode).</summary>
+    public GateHost? GateHost { get; init; }
     public Accelerator? Accelerator { get; init; }
     public ModelResidency? Residency { get; init; }
     public ModelRegistry? Registry { get; init; }
@@ -64,8 +66,11 @@ internal interface IM2Peer
     Task<M2State> StateAsync();
     /// <summary>One non-streamed /api/chat request issued by THIS peer through its own hive-mode router.</summary>
     Task<M2Ask> AskAsync(string body);
-    /// <summary>Unloads a model behind the coordinator's back (the stale-placement scenario).</summary>
-    Task UnloadAsync(string model);
+    /// <summary>
+    /// Unloads a model (the stale-placement scenarios). <paramref name="silent"/>: behind the coordinator's back, the host's advert frozen (GateHost) until a
+    /// request for the model reaches it, so the coordinator's view is stale; else a normal unload, advertised at once.
+    /// </summary>
+    Task UnloadAsync(string model, bool silent);
     /// <summary>The same /api/chat request made directly against the peer's router (no hive): the greedy reference.</summary>
     Task<string> DirectAsync(string body, bool stream);
     /// <summary>The body of the last hive request this peer received.</summary>
@@ -77,8 +82,10 @@ internal interface IM2Peer
 internal sealed record M2Resident(string Id, long Bytes);
 internal sealed record M2Assigned(string Id, string State);
 internal sealed record M2State(string Name, string Id, string? Coordinator, List<string> SessionsTo, List<M2Resident> Resident, List<M2Assigned> Assigned,
-    long Budget, long ResidencyBudget, long ResidentBytes, List<long> BudgetsApplied, List<string> LoadDirectives, int Received, string? DeviceId, string Machine, string Backend);
-internal sealed record M2Ask(string Peer, string Text, int Sends, int Status);
+    long Budget, long ResidencyBudget, long ResidentBytes, List<long> BudgetsApplied, List<string> LoadDirectives, int Received, string? DeviceId, string Machine, string Backend,
+    bool AdvertFrozen);
+/// <summary>One request's outcome: the peer that served it (the last send), the text, how many sends, the status, and every peer it was sent to, in order.</summary>
+internal sealed record M2Ask(string Peer, string Text, int Sends, int Status, List<string> Via);
 
 internal sealed class LocalM2Peer(M2Member m) : IM2Peer
 {
@@ -89,7 +96,7 @@ internal sealed class LocalM2Peer(M2Member m) : IM2Peer
     public bool InProcess => true;
     public Task<M2State> StateAsync() => Task.FromResult(M2.State(m));
     public Task<M2Ask> AskAsync(string body) => M2.AskCoreAsync(m, body);
-    public Task UnloadAsync(string model) => m.Registry!.UnloadAsync(new ModelRef(model));
+    public Task UnloadAsync(string model, bool silent) => M2.UnloadAsync(m, model, silent);
     public Task<string> DirectAsync(string body, bool stream) => M2.DirectTextAsync(m, body, stream);
     public Task<string?> LastBodyAsync() => Task.FromResult(M2.LastBody(m));
     public void Kill() => M2.Kill(m);
@@ -108,7 +115,7 @@ internal sealed class RemoteM2Peer(M2Member via, string name, string id, Action 
 
     public async Task<M2State> StateAsync() => (await GateControl.CallAsync(via, name, "state", new JsonObject(), CallTimeout))!.Deserialize<M2State>(M2.J)!;
     public async Task<M2Ask> AskAsync(string body) => (await GateControl.CallAsync(via, name, "ask", new JsonObject { ["body"] = body }, AskTimeout))!.Deserialize<M2Ask>(M2.J)!;
-    public Task UnloadAsync(string model) => GateControl.CallAsync(via, name, "unload", new JsonObject { ["model"] = model }, AskTimeout);
+    public Task UnloadAsync(string model, bool silent) => GateControl.CallAsync(via, name, "unload", new JsonObject { ["model"] = model, ["silent"] = silent }, AskTimeout);
     public async Task<string> DirectAsync(string body, bool stream)
         => (string?)(await GateControl.CallAsync(via, name, "direct", new JsonObject { ["body"] = body, ["stream"] = stream }, AskTimeout))?["text"] ?? "";
     public async Task<string?> LastBodyAsync() => (string?)(await GateControl.CallAsync(via, name, "lastBody", new JsonObject(), CallTimeout))?["body"];
@@ -124,17 +131,68 @@ internal sealed class RemoteM2Peer(M2Member via, string name, string id, Action 
 }
 
 /// <summary>
-/// A host that takes SetBudget directives and does not apply them (answers Ready, the residency keeps its budget): the `--red setbudget` mutation, for the
-/// red-check of the share checks. Everything else is the real SpawnDevAiHiveHost.
+/// The gate's view of a serving member's host, between SpawnDevAiHiveHost and its HiveNode (gate-only; the product host is unchanged):
+/// <list type="bullet">
+/// <item>Advert freeze, for the SILENT unload of scenario (3a): <see cref="FreezeAsync"/> takes the host's state as it is and answers every advert with that
+/// snapshot, swallowing the host's Changed, until a request for the frozen model reaches this member (<see cref="OnRequest"/>): then the real state is
+/// advertised at once. Swallowing Changed alone would not do: the node also re-advertises every AdvertInterval, so the coordinator would learn of the unload
+/// within a second, and whether the next request still met the stale placement would be a race (it was on GATEGAMER, 2026-11-30: the coordinator re-placed
+/// first, no 409). Frozen, the coordinator's placement is stale for certain, and the request meets it.</item>
+/// <item>`--red setbudget`: SetBudget directives are taken and NOT applied (answered Ready, the residency keeps its budget), for the red-check of the share
+/// checks.</item>
+/// </list>
 /// </summary>
-internal sealed class IgnoreSetBudgetHost(SpawnDevAiHiveHost inner) : IHiveSkillHost
+internal sealed class GateHost : IHiveSkillHost
 {
-    public Task<HiveHostState> GetStateAsync() => inner.GetStateAsync();
+    private readonly SpawnDevAiHiveHost _inner;
+    private readonly bool _ignoreSetBudget;
+    private readonly object _lock = new();
+    private HiveHostState? _frozen;
+    private string? _frozenModel;
+
+    public GateHost(SpawnDevAiHiveHost inner, bool ignoreSetBudget)
+    {
+        _inner = inner;
+        _ignoreSetBudget = ignoreSetBudget;
+        _inner.Changed += () => { if (!Frozen) Changed?.Invoke(); };
+    }
+
+    public bool Frozen { get { lock (_lock) return _frozen != null; } }
+
+    /// <summary>From now on the adverts carry the host's CURRENT state (taken here), until a request for <paramref name="model"/> arrives.</summary>
+    public async Task FreezeAsync(string model)
+    {
+        var st = await _inner.GetStateAsync();
+        lock (_lock) { _frozen = st; _frozenModel = model; }
+    }
+
+    /// <summary>A hive request reached this member: one for the frozen model ends the freeze, and the real state goes out at once.</summary>
+    public void OnRequest(HiveAiRequest r)
+    {
+        string? model;
+        lock (_lock) model = _frozenModel;
+        if (model == null) return;
+        try
+        {
+            using var doc = JsonDocument.Parse(r.Body);
+            if (!doc.RootElement.TryGetProperty("model", out var m) || m.GetString() != model) return;
+        }
+        catch (JsonException) { return; }
+        lock (_lock) { _frozen = null; _frozenModel = null; }
+        Changed?.Invoke();
+    }
+
+    public Task<HiveHostState> GetStateAsync()
+    {
+        lock (_lock) if (_frozen != null) return Task.FromResult(_frozen);
+        return _inner.GetStateAsync();
+    }
+
     public Task<HiveHostResult> LoadAsync(HiveSkill skill, IReadOnlyList<string> models, IReadOnlyList<string>? mayEvict, IProgress<double>? progress, CancellationToken ct)
-        => inner.LoadAsync(skill, models, mayEvict, progress, ct);
-    public Task<HiveHostResult> UnloadAsync(string skillKey, IReadOnlyList<string> models) => inner.UnloadAsync(skillKey, models);
-    public Task<HiveHostResult> SetBudgetAsync(long budgetBytes) => Task.FromResult(new HiveHostResult(HiveAckStatus.Ready));
-    public event Action? Changed { add => inner.Changed += value; remove => inner.Changed -= value; }
+        => _inner.LoadAsync(skill, models, mayEvict, progress, ct);
+    public Task<HiveHostResult> UnloadAsync(string skillKey, IReadOnlyList<string> models) => _inner.UnloadAsync(skillKey, models);
+    public Task<HiveHostResult> SetBudgetAsync(long budgetBytes) => _ignoreSetBudget ? Task.FromResult(new HiveHostResult(HiveAckStatus.Ready)) : _inner.SetBudgetAsync(budgetBytes);
+    public event Action? Changed;
 }
 
 /// <summary>
@@ -206,7 +264,7 @@ internal static class GateControl
             if (op == "ping") result = new JsonObject();
             else if (op == "state") result = JsonSerializer.SerializeToNode(M2.State(m), M2.J);
             else if (op == "ask") result = JsonSerializer.SerializeToNode(await M2.AskCoreAsync(m, (string)req["body"]!), M2.J);
-            else if (op == "unload") { await (m.Registry ?? throw new InvalidOperationException("this member hosts nothing")).UnloadAsync(new ModelRef((string)req["model"]!)); result = new JsonObject(); }
+            else if (op == "unload") { await M2.UnloadAsync(m, (string)req["model"]!, (bool?)req["silent"] == true); result = new JsonObject(); }
             else if (op == "direct") result = new JsonObject { ["text"] = await M2.DirectTextAsync(m, (string)req["body"]!, (bool?)req["stream"] == true) };
             else if (op == "lastBody") result = new JsonObject { ["body"] = M2.LastBody(m) };
             else throw new InvalidOperationException($"unknown gate op '{op}'");
@@ -252,7 +310,7 @@ internal static class M2
 
     /// <summary>
     /// A serving member: its own accelerator, a Managed registry, SpawnDevAiHiveHost advertising <paramref name="deviceId"/> with <paramref name="deviceTotal"/> bytes
-    /// (and <paramref name="initialShare"/>, null = half of it, until a share arrives), the router. `red` "setbudget": the node gets IgnoreSetBudgetHost.
+    /// (and <paramref name="initialShare"/>, null = half of it, until a share arrives), the router. The node sees it through a GateHost (`red` "setbudget": SetBudget not applied).
     /// </summary>
     public static async Task<M2Member> CreateHostAsync(IPortableCrypto crypto, string name, SwarmKey key, RegistryVerifier verifier, Context context, string which,
         string? deviceId, long deviceTotal, long? initialShare, string? red, double speedFactor = 1.0)
@@ -266,11 +324,11 @@ internal static class M2
         {
             DeviceId = deviceId, DeviceTotalBytes = deviceTotal, InitialShareBytes = initialShare, SpeedFactor = speedFactor,
         });
-        IHiveSkillHost nodeHost = red == "setbudget" ? new IgnoreSetBudgetHost(host) : host;
-        var node = new HiveNode(coordinator, key.PublicKey, nodeHost, NodeOptions());
+        var gateHost = new GateHost(host, ignoreSetBudget: red == "setbudget");
+        var node = new HiveNode(coordinator, key.PublicKey, gateHost, NodeOptions());
         return new M2Member
         {
-            Name = name, Key = key, Verifier = verifier, Coordinator = coordinator, Node = node, Host = host,
+            Name = name, Key = key, Verifier = verifier, Coordinator = coordinator, Node = node, Host = host, GateHost = gateHost,
             Accelerator = acc, Residency = residency, Registry = registry, Router = new AiApiRouter(new AiChatEngine(registry)),
         };
     }
@@ -295,7 +353,7 @@ internal static class M2
         m.Coordinator.Attach(s);
         m.Node.Attach(s);
         var binding = m.Router != null ? HiveSwarmBinding.ServeAndConnect(s, m.Router) : HiveSwarmBinding.Connect(s);
-        if (m.Router != null) binding.RequestReceived += m.Received.Enqueue;
+        if (m.Router != null) binding.RequestReceived += r => { m.Received.Enqueue(r); m.GateHost?.OnRequest(r); };
         m.Chat.Bind(binding, peerName);
         GateControl.Attach(m, peerName, s);
     }
@@ -340,7 +398,16 @@ internal static class M2
             m.Received.Count,
             m.Host?.DeviceId,
             Environment.MachineName,
-            m.Host?.Backend ?? "");
+            m.Host?.Backend ?? "",
+            m.GateHost?.Frozen == true);
+    }
+
+    /// <summary>Unloads <paramref name="model"/> on the member; <paramref name="silent"/>: its advert frozen first (GateHost), so the coordinator does not learn of it.</summary>
+    public static async Task UnloadAsync(M2Member m, string model, bool silent)
+    {
+        var registry = m.Registry ?? throw new InvalidOperationException("this member hosts nothing");
+        if (silent) await m.GateHost!.FreezeAsync(model);
+        await registry.UnloadAsync(new ModelRef(model));
     }
 
     public static async Task<M2Ask> AskCoreAsync(M2Member from, string body)
@@ -356,7 +423,7 @@ internal static class M2
         }
         catch (Exception ex) { text = $"error {ex.GetType().Name}: {ex.Message}"; }
         var mine = from.Sends.Skip(before).ToList();
-        return new M2Ask(mine.Count > 0 ? mine[^1].Peer : "?", text, mine.Count, status);
+        return new M2Ask(mine.Count > 0 ? mine[^1].Peer : "?", text, mine.Count, status, mine.Select(x => x.Peer).ToList());
     }
 
     public static async Task<string> DirectTextAsync(M2Member m, string body, bool stream)
@@ -467,6 +534,18 @@ internal static class M2Scenarios
     public static string Body(string model) => JsonSerializer.Serialize(new { model, messages = Rainbow.Select(x => new { role = x.Role, content = x.Content }), stream = false,
         options = new { temperature = 0, num_predict = 32 } }, M2.J);
 
+    /// <summary>
+    /// The planner's shares of one shared device for hosts holding <paramref name="held"/> (ordered by peer id) once the placement settled (every holding
+    /// resident): HivePlanner.AssignDeviceShares, each host keeps what it holds and the free rest is split equally. SpawnDev.Hive 0.2.5's GrowDeviceShares only
+    /// moves a share when a PLANNED load outgrows it; with the holdings resident, held + free / n is never below held, so it leaves these shares as they are.
+    /// </summary>
+    public static List<long> PlannerShares(List<long> held, long total)
+    {
+        int n = held.Count;
+        long free = Math.Max(0, total - held.Sum());
+        return held.Select((h, i) => h + free / n + (i < free % n ? 1 : 0)).ToList();
+    }
+
     public static async Task RunAsync(M2Run r)
     {
         var C = r.C;
@@ -493,7 +572,7 @@ internal static class M2Scenarios
             Interlocked.Increment(ref r.Issued);
             M2Ask a;
             try { a = await ask(Body(model)); }
-            catch (Exception ex) { a = new M2Ask("?", $"error {ex.GetType().Name}: {ex.Message}", 0, 0); }
+            catch (Exception ex) { a = new M2Ask("?", $"error {ex.GetType().Name}: {ex.Message}", 0, 0, new()); }
             if (a.Status == 200) Interlocked.Increment(ref r.Completed);
             return a;
         }
@@ -539,9 +618,8 @@ internal static class M2Scenarios
             bool sep = await M2.WaitUntilAsync(async () =>
             {
                 var states = (await StatesAsync()).OrderBy(x => x.P.Id, StringComparer.Ordinal).ToList();
-                long held = states.Sum(x => x.S.Resident.Sum(m => m.Bytes));
-                long free = Math.Max(0, r.DeviceTotal - held);
-                last = states.Select((x, i) => (x.P, x.S, x.S.Resident.Sum(m => m.Bytes) + free / states.Count + (i < free % states.Count ? 1 : 0))).ToList();
+                var shares = PlannerShares(states.Select(x => x.S.Resident.Sum(m => m.Bytes)).ToList(), r.DeviceTotal);
+                last = states.Select((x, i) => (x.P, x.S, shares[i])).ToList();
                 return Separated(last);
             }, TimeSpan.FromSeconds(30));
             foreach (var (p, s, share) in last)
@@ -614,20 +692,52 @@ internal static class M2Scenarios
         }
         EndPhase("(2) local route");
 
-        // ---- (3) a stale placement: the large skill unloaded behind the coordinator's back; the request is refused there, reported stale, and served after a newer placement
+        (ulong Term, ulong Seq) PlacementVersion() => C.Node.Placement is { } pl ? (pl.Term, pl.PlanSeq) : (0, 0);
+        static bool Newer((ulong Term, ulong Seq) a, (ulong Term, ulong Seq) b) => a.Term > b.Term || (a.Term == b.Term && a.Seq > b.Seq);
+
+        // ---- (3a) a STALE placement: the large skill unloaded SILENTLY (the holder's advert frozen, so the coordinator's view is stale for certain); the
+        // request meets the stale placement, is refused (409) there, reported (ReportStale), and served after a newer placement. Red-check: a HiveChatRouter
+        // built without its ReportStale calls fails it.
         {
             var holderL = await HolderAsync(skillL);
-            if (holderL == null) Check(false, "(3) the large skill is held (setup)");
+            if (holderL == null) Check(false, "(3a) the large skill is held (setup)");
             else
             {
-                await holderL.UnloadAsync(large);
+                var before = PlacementVersion();
+                await holderL.UnloadAsync(large, silent: true);
+                // Longer than two advert intervals: the periodic adverts went out frozen, and the coordinator still places the skill on the holder.
+                await Task.Delay(2500);
+                var st = await holderL.StateAsync();
+                bool stale = st.AdvertFrozen && !st.Resident.Any(x => x.Id == skillL) && PlacedOn(skillL).Contains(holderL.Id);
+                Console.WriteLine($"  (3a) {large} unloaded silently on {holderL.Name} (advert frozen {st.AdvertFrozen}, resident [{string.Join(",", st.Resident.Select(x => x.Id))}]); 2.5 s later the placement still says {ShowPlacement()}");
+                Check(stale, $"(3a) setup: {large} is gone from {holderL.Name}, its adverts are frozen, and 2.5 s later the coordinator still places it there (a genuinely stale view)");
                 var a = await AskC(large);
-                Console.WriteLine($"  (3) after unloading {large} on {holderL.Name}: {a.Sends} sends, served via {a.Peer}: \"{M2.Short(a.Text)}\" (placement {ShowPlacement()})");
-                Check(a.Sends >= 2 && a.Text == reference[large],
-                    $"(3) the request for {large} after it was unloaded behind the coordinator's back: refused (409) by the stale peer, reported, and served after a newer placement with the direct text ({a.Sends} sends, via {a.Peer})");
+                var after = PlacementVersion();
+                Console.WriteLine($"  (3a) the request: sent to [{string.Join(", ", a.Via)}], served via {a.Peer}: \"{M2.Short(a.Text)}\" (placement {ShowPlacement()})");
+                Check(stale && a.Sends >= 2 && a.Via.FirstOrDefault() == holderL.Name && a.Text == reference[large] && Newer(after, before),
+                    $"(3a) the request for {large} met the stale placement: refused (409) by {holderL.Name}, reported, and served by {a.Peer} after a newer placement (t{before.Term}/{before.Seq} -> t{after.Term}/{after.Seq}) with the direct text ({a.Sends} sends)");
             }
         }
-        EndPhase("(3) stale placement");
+        EndPhase("(3a) silent unload: stale placement");
+
+        // ---- (3b) a normal unload (advertised at once): the next request is served by a placed peer, after a NEWER placement, with the direct text. Whether the
+        // request still met the old placement (2 sends: 409, report, resend) or the coordinator re-placed first (1 send) is timing; both are correct.
+        {
+            var holderL = await HolderAsync(skillL);
+            if (holderL == null) Check(false, "(3b) the large skill is held (setup)");
+            else
+            {
+                var before = PlacementVersion();
+                await holderL.UnloadAsync(large, silent: false);
+                var a = await AskC(large);
+                var after = PlacementVersion();
+                var placedNow = PlacedOn(skillL).Select(r.NameOf).ToList();
+                Console.WriteLine($"  (3b) after a normal unload of {large} on {holderL.Name}: sent to [{string.Join(", ", a.Via)}], served via {a.Peer} (placement {ShowPlacement()})");
+                Check(a.Text == reference[large] && placedNow.Contains(a.Peer) && Newer(after, before) && a.Sends is 1 or 2,
+                    $"(3b) after a normal unload of {large} on {holderL.Name}, the request is served by {a.Peer}, which the newer placement (t{before.Term}/{before.Seq} -> t{after.Term}/{after.Seq}) names, with the direct text ({a.Sends} send(s))");
+            }
+        }
+        EndPhase("(3b) normal unload: re-placed");
 
         // ---- (4) a peer holding a skill is killed mid-stream: failover, resume, re-placement
         {

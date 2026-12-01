@@ -28,7 +28,7 @@
 //                [--red setbudget|die|failover] [--wait-minutes n]   the M2 scenarios across machines (HiveMultiMachine.cs, README-multi-machine.md): the
 //                                               coordinating client; enrols N hive-peer processes through the shared folder, runs M2Scenarios. Loads models: GPU.
 //   hive-peer --tracker ws://host:5590/announce --enroll dir --device-id id [--name n] [--backend cuda|opencl|cpu] [--share-bytes n] [--device-total n]
-//                [--models a,b]                 one serving peer process for hive-m2-remote; dies on its die file, stops on the run's stop file. GPU.
+//                [--models a,b] [--key-dir d]   one serving peer process for hive-m2-remote; dies on its die file, stops on the run's stop file. GPU.
 //   hive-tracker [--listen ip] [--port n]       the WebTorrent-protocol tracker (default 127.0.0.1:5590) for a dry run on one machine.
 //
 // Exit code = failures.

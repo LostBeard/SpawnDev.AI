@@ -31,8 +31,9 @@ using SpawnDev.Swarm.Transport;
 /// holds no more than its budget;
 /// (2) a peer that holds a skill routes its own request for it to ITSELF (HiveRoute.Session null, served in process through its own router, not over Swarm),
 /// and its request for the other skill to the peer holding it, both with the direct text;
-/// (3) a stale placement: the large skill unloaded behind the coordinator's back, the next request is refused 409 there, reported stale, and served after a
-/// newer placement (red-checked by a mutation build: HiveChatRouter without its ReportStale calls fails it);
+/// (3a) a stale placement: the large skill unloaded SILENTLY (the holder's adverts frozen by GateHost, so the coordinator's view is stale for certain), the
+/// next request is refused 409 there, reported stale, and served after a newer placement (red-checked by a mutation build: HiveChatRouter without its
+/// ReportStale calls fails it); (3b) a normal unload: the request is served by a peer the newer placement names, in 1 or 2 sends;
 /// (4) the peer holding the small skill is killed mid-stream (its node, coordinator and every link closed: the ABORT path): the stream fails over and resumes
 /// on the peer the skill is re-placed on, the caller's ONE stream is the direct greedy text (red-check `--red failover`: Failover off, the call fails);
 /// the skill is placed on a live peer that got its Load directive; the survivors' budgets follow the new shares;

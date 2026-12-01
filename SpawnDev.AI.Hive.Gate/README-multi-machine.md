@@ -24,7 +24,11 @@ detected, and to stream done), and `RESULTS: Failed: n` (also the exit code).
   part. Each budget is applied by a SetBudget directive and enforced by the residency.
 - **(1)** both skills: placed, Load directives landed, greedy text identical to the direct router call, the two skills on two peers, shares applied.
 - **(2)** a holder's own request is served by itself (in process); its request for the other skill goes to that skill's holder.
-- **(3)** the large model is unloaded behind the coordinator's back: 409, ReportStale, re-placed, served with the same text.
+- **(3a)** a SILENT unload of the large model: the holder's adverts are frozen (gate-only `GateHost`), so the coordinator's placement is stale for
+  certain (checked 2.5 s later, past two advert intervals). The request meets it: 409 from that peer, ReportStale, a newer placement, served with
+  the same text (at least 2 sends, the first to the stale peer). The freeze ends when a request for that model reaches the peer.
+- **(3b)** a normal unload (advertised at once): the request is served by a peer the NEWER placement names, with the same text, in 1 or 2 sends.
+  Whether the coordinator re-places before the request arrives is timing, and both outcomes are correct.
 - **(4)** mid-stream failover: C writes `die-<peer>` for a peer PROCESS holding a skill while the stream runs. The peer kills its own process (no goodbye).
   C detects the death (heartbeat: PeerUnresponsive, or ConnectionLost), resumes the stream on another peer, and checks the text against the direct call.
   The skill must be re-placed and the budgets must follow.
@@ -37,6 +41,8 @@ Red-checks (`--red` on `hive-m2-remote`; the peers read it from `root.pub`):
 | `setbudget` | every host takes SetBudget and does not apply it | (0) and (1) share checks |
 | `die` | the peers ignore their die file | (4) |
 | `failover` | C's router does not fail over | (4) |
+
+(3a) is red-checked with a mutation BUILD: HiveChatRouter (SpawnDev.AI.Hive) with its ReportStale calls removed must fail (3a). Revert after.
 
 ## Before the run (each machine)
 
@@ -90,7 +96,7 @@ on that run's stop file, on Ctrl+C, when a newer run's `root.pub` appears, or th
 
 Peer options: `--name` (default the machine name; letters, digits, `-`, `_`; not `C`, `self` or `L<n>`), `--models a,b` (the models it must have; default
 the run's two), `--device-total <bytes>` (default the run's), `--share-bytes <bytes>` (the budget it applies until its first share; default half the
-device total).
+device total), `--key-dir <folder>` (where its device key is kept; see Keys).
 
 ## The folder
 
@@ -108,10 +114,15 @@ Every file is written under a temporary name and renamed into place, and every r
 missing, partial, locked or foreign file. Nothing compares file times, so the machines' clocks do not need to agree. Swarm's lease runs on each member's
 own monotonic clock.
 
-**Keys.** No private key is ever written to disk, the shared folder included. SpawnDev.Swarm 0.2.7's `SwarmKey` can sign only with a key it generated
-in that process. Its device keys are non-extractable by design, and it has no import of stored private bytes. So the root key lives in the
-`hive-m2-remote` process, each device key lives in its `hive-peer` process, and every run enrols the public keys its processes publish. A key that
-survives restarts needs a Swarm API that does not exist yet (a SwarmKey from an imported private key, kept in the OS key store).
+**Keys.** No private key ever goes in the shared folder.
+
+- **Peer device key:** `SwarmKey.LoadOrCreateAsync` (SpawnDev.Swarm 0.2.10, over SpawnJS.Cryptography 2.2.0's key store) under the name
+  `spawndev-ai-hive-peer-<name>`. By default it lives in the per-user store, `%LOCALAPPDATA%\SpawnDev.SpawnJS.Cryptography\Keys\ed25519\`
+  (DPAPI-protected on Windows; owner-only files elsewhere), or in `--key-dir <folder>`. A peer keeps one identity across restarts.
+- **A key folder inside the enrolment folder is refused**, so the private key can't land on the share.
+- **Deleting the key:** remove that file, or call `SwarmKey.DeleteAsync`.
+- **Root and client keys:** these live only in the `hive-m2-remote` process, so each run is a new hive whose registry enrols the public keys its peers
+  publish.
 
 **Trust.** The root's public key comes from `root.pub`, so whoever can write the shared folder decides which hive a peer joins. Keep the share private
 to the test machines.
