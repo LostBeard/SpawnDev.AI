@@ -326,6 +326,8 @@ internal static class M2
         });
         var gateHost = new GateHost(host, ignoreSetBudget: red == "setbudget");
         var node = new HiveNode(coordinator, key.PublicKey, gateHost, NodeOptions());
+        // A request routed here after the node acknowledged a Load waits for the load instead of a 409 (SpawnDevAiHiveHost.Observe).
+        host.Observe(node);
         return new M2Member
         {
             Name = name, Key = key, Verifier = verifier, Coordinator = coordinator, Node = node, Host = host, GateHost = gateHost,

@@ -217,8 +217,37 @@ public sealed class SpawnDevAiHiveHost : IHiveSkillHost, IDisposable
             _o.DeviceId, DeviceTotalBytes, DeviceFreeBytes(), SupportsSetBudget: true);
     }
 
+    /// <summary>
+    /// Watch <paramref name="node"/>'s Load directives (call once, for the node this host serves): each one announces its models to the registry
+    /// (<see cref="ModelRegistry.ExpectLoad"/>) the moment it is dispatched, so a request routed to this peer before the load has registered its assignment
+    /// waits for the load instead of being refused 409. Needed with SpawnDev.Hive 0.2.6+: the node acknowledges a Load on receipt, BEFORE it calls
+    /// <see cref="LoadAsync"/>, and the coordinator makes this peer routable for the skill on that acknowledgement; the registry only registers the assignment
+    /// after resolving the model. <see cref="HiveNode.DirectiveReceived"/> runs in the directive's dispatch, before the acknowledgement is sent, so the request
+    /// can never get ahead of it. <see cref="LoadAsync"/> ends each announcement (also when the load fails or never starts).
+    /// </summary>
+    public void Observe(HiveNode node)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        node.DirectiveReceived += d =>
+        {
+            // HiveNode calls LoadAsync for every Load that carries its skill (which ends these); one without is Failed there and never reaches the host.
+            if (d.Kind != HiveDirectiveKind.Load || d.Skill == null) return;
+            foreach (var key in (d.Models ?? Array.Empty<string>()).Distinct(StringComparer.Ordinal)) _registry.ExpectLoad(key);
+        };
+    }
+
     /// <inheritdoc/>
     public async Task<HiveHostResult> LoadAsync(HiveSkill skill, IReadOnlyList<string> models, IReadOnlyList<string>? mayEvict, IProgress<double>? progress, CancellationToken cancellationToken)
+    {
+        try { return await LoadCoreAsync(skill, models, mayEvict, progress, cancellationToken).ConfigureAwait(false); }
+        finally
+        {
+            // The loads Observe announced have run (or will not): requests still waiting on an announcement look again (and are refused if nothing is assigned).
+            foreach (var key in (models ?? Array.Empty<string>()).Distinct(StringComparer.Ordinal)) _registry.EndExpectedLoad(key);
+        }
+    }
+
+    private async Task<HiveHostResult> LoadCoreAsync(HiveSkill skill, IReadOnlyList<string> models, IReadOnlyList<string>? mayEvict, IProgress<double>? progress, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(skill);
         if (skill.FitMode != HiveFitMode.Sum)

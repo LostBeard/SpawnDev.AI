@@ -248,6 +248,22 @@ internal static class HiveM2Gate
         Check(notMine.Status == HiveAckStatus.Ready && unloadBad.Status == HiveAckStatus.Ready && registry.GetState().Assigned.Count == 0,
             "Unload of a model this server does not hold is Ready (already gone), and Unload takes the failed assignment off");
 
+        // ExpectLoad: a request for a load the registry was told is about to start (a hive Load directive, before the load registers its assignment) WAITS
+        // instead of a 409, and is refused once the announcement ends with nothing assigned. Red-checked: without the wait, the announced request is refused at once.
+        {
+            static bool NotAssigned(Task t) => t.IsFaulted && t.Exception!.InnerException is ModelNotAssignedException;
+            var plain = registry.CheckServableAsync(model);
+            bool refusedAtOnce = await Task.WhenAny(plain, Task.Delay(5000)) == plain && NotAssigned(plain);
+            registry.ExpectLoad(id);
+            var announced = registry.CheckServableAsync(model);
+            await Task.WhenAny(announced, Task.Delay(500));
+            bool waited = !announced.IsCompleted;
+            registry.EndExpectedLoad(id);
+            bool refusedAfter = await Task.WhenAny(announced, Task.Delay(5000)) == announced && NotAssigned(announced);
+            Check(refusedAtOnce && waited && refusedAfter,
+                $"ExpectLoad: with nothing assigned a request is refused at once ({refusedAtOnce}); while a load of {id} is announced it waits (still waiting after 500 ms: {waited}); once the announcement ends with nothing assigned it is refused ({refusedAfter})");
+        }
+
         var did1 = SpawnDevAiHiveHost.RecommendedDeviceId(acc);
         var did2 = SpawnDevAiHiveHost.RecommendedDeviceId(acc);
         Check(did1 == did2 && did1.StartsWith("dev-") && did1.Length == 20, $"RecommendedDeviceId is stable for the accelerator ({did1})");

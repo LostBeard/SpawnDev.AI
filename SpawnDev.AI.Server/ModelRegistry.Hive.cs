@@ -319,14 +319,65 @@ public sealed partial class ModelRegistry
         public TaskCompletionSource? Settled;
     }
 
-    // A placement names a peer as soon as the coordinator SENDS the Load, so requests arrive during the load. They wait for it to settle instead of a 409
-    // (Hive M2 gate, Seven, 2026-11-30: a 409 there sent traffic elsewhere for nothing); a load that fails still ends in the 409 that follows.
+    // A placement names a peer while its Load runs, so requests arrive during the load. They wait for it to settle instead of a 409 (Hive M2 gate, Seven,
+    // 2026-11-30: a 409 there sent traffic elsewhere for nothing); a load that fails still ends in the 409 that follows.
     private async Task WaitForLoadAsync(Assignment? a, CancellationToken ct)
     {
         if (a == null) return;
         Task? settled;
         lock (_assigned) settled = a.Loads > 0 ? (a.Settled ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task : null;
         if (settled != null) await settled.WaitAsync(ct).ConfigureAwait(false);
+    }
+
+    // Loads announced before they start (ExpectLoad), by assignment id; lock(_assigned). Completed when the load registers its assignment (Loading) or with
+    // EndExpectedLoad: the requests waiting on it then look again.
+    private readonly Dictionary<string, TaskCompletionSource> _expected = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Announce a load that is about to start (Managed mode): from now until it registers its assignment (Loading), or until <see cref="EndExpectedLoad"/>, a
+    /// request for <paramref name="assignmentId"/> (<see cref="AiHiveAssignment.Id"/>) that finds it neither loading nor resident WAITS for it instead of being
+    /// refused (409 <c>model_not_assigned</c>). Synchronous, so a hive peer can call it while it dispatches the Load directive, before it acknowledges the
+    /// directive: from SpawnDev.Hive 0.2.6 the coordinator makes the peer routable for the skill once that acknowledgement arrives, and the load itself only
+    /// registers its assignment after resolving the model (awaits), so without this a request routed in that gap was refused (SpawnDev.AI hive-m2-test,
+    /// 2026-11-30, 1 run in 5: 409, a stale report, another plan, a resend). Every call must be ended: <see cref="EndExpectedLoad"/> when the load has run
+    /// or will not run (SpawnDevAiHiveHost does both through its Observe and LoadAsync).
+    /// </summary>
+    public void ExpectLoad(string assignmentId)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(assignmentId);
+        lock (_assigned)
+            if (!_expected.ContainsKey(assignmentId)) _expected[assignmentId] = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    /// <summary>Ends an <see cref="ExpectLoad"/> (the load has run, or will not): the requests waiting for it look again, and are refused if nothing is assigned.</summary>
+    public void EndExpectedLoad(string assignmentId)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(assignmentId);
+        lock (_assigned) StartedExpected(assignmentId);
+    }
+
+    // Under lock(_assigned): the expected load of `id` started (or will not): release its waiters.
+    private void StartedExpected(string id)
+    {
+        if (_expected.Remove(id, out var started)) started.TrySetResult();
+    }
+
+    // A request whose model has no loading or resident assignment `a`: while a load of it is expected (ExpectLoad), wait until that load registers its
+    // assignment (or will not run), then find the assignment again. Otherwise `a` as it is.
+    private async Task<Assignment?> WaitForExpectedLoadAsync(string canonical, AdapterRef? adapter, Assignment? a, CancellationToken ct)
+    {
+        string id;
+        try { id = AssignmentId(canonical, adapter); }
+        catch (ArgumentException) { return a; }   // an adapter field FindAssignment already found nothing for
+        Task? started;
+        lock (_assigned)
+        {
+            if (a != null && a.Loads > 0) return a;   // loading: WaitForLoadAsync waits for it
+            started = _expected.TryGetValue(id, out var tcs) ? tcs.Task : null;
+        }
+        if (started == null || (a != null && _residency.Resident.Any(r => r.Key == a.Key))) return a;
+        await started.WaitAsync(ct).ConfigureAwait(false);
+        return FindAssignment(canonical, adapter);
     }
 
     // Under lock(_assigned): the load count reached 0, so the waiters may look again.
@@ -633,7 +684,7 @@ public sealed partial class ModelRegistry
             CheckOnDemandAdapter(modelName, canonical, adapter!);
             return;
         }
-        var a = FindAssignment(canonical, adapter);
+        var a = await WaitForExpectedLoadAsync(canonical, adapter, FindAssignment(canonical, adapter), ct).ConfigureAwait(false);
         await WaitForLoadAsync(a, ct).ConfigureAwait(false);
         if (a == null || !_residency.Resident.Any(r => r.Key == a.Key)) throw new ModelNotAssignedException(modelName, adapter, AssignedIds());
     }
@@ -660,7 +711,7 @@ public sealed partial class ModelRegistry
     private async Task<Lease> AcquireAssignedAsync(string modelName, AdapterRef? adapter, CancellationToken ct)
     {
         var canonical = await _provider.ResolveAsync(modelName, ct).ConfigureAwait(false);
-        var a = canonical == null ? null : FindAssignment(canonical, adapter);
+        var a = canonical == null ? null : await WaitForExpectedLoadAsync(canonical, adapter, FindAssignment(canonical, adapter), ct).ConfigureAwait(false);
         await WaitForLoadAsync(a, ct).ConfigureAwait(false);
         var lease = a == null ? null : _residency.TryAcquireResident<LoadedModel>(a.Key, a.Key);
         if (lease == null) throw new ModelNotAssignedException(modelName, adapter, AssignedIds());
@@ -812,6 +863,8 @@ public sealed partial class ModelRegistry
             // Loading from here (AiHiveAssignmentState): a coordinator reading the state sees the load in progress, never an empty slot.
             a.Loads++;
             a.Error = null;
+            // An announced load (ExpectLoad) has started: its waiting requests now find the assignment Loading and wait for it there.
+            StartedExpected(id);
         }
         // Every stage goes to the assignment (GetState's Progress) and to the caller's progress.
         void Report(string stage, double fraction)

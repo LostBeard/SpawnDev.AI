@@ -6,7 +6,7 @@
 		<Nullable>enable</Nullable>
 		<LangVersion>latest</LangVersion>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
-		<!-- Not packed yet (a SpawnDev.AI.Hive package is a later decision). SpawnDev.Swarm 0.2.10, RTC 2.5.3 and SpawnDev.Hive 0.2.5 are on nuget.org (2026-11-30; Swarm 0.2.10: device key persistence, SwarmKey.LoadOrCreateAsync, on SpawnJS.Cryptography 2.2.0; Hive 0.2.5: the planner places a skill larger than an equal share of a shared device; Swarm 0.2.7 / RTC 2.5.3: the desktop DTLS receive no longer polls every 25 ms, desktop message latency about 59 ms to under 10 ms; 0.2.5: wire forward compatibility, the extension list every hive message ends with and ReserveRange(0x100, 0x1FF), a one-time whole-hive break: peers before it cannot talk to it. 0.2.2: heartbeat echo for background tabs, connector heartbeat settings). 0.2.1 fixes connector sessions dying at a tracker re-announce (RTC 2.5.2: an established link always wins the glare tie-break). 0.2.0 brought the
+		<!-- Not packed yet (a SpawnDev.AI.Hive package is a later decision). SpawnDev.Swarm 0.2.10, RTC 2.5.3 and SpawnDev.Hive 0.2.6 are on nuget.org (2026-11-30; Swarm 0.2.10: device key persistence, SwarmKey.LoadOrCreateAsync, on SpawnJS.Cryptography 2.2.0; Hive 0.2.6: a placed peer is routable only after it received its Load, and no SetBudget swing on a grown device (0.2.5: the planner places a skill larger than an equal share of a shared device); Swarm 0.2.7 / RTC 2.5.3: the desktop DTLS receive no longer polls every 25 ms, desktop message latency about 59 ms to under 10 ms; 0.2.5: wire forward compatibility, the extension list every hive message ends with and ReserveRange(0x100, 0x1FF), a one-time whole-hive break: peers before it cannot talk to it. 0.2.2: heartbeat echo for background tabs, connector heartbeat settings). 0.2.1 fixes connector sessions dying at a tracker re-announce (RTC 2.5.2: an established link always wins the glare tie-break). 0.2.0 brought the
 		     session heartbeat (PeerUnresponsive, 6 missed 1 s beats by default) that HiveChatRouter's failover relies on, and handshake version 2:
 		     0.1.0 peers are refused, so every hive peer must be on 0.2.0 or later.
 		     This project is the ONLY place in SpawnDev.AI that references Swarm and Hive; SpawnDev.AI and SpawnDev.AI.Server stay free of them,
@@ -26,8 +26,8 @@
 		     SpawnDev.SIPSorcery 10.0.14. Keep this equal to the version Swarm was built against (Swarm 0.2.10's nuspec: RTC 2.5.3, SpawnJS.Cryptography 2.2.0). -->
 		<PackageReference Include="SpawnDev.RTC" Version="2.5.3" />
 		<!-- The hive planner, coordinator and router (SpawnDevAiHiveHost implements its IHiveSkillHost; HiveChatRouter's hive mode routes by its
-		     placement). 0.2.5's nuspec asks Swarm 0.2.7 or later, so Swarm 0.2.10 above is an upgrade, never a downgrade (NU1605). -->
-		<PackageReference Include="SpawnDev.Hive" Version="0.2.5" />
+		     placement). 0.2.6's nuspec asks Swarm 0.2.7 or later, so Swarm 0.2.10 above is an upgrade, never a downgrade (NU1605). -->
+		<PackageReference Include="SpawnDev.Hive" Version="0.2.6" />
 	</ItemGroup>
 
 </Project>
