@@ -2,6 +2,26 @@
 
 Notable changes per release. Stable from 1.1.0.
 
+## SpawnDev.AI.Server 1.5.5 + SpawnDev.AI 1.5.1 + SpawnDev.AI.Hive 1.5.5 (new) - 2026-12-01 - Hive serving, the hive peer package, Whisper's merged decoder
+
+Release gate: GATE_PENDING.
+
+- **NEW package: SpawnDev.AI.Hive** (asked for by SpawnDev.Hive's real-model M2 gate): `SpawnDevAiHiveHost` (SpawnDev.AI's `IHiveSkillHost` on a
+  `ModelRegistry` in Managed mode), `HiveSwarmBinding` (the hive transport over an authenticated SpawnDev.Swarm session) and `HiveChatRouter`
+  (requests routed by the hive's placement, failover with stream resume). On SpawnDev.Hive 0.3.3, SpawnDev.Swarm 0.3.5, SpawnDev.RTC 2.5.12.
+  SpawnDev.AI.Server stays free of hive packages.
+- **Server: hive serving.** `ModelRegistry` on SpawnDev.ILGPU.ML's `ModelResidency`, with a Managed mode: Load / Pin / Unload / Drain directives,
+  a per-device budget, Loading / Failed / Evicted assignment state, planner telemetry per resident model, cached models, recent evictions; the
+  `/ai/hive/*` routes (GET `state`, `canfit`; POST `load`, `pin`, `unload`, `drain`, `budget`); Load with `mayEvict` (exactly the named assignments
+  may be dropped, else 409 `model_room` with what it needs); a request for an assignment still loading waits for it; `HiveAiClient` /
+  `HiveAiServerHost`.
+- **SpawnDev.AI 1.5.1: the protocol types the hive uses.** `AiChat.Adapter` / `AdapterStrength`, `resume_final_message`, `HiveAiWire`,
+  `AiWireFrame` headers.
+- **Speech: Whisper's merged decoder.** `AiSpeechEngine` loads `decoder_model_merged.onnx` (one copy of the decoder weights: about 113 MB less for
+  whisper-tiny) and falls back to the two-file pair; `speech-merged-test` checks the transcript is identical to the pair's (red-checked).
+- A warm-up follows the model actually resident (`ModelRegistry.LoadGeneration`): a model evicted or swapped away is warmed again.
+- On SpawnDev.ILGPU.ML 5.8.54.
+
 ## SpawnDev.AI.Server 1.5.4 - 2026-11-26 - SpawnDev.ILGPU.ML 5.8.34, SpawnDev.ILGPU 5.4.54
 
 On SpawnDev.ILGPU.ML 5.8.34 (was 5.8.33), SpawnDev.ILGPU 5.4.54 (was 5.4.53). No API change.
