@@ -24,7 +24,7 @@
 	     Kestrel, and drives installed Chrome with Playwright. RTC.Server is on nuget.org, like Swarm and RTC. -->
 	<ItemGroup>
 		<FrameworkReference Include="Microsoft.AspNetCore.App" />
-		<PackageReference Include="SpawnDev.RTC.Server" Version="2.5.3" />
+		<PackageReference Include="SpawnDev.RTC.Server" Version="2.5.4" />
 		<!-- Pinned to what SpawnDev.AI.TestRunner resolves today (its 1.* floats). -->
 		<PackageReference Include="Microsoft.Playwright" Version="1.65.1" />
 	</ItemGroup>

@@ -21,13 +21,13 @@
 
 	<ItemGroup>
 		<!-- PackageReference only (never a ProjectReference to the Swarm repo). -->
-		<PackageReference Include="SpawnDev.Swarm" Version="0.2.11" />
+		<PackageReference Include="SpawnDev.Swarm" Version="0.2.12" />
 		<!-- Pinned: Swarm's handshake needs RTC's verified DTLS fingerprint API, first in 2.5.0; 2.5.3 brings
 		     SpawnDev.SIPSorcery 10.0.14. Keep this equal to the version Swarm was built against (Swarm 0.2.10's nuspec: RTC 2.5.3, SpawnJS.Cryptography 2.2.0). -->
-		<PackageReference Include="SpawnDev.RTC" Version="2.5.3" />
+		<PackageReference Include="SpawnDev.RTC" Version="2.5.4" />
 		<!-- The hive planner, coordinator and router (SpawnDevAiHiveHost implements its IHiveSkillHost; HiveChatRouter's hive mode routes by its
 		     placement). 0.2.8's nuspec asks Swarm 0.2.7 or later, so Swarm 0.2.10 above is an upgrade, never a downgrade (NU1605). -->
-		<PackageReference Include="SpawnDev.Hive" Version="0.2.10" />
+		<PackageReference Include="SpawnDev.Hive" Version="0.2.11" />
 	</ItemGroup>
 
 </Project>
