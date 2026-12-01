@@ -2,19 +2,15 @@
 
 Notable changes per release. Stable from 1.1.0.
 
-## SpawnDev.AI.Server 1.5.5 + SpawnDev.AI 1.5.1 + SpawnDev.AI.Hive 1.5.5 (new) - 2026-12-01 - Hive serving, the hive peer package, Whisper's merged decoder
+## SpawnDev.AI.Server 1.5.5 + SpawnDev.AI 1.5.1 - 2026-12-01 - Hive serving, Whisper's merged decoder
 
 Release gate: GATE_PENDING.
 
-- **NEW package: SpawnDev.AI.Hive** (asked for by SpawnDev.Hive's real-model M2 gate): `SpawnDevAiHiveHost` (SpawnDev.AI's `IHiveSkillHost` on a
-  `ModelRegistry` in Managed mode), `HiveSwarmBinding` (the hive transport over an authenticated SpawnDev.Swarm session) and `HiveChatRouter`
-  (requests routed by the hive's placement, failover with stream resume). On SpawnDev.Hive 0.3.3, SpawnDev.Swarm 0.3.5, SpawnDev.RTC 2.5.12.
-  SpawnDev.AI.Server stays free of hive packages.
 - **Server: hive serving.** `ModelRegistry` on SpawnDev.ILGPU.ML's `ModelResidency`, with a Managed mode: Load / Pin / Unload / Drain directives,
   a per-device budget, Loading / Failed / Evicted assignment state, planner telemetry per resident model, cached models, recent evictions; the
   `/ai/hive/*` routes (GET `state`, `canfit`; POST `load`, `pin`, `unload`, `drain`, `budget`); Load with `mayEvict` (exactly the named assignments
   may be dropped, else 409 `model_room` with what it needs); a request for an assignment still loading waits for it; `HiveAiClient` /
-  `HiveAiServerHost`.
+  `HiveAiServerHost`. The hive peer itself (SpawnDevAiHiveHost, HiveSwarmBinding, HiveChatRouter on SpawnDev.Hive / Swarm) stays in this repo's SpawnDev.AI.Hive project, not packaged; this package has no hive dependencies.
 - **SpawnDev.AI 1.5.1: the protocol types the hive uses.** `AiChat.Adapter` / `AdapterStrength`, `resume_final_message`, `HiveAiWire`,
   `AiWireFrame` headers.
 - **Speech: Whisper's merged decoder.** `AiSpeechEngine` loads `decoder_model_merged.onnx` (one copy of the decoder weights: about 113 MB less for
