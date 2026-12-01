@@ -41,10 +41,15 @@ AppDomain.CurrentDomain.UnhandledException += (_, e) =>
 {
     Console.WriteLine($"TEST: {gateName}: unhandled exception on a background thread: {(e.ExceptionObject as Exception)?.GetType().Name}: {(e.ExceptionObject as Exception)?.Message}|FAIL");
     Console.WriteLine(e.ExceptionObject);
+    GateDiagnostics.LogSocketState(e.ExceptionObject as Exception);
     Console.WriteLine("RESULTS: Failed: 1 (aborted by an unhandled exception)");
 };
 try
 {
+    // gate-selftest-socket: throws the SocketException 10055 (WSAENOBUFS) seen 2026-12-01, to check that a socket death is reported as
+    // a FAIL with the process's UDP count (GateDiagnostics) and a non-zero exit, not a silent crash.
+    if (args.Length > 0 && args[0] == "gate-selftest-socket")
+        throw new System.Net.Sockets.SocketException(10055);
     if (args.Length > 0 && args[0] == "hive-swarm-test")
     {
         Environment.ExitCode = await HiveSwarmChecks.RunAsync(args);
@@ -111,6 +116,7 @@ catch (Exception ex)
 {
     Console.WriteLine($"TEST: {gateName} aborted: {ex.GetType().Name}: {ex.Message}|FAIL");
     Console.WriteLine(ex);
+    GateDiagnostics.LogSocketState(ex);
     Console.WriteLine("RESULTS: Failed: 1 (aborted by an exception)");
     Environment.ExitCode = Math.Max(1, Environment.ExitCode);
 }
