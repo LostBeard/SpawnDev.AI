@@ -33,65 +33,85 @@
 //
 // Exit code = failures.
 
-if (args.Length > 0 && args[0] == "hive-swarm-test")
+// A gate never dies silently: an exception that escapes a gate, or one thrown on a background thread (e.g. an RTC library callback), is
+// reported as a FAIL with the usual TEST:/RESULTS: lines and a non-zero exit code, so a crashed run reads as a failure, not as a missing
+// result (2026-12-01: a SocketException 10055 from SIPSorcery's Socket.Bind ended hive-failover-unit with no RESULTS line).
+string gateName = args.Length > 0 ? args[0] : "(no gate)";
+AppDomain.CurrentDomain.UnhandledException += (_, e) =>
 {
-    Environment.ExitCode = await HiveSwarmChecks.RunAsync(args);
-    return;
-}
-if (args.Length > 0 && args[0] == "hive-swarm-unit")
+    Console.WriteLine($"TEST: {gateName}: unhandled exception on a background thread: {(e.ExceptionObject as Exception)?.GetType().Name}: {(e.ExceptionObject as Exception)?.Message}|FAIL");
+    Console.WriteLine(e.ExceptionObject);
+    Console.WriteLine("RESULTS: Failed: 1 (aborted by an unhandled exception)");
+};
+try
 {
-    Environment.ExitCode = await HiveSwarmChecks.RunUnitAsync(args);
-    return;
+    if (args.Length > 0 && args[0] == "hive-swarm-test")
+    {
+        Environment.ExitCode = await HiveSwarmChecks.RunAsync(args);
+        return;
+    }
+    if (args.Length > 0 && args[0] == "hive-swarm-unit")
+    {
+        Environment.ExitCode = await HiveSwarmChecks.RunUnitAsync(args);
+        return;
+    }
+    if (args.Length > 0 && args[0] == "hive-failover-test")
+    {
+        Environment.ExitCode = await HiveFailoverChecks.RunAsync(args);
+        return;
+    }
+    if (args.Length > 0 && args[0] == "hive-failover-unit")
+    {
+        Environment.ExitCode = await HiveFailoverChecks.RunUnitAsync(args);
+        return;
+    }
+    if (args.Length >= 8 && args[0] == "hive-failover-peer")
+    {
+        Environment.ExitCode = await HiveFailoverChecks.PeerAsync(args);
+        return;
+    }
+    if (args.Length > 0 && args[0] == "hive-longstream-test")
+    {
+        Environment.ExitCode = await HiveLongStreamChecks.RunAsync(args);
+        return;
+    }
+    if (args.Length > 0 && args[0] == "hive-m2-test")
+    {
+        Environment.ExitCode = await HiveM2Gate.RunAsync(args);
+        return;
+    }
+    if (args.Length > 0 && args[0] == "hive-m2-unit")
+    {
+        Environment.ExitCode = await HiveM2Gate.RunUnitAsync(args);
+        return;
+    }
+    if (args.Length > 0 && args[0] == "hive-m2-remote")
+    {
+        Environment.ExitCode = await HiveMultiMachine.RemoteAsync(args);
+        return;
+    }
+    if (args.Length > 0 && args[0] == "hive-peer")
+    {
+        Environment.ExitCode = await HiveMultiMachine.PeerAsync(args);
+        return;
+    }
+    if (args.Length > 0 && args[0] == "hive-tracker")
+    {
+        Environment.ExitCode = await HiveMultiMachine.TrackerAsync(args);
+        return;
+    }
+    if (args.Length > 0 && args[0] == "hive-m1-test")
+    {
+        Environment.ExitCode = await HiveM1Gate.RunAsync(args);
+        return;
+    }
+    Console.WriteLine("usage: SpawnDev.AI.Hive.Gate hive-swarm-test [model] [cuda|opencl|cpu] | hive-swarm-unit | hive-failover-test [model] [cuda|opencl|cpu] [--unassigned m] [--port n] [--no-process] | hive-failover-unit | hive-longstream-test [--events n] [--interval s] [--port n] | hive-m1-test [model] [cuda|opencl|cpu] [--no-model] [--headed] [--unassigned m] [--port n] | hive-m2-test [cuda|opencl|cpu] [--small m] [--large m] [--red failover|budget|setbudget] | hive-m2-unit [model] | hive-m2-remote --tracker url --enroll dir --expect N [--local-peers k] [--red setbudget|die|failover] | hive-peer --tracker url --enroll dir --device-id id [--name n] [--backend b] | hive-tracker [--listen ip] [--port n]");
 }
-if (args.Length > 0 && args[0] == "hive-failover-test")
+catch (Exception ex)
 {
-    Environment.ExitCode = await HiveFailoverChecks.RunAsync(args);
-    return;
+    Console.WriteLine($"TEST: {gateName} aborted: {ex.GetType().Name}: {ex.Message}|FAIL");
+    Console.WriteLine(ex);
+    Console.WriteLine("RESULTS: Failed: 1 (aborted by an exception)");
+    Environment.ExitCode = Math.Max(1, Environment.ExitCode);
 }
-if (args.Length > 0 && args[0] == "hive-failover-unit")
-{
-    Environment.ExitCode = await HiveFailoverChecks.RunUnitAsync(args);
-    return;
-}
-if (args.Length >= 8 && args[0] == "hive-failover-peer")
-{
-    Environment.ExitCode = await HiveFailoverChecks.PeerAsync(args);
-    return;
-}
-if (args.Length > 0 && args[0] == "hive-longstream-test")
-{
-    Environment.ExitCode = await HiveLongStreamChecks.RunAsync(args);
-    return;
-}
-if (args.Length > 0 && args[0] == "hive-m2-test")
-{
-    Environment.ExitCode = await HiveM2Gate.RunAsync(args);
-    return;
-}
-if (args.Length > 0 && args[0] == "hive-m2-unit")
-{
-    Environment.ExitCode = await HiveM2Gate.RunUnitAsync(args);
-    return;
-}
-if (args.Length > 0 && args[0] == "hive-m2-remote")
-{
-    Environment.ExitCode = await HiveMultiMachine.RemoteAsync(args);
-    return;
-}
-if (args.Length > 0 && args[0] == "hive-peer")
-{
-    Environment.ExitCode = await HiveMultiMachine.PeerAsync(args);
-    return;
-}
-if (args.Length > 0 && args[0] == "hive-tracker")
-{
-    Environment.ExitCode = await HiveMultiMachine.TrackerAsync(args);
-    return;
-}
-if (args.Length > 0 && args[0] == "hive-m1-test")
-{
-    Environment.ExitCode = await HiveM1Gate.RunAsync(args);
-    return;
-}
-Console.WriteLine("usage: SpawnDev.AI.Hive.Gate hive-swarm-test [model] [cuda|opencl|cpu] | hive-swarm-unit | hive-failover-test [model] [cuda|opencl|cpu] [--unassigned m] [--port n] [--no-process] | hive-failover-unit | hive-longstream-test [--events n] [--interval s] [--port n] | hive-m1-test [model] [cuda|opencl|cpu] [--no-model] [--headed] [--unassigned m] [--port n] | hive-m2-test [cuda|opencl|cpu] [--small m] [--large m] [--red failover|budget|setbudget] | hive-m2-unit [model] | hive-m2-remote --tracker url --enroll dir --expect N [--local-peers k] [--red setbudget|die|failover] | hive-peer --tracker url --enroll dir --device-id id [--name n] [--backend b] | hive-tracker [--listen ip] [--port n]");
 Environment.ExitCode = 2;
