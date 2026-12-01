@@ -721,7 +721,12 @@ internal static class M2Scenarios
         EndPhase("(3a) silent unload: stale placement");
 
         // ---- (3b) a normal unload (advertised at once): the next request is served by a placed peer, after a NEWER placement, with the direct text. Whether the
-        // request still met the old placement (2 sends: 409, report, resend) or the coordinator re-placed first (1 send) is timing; both are correct.
+        // request still met the old placement (2 sends: 409, report, resend) or the coordinator re-placed first (1 send) is timing; both are correct. More sends
+        // mean a peer refused under a placement that already accounted for the unload: measured on Yoda 2026-11-30 (hive-m2-test, SpawnDev.Hive 0.2.5), the
+        // coordinating client sent the request to P2 under the new placement t1/42 at +136 ms, and P2 received t1/42's Load directive at +137 ms, on the same
+        // ordered session: the coordinator's own router used the placement before the coordinator had sent its Load directive, so P2 held no assignment and
+        // answered 409 (then ReportStale, another plan, a resend, served once P2 was Loading). That is a separate check, so the scenario's own behaviour and
+        // the placement-before-directive race each report for themselves.
         {
             var holderL = await HolderAsync(skillL);
             if (holderL == null) Check(false, "(3b) the large skill is held (setup)");
@@ -733,8 +738,10 @@ internal static class M2Scenarios
                 var after = PlacementVersion();
                 var placedNow = PlacedOn(skillL).Select(r.NameOf).ToList();
                 Console.WriteLine($"  (3b) after a normal unload of {large} on {holderL.Name}: sent to [{string.Join(", ", a.Via)}], served via {a.Peer} (placement {ShowPlacement()})");
-                Check(a.Text == reference[large] && placedNow.Contains(a.Peer) && Newer(after, before) && a.Sends is 1 or 2,
-                    $"(3b) after a normal unload of {large} on {holderL.Name}, the request is served by {a.Peer}, which the newer placement (t{before.Term}/{before.Seq} -> t{after.Term}/{after.Seq}) names, with the direct text ({a.Sends} send(s))");
+                Check(a.Text == reference[large] && placedNow.Contains(a.Peer) && Newer(after, before),
+                    $"(3b) after a normal unload of {large} on {holderL.Name}, the request is served by {a.Peer}, which the newer placement (t{before.Term}/{before.Seq} -> t{after.Term}/{after.Seq}) names, with the direct text");
+                Check(a.Sends is 1 or 2,
+                    $"(3b) only the pre-unload placement refused it: 1 or 2 sends ({a.Sends}: [{string.Join(", ", a.Via)}]; more means a peer refused under a placement made after the unload, before it had that placement's Load directive)");
             }
         }
         EndPhase("(3b) normal unload: re-placed");

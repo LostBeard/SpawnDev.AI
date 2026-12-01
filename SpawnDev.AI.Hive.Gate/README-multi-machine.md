@@ -27,8 +27,12 @@ detected, and to stream done), and `RESULTS: Failed: n` (also the exit code).
 - **(3a)** a SILENT unload of the large model: the holder's adverts are frozen (gate-only `GateHost`), so the coordinator's placement is stale for
   certain (checked 2.5 s later, past two advert intervals). The request meets it: 409 from that peer, ReportStale, a newer placement, served with
   the same text (at least 2 sends, the first to the stale peer). The freeze ends when a request for that model reaches the peer.
-- **(3b)** a normal unload (advertised at once): the request is served by a peer the NEWER placement names, with the same text, in 1 or 2 sends.
-  Whether the coordinator re-places before the request arrives is timing, and both outcomes are correct.
+- **(3b)** a normal unload (advertised at once): the request is served by a peer the NEWER placement names, with the same text. A separate check
+  requires 1 or 2 sends. Whether the coordinator re-places before the request arrives is timing, and both counts are correct. More sends mean a peer
+  refused under a placement made AFTER the unload. On Yoda 2026-11-30 (SpawnDev.Hive 0.2.5) this check failed in 5 of 6 runs, for a reason outside
+  this repo: the coordinating client's router used a new placement (t1/42) at +136 ms, and the placed peer received that placement's Load directive at
+  +137 ms, on the same session. So the peer held no assignment yet and answered 409, which costs a ReportStale, another plan and a resend. (3a) shows
+  the same extra sends. The fix belongs in SpawnDev.Hive's coordinator, which must not make a placement routable before its Load directive is out.
 - **(4)** mid-stream failover: C writes `die-<peer>` for a peer PROCESS holding a skill while the stream runs. The peer kills its own process (no goodbye).
   C detects the death (heartbeat: PeerUnresponsive, or ConnectionLost), resumes the stream on another peer, and checks the text against the direct call.
   The skill must be re-placed and the budgets must follow.
