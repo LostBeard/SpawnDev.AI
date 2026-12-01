@@ -200,3 +200,10 @@ Built in SpawnDev.AI.Hive (still the only project that references Swarm and Hive
   scratch first (`ReclaimIdle`). A SetBudget whose share is above the models but below models + idle scratch can drop a model the share had room for.
   Not hit by the gates (hive-test reclaims before squeezing; the M2 shares leave room); asked of ML, not worked around here.
 
+- **Browser hive member (next, design noted 2026-12-01):** a SharedWorker cannot hold WebRTC, so the hive member is the LEADING tab, elected
+  with SpawnDev.Hive 0.2.9's `HiveTabLeadership(lockName)` (one tab per origin, with a "move it here" action), joined with
+  `HiveMember.StartAsync` (connector + coordinator + HiveNode in one call; keeps newer registries via Swarm 0.2.11's RegistryVerifier.Accepted).
+  It talks to the existing SharedWorker host (AiWorkerServer, one model set and one GPU queue for all tabs) over that worker's MessagePort.
+  Non-leader tabs run locally and do NOT relay through the leader (agreed with Lore for SpawnGen: a relay copies every payload between tabs
+  and loses work if the leader closes). Device key: SwarmKey.LoadOrCreateAsync over SpawnJS.Cryptography 2.2.0 (non-extractable, IndexedDB).
+  A browser coordinator uses Swarm's default 6 s lease (hidden-tab renewal gaps reach ~3.6 s).
