@@ -57,10 +57,27 @@ internal static class SpeechMergedChecks
             Console.WriteLine($"pair   : '{pair}' ({t.InferenceMs:F0} ms)");
         }
         Check(merged1 == pair, $"the merged decoder's transcript is IDENTICAL to the two-file pair's ('{merged1}' vs '{pair}')");
-        Check(Normalize(merged1).Contains(Normalize(KnownText)), $"the transcript is the fixture's known text ('{KnownText}')");
+        // The Demo's AiSpeechTests.TranscribesKnownAudio criterion: whisper-tiny hears "LibriVox" as "legal box", so the sentence's
+        // content words must survive and the word error rate must stay within 40%.
+        var heard = Normalize(merged1).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var wer = WordErrorRate(Normalize(KnownText).Split(' ', StringSplitOptions.RemoveEmptyEntries), heard);
+        Check(new[] { "recordings", "public", "domain" }.All(heard.Contains) && wer <= 0.40,
+            $"the transcript matches the fixture's known text '{KnownText}' (content words kept, WER {wer:P1} <= 40%)");
 
         Console.WriteLine($"RESULTS: Failed: {failures}");
         return failures;
+    }
+
+    /// <summary>Word-level edit distance over the reference length (0 = perfect).</summary>
+    private static double WordErrorRate(string[] reference, string[] hypothesis)
+    {
+        var d = new int[reference.Length + 1, hypothesis.Length + 1];
+        for (int i = 0; i <= reference.Length; i++) d[i, 0] = i;
+        for (int j = 0; j <= hypothesis.Length; j++) d[0, j] = j;
+        for (int i = 1; i <= reference.Length; i++)
+            for (int j = 1; j <= hypothesis.Length; j++)
+                d[i, j] = Math.Min(Math.Min(d[i - 1, j] + 1, d[i, j - 1] + 1), d[i - 1, j - 1] + (reference[i - 1] == hypothesis[j - 1] ? 0 : 1));
+        return reference.Length == 0 ? 0 : (double)d[reference.Length, hypothesis.Length] / reference.Length;
     }
 
     private static string Normalize(string s) => new string(s.ToLowerInvariant().Where(c => char.IsLetterOrDigit(c) || c == ' ').ToArray()).Trim();
