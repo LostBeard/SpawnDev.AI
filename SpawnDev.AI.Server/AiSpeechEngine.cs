@@ -85,10 +85,13 @@ public sealed record AiInferenceSplit(int GraphRuns, double ExecutorMs, int Read
 /// single-threaded WASM heap - and re-fetches it on every reload. Lazy-hash exists so anything reachable by
 /// URL is streamable WITH RANDOM ACCESS, cached to OPFS, restored on reload with zero re-download, and
 /// seeded to peers.</description></item>
-/// <item><description>It passes the <c>decoder_with_past</c> session. Without it every decode step re-feeds
-/// the WHOLE token sequence and recomputes every previous position's K/V - quadratic, and it materialises
-/// full-sequence logits (~13 MB) per step. MEASURED by the ML repo at ~3.5x in the browser
-/// (84.3s -> 22.9s).</description></item>
+/// <item><description>It decodes with a KV cache. Without one every decode step re-feeds the WHOLE token
+/// sequence and recomputes every previous position's K/V - quadratic, and it materialises full-sequence logits
+/// (~13 MB) per step. MEASURED by the ML repo at ~3.5x in the browser (84.3s -> 22.9s). The cache comes from
+/// the MERGED decoder (<c>decoder_model_merged.onnx</c>, ML 5.8.53+) when the repo has one: one file, one copy
+/// of the weights, where the two-file pair (<c>decoder_model</c> + <c>decoder_with_past_model</c>) downloads
+/// and keeps the same ~113 MB of weights twice (whisper-tiny). ML MEASURED it bitwise identical to the pair at
+/// the same step time. A repo without the merged file falls back to the pair.</description></item>
 /// </list>
 /// </remarks>
 public sealed class AiSpeechEngine : IDisposable
@@ -172,6 +175,15 @@ public sealed class AiSpeechEngine : IDisposable
 
     /// <summary>Whether the loaded pipeline uses the O(n) with-past decode path.</summary>
     public bool UsesKVCache => _pipeline?.UsesKVCache ?? false;
+
+    /// <summary>True when the loaded Whisper decoder is the MERGED export (one file serving prefill and cached steps).</summary>
+    public bool UsesMergedDecoder => _pipeline?.UsesMergedDecoder ?? false;
+
+    /// <summary>
+    /// Load <c>decoder_model_merged.onnx</c> when the repo has it (default true). False forces the two-file pair: for A/B checks
+    /// only (the speech-merged-test gate compares the two). Takes effect at the next load.
+    /// </summary>
+    public bool PreferMergedDecoder { get; set; } = true;
 
     /// <summary>
     /// Transcribe PCM samples. Loads the model on first use.
@@ -365,21 +377,19 @@ public sealed class AiSpeechEngine : IDisposable
             OnLoadProgress?.Invoke("encoder", 10);
             _encoder = await LoadSessionAsync("onnx/encoder_model.onnx", ct).ConfigureAwait(false);
 
+            // The merged decoder first: one download of the decoder weights instead of two (see the remarks).
             OnLoadProgress?.Invoke("decoder", 45);
-            _decoder = await LoadSessionAsync("onnx/decoder_model.onnx", ct).ConfigureAwait(false);
+            _decoder = PreferMergedDecoder ? await TryLoadSessionAsync("onnx/decoder_model_merged.onnx", ct).ConfigureAwait(false) : null;
+            if (_decoder == null)
+            {
+                _decoder = await LoadSessionAsync("onnx/decoder_model.onnx", ct).ConfigureAwait(false);
 
-            // Optional: absence costs speed, not correctness, so a repo without it still works.
-            OnLoadProgress?.Invoke("decoder-with-past", 70);
-            try
-            {
-                _decoderWithPast = await LoadSessionAsync("onnx/decoder_with_past_model.onnx", ct)
-                    .ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[AiSpeechEngine] no with-past decoder ({ex.GetType().Name}); decode will be "
-                                + "quadratic. This costs speed, not correctness.");
-                _decoderWithPast = null;
+                // Optional: absence costs speed, not correctness, so a repo without it still works.
+                OnLoadProgress?.Invoke("decoder-with-past", 70);
+                _decoderWithPast = await TryLoadSessionAsync("onnx/decoder_with_past_model.onnx", ct).ConfigureAwait(false);
+                if (_decoderWithPast == null)
+                    Console.WriteLine("[AiSpeechEngine] no merged or with-past decoder; decode will be quadratic. "
+                                    + "This costs speed, not correctness.");
             }
 
             OnLoadProgress?.Invoke("tokenizer", 90);
@@ -392,7 +402,7 @@ public sealed class AiSpeechEngine : IDisposable
 
             OnLoadProgress?.Invoke("ready", 100);
             Console.WriteLine($"[AiSpeechEngine] {ModelName} ready on {_accelerator.AcceleratorType} "
-                            + $"(kvcache: {(pipeline.UsesKVCache ? "on" : "off")})");
+                            + $"(kvcache: {(pipeline.UsesMergedDecoder ? "on, merged decoder" : pipeline.UsesKVCache ? "on, with-past decoder" : "off")})");
         }
         finally
         {
@@ -435,6 +445,23 @@ public sealed class AiSpeechEngine : IDisposable
     /// <summary>
     /// Open a repo file as a SEEKABLE stream and build a session from it.
     /// </summary>
+    /// <summary>
+    /// Loads an OPTIONAL repo file: null when it cannot be loaded (a repo without it), with the reason logged. Cancellation
+    /// still throws. Callers fall back to another file, so a missing optional file never fails the load.
+    /// </summary>
+    private async Task<InferenceSession?> TryLoadSessionAsync(string filename, CancellationToken ct)
+    {
+        try
+        {
+            return await LoadSessionAsync(filename, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Console.WriteLine($"[AiSpeechEngine] {filename} not loaded ({ex.GetType().Name}: {ex.Message})");
+            return null;
+        }
+    }
+
     private async Task<InferenceSession> LoadSessionAsync(string filename, CancellationToken ct)
     {
         var stream = await OpenModelStreamAsync(filename, ct).ConfigureAwait(false);

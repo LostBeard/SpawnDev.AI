@@ -53,6 +53,14 @@ if (args.Length > 0 && args[0] == "pass-test")
 }
 
 // Gate: `warm-test [modelA] [modelB] [cuda|opencl|cpu]` - AiChatEngine.EnsureReadyAsync warms what is resident now, not a remembered name (WarmChecks.cs).
+// Gate: `speech-merged-test [cuda|opencl|cpu]` - AiSpeechEngine loads Whisper's MERGED decoder and transcribes exactly what the
+// two-file pair does (SpeechMergedChecks.cs).
+if (args.Length > 0 && args[0] == "speech-merged-test")
+{
+    Environment.ExitCode = await SpeechMergedChecks.RunAsync(args);
+    return;
+}
+
 if (args.Length > 0 && args[0] == "warm-test")
 {
     Environment.ExitCode = await WarmChecks.RunAsync(args);
