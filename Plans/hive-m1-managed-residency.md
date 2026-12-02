@@ -206,14 +206,60 @@ Built in SpawnDev.AI.Hive (still the only project that references Swarm and Hive
   It talks to the existing SharedWorker host (AiWorkerServer, one model set and one GPU queue for all tabs) over that worker's MessagePort.
   Non-leader tabs run locally and do NOT relay through the leader (agreed with Lore for SpawnGen: a relay copies every payload between tabs
   and loses work if the leader closes). Device key: SwarmKey.LoadOrCreateAsync over SpawnJS.Cryptography 2.2.0 (non-extractable, IndexedDB).
-  A browser coordinator uses Swarm's default 6 s lease, but CORRECTED 2026-12-02 (Seven, PLAN-Swarm "swarm-hidden-tab-lease" bench): a hidden tab
-  held L = 6 s for 10 min with no lapse, yet renewals were median 2970 ms / max 5176 ms apart and the least lease left before a renewal was 1809 ms:
-  it holds, but does not survive ONE lost renewal. So browser members get a LOWER registry Priority than desktop ones (a desktop coordinates
-  whenever one is up). HiveMember: DefaultLeaseDuration 6 s, 6 missed heartbeats (hidden-tab ping answers worst ~2.1 s apart: network events,
-  not timers).
+  A browser coordinator uses Swarm's default 6 s lease. Lease numbers (Seven, PLAN-Swarm "swarm-hidden-tab-lease" bench), RE-MEASURED 2026-12-02 on
+  Swarm 0.2.3+ (a lease is renewed from the peers' heartbeats too): a hidden tab held L = 6 s for 10 min with no lapse, renewals median 2024 ms, p95
+  2719 ms, max 3595 ms apart, least lease left before a renewal 2410 ms. One lost renewal leaves about 4 to 5.6 s, inside L = 6 s, so a hidden-tab
+  coordinator DOES survive one lost renewal (the original "~3.6 s" note was right; an interim note here quoted the pre-fix 2970 / 5176 ms numbers
+  and said it did not). Browser members still get a LOWER registry Priority than desktop ones, as a PREFERENCE, not a correctness requirement: a
+  desktop coordinator is steadier (no throttled timers, about 1 ms RTT), so a desktop coordinates whenever one is up. HiveMember:
+  DefaultLeaseDuration 6 s, 6 missed heartbeats (hidden-tab ping answers worst ~2.1 s apart: network events, not timers).
   The leader tab's IHiveSkillHost = a SpawnDevAiHiveHost variant backed by AiWorkerClient (directives -> the worker's /ai/hive/* routes, serving
   through its chat route), in SpawnDev.AI.Hive; no generic Hive-level proxy (agreed with Seven 2026-12-02). From Hive's code (Seven): each
   directive runs in its own Task.Run and is acked when the host call returns (a Load is also acked on receipt), a re-send while a call runs is
   de-duplicated, GetStateAsync only feeds adverts (on Changed and every 5 s), and a SetBudget ack updates the coordinator at once. The adapter
   MUST (1) raise Changed on every load / evict / budget / telemetry change, and (2) answer CanServeLocally SYNCHRONOUSLY from cached state
   (the router calls it inside Pick), never a MessagePort round trip.
+- **Browser hive member: BUILT 2026-12-02 (Data).** In SpawnDev.AI.Hive, on SpawnDev.Hive 0.3.4 / Swarm 0.3.8:
+  - `SpawnDevAiWorkerHiveHost` (IHiveSkillHost over `IAiFrameChannel`, which `AiWorkerClient` now implements): creating it puts the worker's registry in
+    Managed mode and applies the initial share (default half of `DeviceTotalBytes`, which the app must give: a page cannot read its GPU's memory).
+    Load = POST /ai/hive/load `{ id, mayEvict }` (victims filtered to current assignments, as the desktop host does), 409 model_room = Refused with
+    needs; Unload = POST /ai/hive/unload `{ id }` (a 400 not_an_assignment_id is already gone: Ready); SetBudget = POST /ai/hive/budget; Pin, Unpin,
+    Drain, Resume too. `Observe(node)` / `Announce(directive)`: a Load is announced to the worker (POST /ai/hive/expect) on the dispatching thread,
+    before the node acknowledges it; the worker's port is FIFO, so a request routed in the gap waits for the load instead of a 409 (the in-process
+    ExpectLoad, over the port). State = GET /ai/hive/state through the SAME mapping as `SpawnDevAiHiveHost` (extracted to `HiveHostMapping`).
+    Contract (1): Changed after every directive, and from a poll (default 1 s, GET /ai/hive/state?cached=0, in-memory only) that compares what an
+    advert is built from (assignments and states, resident ids, bytes, leases, last use, completed passes, TotalMs, budget, queue, draining; load
+    progress left out) and raises on any difference: another tab's request, another kind's eviction, a budget, a load. `Refresh()` after each served
+    request. Contract (2): `CanServeLocally` = every model of the skill assigned and Resident in the LAST state read, not draining; no call.
+  - Server side (SpawnDev.AI.Server): `{ "id": assignment id }` bodies for load / pin / unpin / unload (`ModelRefForAssignmentIdAsync`; 400 with
+    `code: not_an_assignment_id`), POST /ai/hive/expect `{ ids, end }` (ExpectLoad / EndExpectedLoad, synchronous up to the announcement),
+    GET /ai/hive/state?cached=0; `IAiFrameChannel`; `AiFrameRelay` + `AiWireFrameTransport.RelayAsync` (a frame server's answer relayed onto
+    another frame transport: the worker's "end" after a terminal frame dropped in the hive shape, never a second "end"); `HiveAiServerHost` serves
+    by a router OR by a relayed channel (`HiveAiServe`). The relay queues frames the hive channel has not taken (the worker's callback cannot wait
+    for Swarm credit): chat-sized frames, held in the tab.
+  - `HiveSwarmBinding.Serve/ServeAndConnect(session, IAiFrameChannel)`, `HiveLoopback(IAiFrameChannel)`, `new HiveChatRouter(node, skillFor, worker)`.
+  - `BrowserHiveMember`: `HiveTabLeadership` + `HiveMember.StartAsync` with the worker host; device key `SwarmKey.LoadOrCreateAsync` (non-extractable),
+    the enrollment (root, hive id, registry, tracker), the kept registry and trust state in IndexedDB (`HiveBrowserStore`, database SpawnDev.AI.Hive),
+    so the next leader tab is the same device; each session served by the worker through the relay and bound to its own hive-mode router; stops on
+    `Releasing` before the lock moves. The worker stays Managed across a handover, so a resident model survives it. Non-leader tabs: untouched,
+    they call the SharedWorker directly (no relay).
+  - Gates (SpawnDev.AI.Hive.Gate): `hive-browser-unit` (model-free, 27 checks: a recording fake worker for the routes, bodies, acks, Changed on
+    each outside change and not otherwise, CanServeLocally with the worker's port blocked; the real router over a CPU registry through
+    `AiWorkerServer.FrameTransport` for the server half and the relay). Red-checked by removing each feature: the poll's Changed, a
+    CanServeLocally that reads the worker, the mayEvict filter, the announcement, the expect route, the relay dropping the worker's "end", the
+    cached=0 query: each fails its check. `hive-browser-test` (14 checks, ~40 s, RTX 4070, installed Chrome, fresh profile under bin-hive/):
+    a desktop HiveMember (host null, Coordinator Priority 20) and the tabs' BrowserHiveMember (Coordinator Priority 10); the desktop coordinates;
+    its request is placed on the browser (Load directive, the worker loads smollm2:360m-instruct-q8_0), served through tab A with the same greedy
+    text as the same request made directly to the worker (non-streamed and streamed); tab B (not the leader) asks the worker directly: answered,
+    the worker's telemetry moved, the leader and the hive carried nothing; tab A closes, B leads as the SAME device with the model still resident
+    (no second Load) and serves the desktop's next request with the same text. 14/14 x6. Red modes, each failing its check: `--red priority`
+    (browser Priority 30: it coordinates), `--red newkey` (tab B with another key: not the same device, no session), `--red relay` (B's request
+    through the hive: the leader serves it). Where the first request's ~12 s goes (diagnostics in the gate's output): ~6-7.5 s cold download into
+    the fresh profile (48-62 MB/s), ~1 s GPU load.
+  - Findings, not worked around: (a) `HiveMember.StartAsync` builds the node inside, so a Load dispatched before the caller can call
+    `Observe(member.Node)` is not announced (only the first moments of a membership; a 409 there is a stale report and a re-plan). A hook before the
+    node starts (an `OnNode` option) would close it: Seven's call. (b) hive-m1-test 1 run in 4 after this work: `Hive_HostCloses_ClosesBrowserSession`
+    saw the browser's session close as ChannelClosed when the host closed it (RemoteClosed or ConnectionLost expected): the race Swarm 0.3.8 fixed
+    for the bulk channel, still seen on the browser client; the browser there is a plain client (HiveSwarmBinding.Connect), a path this work did
+    not change. For Seven. (c) One hive-browser-test run's first request took 70 s (12 s in the other five); it came before the load diagnostics,
+    so its cause is not attributed.
