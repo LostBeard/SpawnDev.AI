@@ -10,6 +10,10 @@ browser suite 91 / 0 / 0 (ZipVoice speaks again: it failed 3 of 91 on ML 5.8.54)
 `warm-test` 4/4, `speech-merged-test` 6/6; the hive gates: `hive-m2-test` 26/26 x5 and its three red modes failing where they must,
 `hive-swarm-test` 53/53, `hive-failover-test` 20/20, `hive-m1-test` 13/14 then 14/14 x2 (one browser close reported as ChannelClosed,
 not reproduced; with SpawnDev.Swarm), and the model-free units.
+The rest of the documented release gate, run 2026-12-02 after the push (it had been skipped; nothing changed): the golden A/B against 999e294
+(ML 5.8.50, the last golden-verified build): `chat-bench` greedy output IDENTICAL for qwen3:1.7b-q8_0 at 0 and 1,300 words, qwen3:8b at 0 and
+the long-prompt llama3.1:8b (Q4_K_M, v layout unlike q|k) at 1,300, and `lora-ab` IDENTICAL; decode rate the same (qwen3:1.7b-q8_0 batch
+decoder, 4 alternating runs: 185.6 vs 185.8 tok/s); a cold nuget.org-only restore of Server, ServerHost, Demo and TestRunner succeeds.
 
 - **Server: hive serving.** `ModelRegistry` on SpawnDev.ILGPU.ML's `ModelResidency`, with a Managed mode: Load / Pin / Unload / Drain directives,
   a per-device budget, Loading / Failed / Evicted assignment state, planner telemetry per resident model, cached models, recent evictions; the
