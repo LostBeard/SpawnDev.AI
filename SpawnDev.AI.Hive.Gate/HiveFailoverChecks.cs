@@ -565,6 +565,10 @@ internal static class HiveFailoverChecks
             Check(e is OperationCanceledException && rb == null, $"unit: cancelling during the failover ends the call with OperationCanceledException and nothing goes to B ({e?.GetType().Name})");
 
             // Cancel while the dead peer is not yet detected: the call ends when the session closes, still nothing resent.
+            // Cancel FIRST, then crash. Crash-then-cancel raced (2026-12-02, ~1 in 6 runs under load; a dump showed the router's resume call
+            // parked on D): pc.Close sends an SCTP ABORT, so C's session can close before the test's Cancel, and then the router is right to
+            // fail over to D, a hand peer that never ends a cancelled request, so the call waits CancelGrace (30 s). With the token already
+            // cancelled when the close lands, the router must stop: OperationCanceledException, nothing to D.
             using var c = await HandPeer.ConnectAsync(crypto);
             using var d = await HandPeer.ConnectAsync(crypto);
             var r2 = new HiveChatRouter();
@@ -572,19 +576,14 @@ internal static class HiveFailoverChecks
             using var cts2 = new CancellationTokenSource();
             var call2 = r2.ChatStreamAsync(model, messages, ct: cts2.Token);
             await StreamAsync(c.Answer((await c.NextAsync())!), new[] { "x" }, end: false);
-            c.Crash();
             cts2.Cancel();
+            c.Crash();
             var clock = Stopwatch.StartNew();
             Exception? e2 = null;
             try { await call2.WaitAsync(TimeSpan.FromSeconds(30)); } catch (Exception ex) { e2 = ex; }
             var rd = await d.NextAsync(TimeSpan.FromSeconds(1));
-            // Diagnostics for the intermittent 30 s hang (2026-12-02, 3 of 7 runs on Swarm 0.3.9, 1 of 6 on 0.3.8): did C's sessions close at all?
-            Console.WriteLine($"  [diag] after {clock.ElapsedMilliseconds} ms: client-side session closed {c.Pair.B.Closed.IsCompleted} " +
-                $"({(c.Pair.B.Closed.IsCompleted ? c.Pair.B.Closed.Result.ToString() : "-")} {c.Pair.B.CloseDetail}), server-side session closed " +
-                $"{c.Pair.A.Closed.IsCompleted} ({(c.Pair.A.Closed.IsCompleted ? c.Pair.A.Closed.Result.ToString() : "-")}), client IsClosed {c.Client.IsClosed}, " +
-                $"pcB state {c.Pair.PcB.ConnectionState}");
             Check(e2 is OperationCanceledException && rd == null,
-                $"unit: cancelled right after the crash, before detection: OperationCanceledException once the session closes ({clock.ElapsedMilliseconds} ms), nothing goes to D ({e2?.GetType().Name})");
+                $"unit: cancelled, then the peer crashed before it ended the request: OperationCanceledException once the session closes ({clock.ElapsedMilliseconds} ms), nothing goes to D ({e2?.GetType().Name})");
         }
 
         Console.WriteLine($"RESULTS: Failed: {failures}");
