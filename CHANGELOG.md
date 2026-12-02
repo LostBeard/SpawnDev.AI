@@ -2,6 +2,17 @@
 
 Notable changes per release. Stable from 1.1.0.
 
+## Unreleased (SpawnDev.AI.Server, on master after 1.5.5)
+
+What the browser hive member needed from the server (SpawnDev.AI.Hive itself is not packaged). Gated by `hive-browser-unit` 27/27,
+`hive-browser-test` 13/13 and `hive-m1-test` 14/14 (2026-12-02, Swarm 0.3.10 / Hive 0.3.5); NOT yet through the full release gate above.
+
+- `/ai/hive/*`: `{ "id": assignment id }` bodies for load / pin / unpin / unload (400 `not_an_assignment_id` for an unknown one),
+  POST `/ai/hive/expect { ids, end }` (announce a Load before it is acknowledged, so a request routed in the gap waits instead of a 409),
+  GET `/ai/hive/state?cached=0` (in-memory only, for a poll).
+- `IAiFrameChannel` (implemented by `AiWorkerClient`), `AiFrameRelay` and `AiWireFrameTransport.RelayAsync`: one frame server's answer relayed
+  onto another frame transport; `HiveAiServerHost` serves through a router or a relayed channel.
+
 ## SpawnDev.AI.Server 1.5.5 + SpawnDev.AI 1.5.1 - 2026-12-01 - Hive serving, Whisper's merged decoder
 
 Release gate (RTX 4070, code 7c08d53, SpawnDev.ILGPU.ML 5.8.56 / SpawnDev.ILGPU 5.4.63, SpawnDev.Hive 0.3.4 / Swarm 0.3.7 / RTC 2.5.12): heavy

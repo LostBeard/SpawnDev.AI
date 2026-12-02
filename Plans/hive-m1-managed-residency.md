@@ -3,7 +3,20 @@
 **Owner:** Data (SpawnDev.AI side of SpawnDev.Hive M1; TJ approved the split 2026-11-29 via Seven).
 **Inputs:** `SpawnDev.Hive/Plans/PLAN-Hive.md`, Data's code review of SpawnDev.AI (2026-11-29), Tuvok's ModelResidency
 pointers (2026-11-29).
-**Status:** The warm-state fix is done (38d8a85, `ServerHost warm-test`). Step 2 is in on ML 5.8.43 (ModelRegistry on
+**Where it stands (2026-12-02, for a fresh session):** M1 and M2 are DONE and gated, and the browser hive member is built.
+- Gates all green on SpawnDev.Hive 0.3.5 / Swarm 0.3.10 / RTC 2.5.12, from master 997bc8c (list and commands: `Docs/hive.md`).
+- The 3-machine M2 run is 28/28.
+- Server 1.5.5 shipped the managed residency. The routes and relay the browser member uses are unreleased on master (CHANGELOG "Unreleased").
+- Findings (a) and (b) at the end of this file are closed: (a) by Hive 0.3.5's `HiveMemberOptions.OnNode` (`BrowserHiveMember` uses
+  `OnNode = host.Observe`); (b) by Swarm 0.3.9, which says goodbye before closing (hive-m1-test 14/14 x5 since).
+- A `hive-failover-unit` 30 s hang under load (2026-12-02) was a race in the TEST, not the library: fixed in d45f0ea, written up there.
+- Next (none started):
+  - release Server 1.5.6 with the unreleased routes, through the full documented release gate in CLAUDE.md;
+  - a demo or app that enrolls the browser member for real (the gates are the only users today);
+  - finding (c), one 70 s first request, unattributed and not seen since.
+- Open for others: ML's `TrimAsync` counting idle scratch (Tuvok).
+
+**History (oldest first):** The warm-state fix is done (38d8a85, `ServerHost warm-test`). Step 2 is in on ML 5.8.43 (ModelRegistry on
 ModelResidency, Managed mode, directives, `/ai/hive/` routes, `ServerHost hive-test`; gates green at 88914ed). Telemetry
 (item 5: `AiModelTelemetry` per resident model in `GetState`, EWMA alpha 0.3, the load's warm-up pass not averaged) and the
 request `adapter` field (item 4: Managed selects the variant or 409s, OnDemand 400s a mismatch) are in and built; their

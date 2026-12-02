@@ -43,7 +43,8 @@ own tool-calling: it pre-emptively **forces** the image tool on a clear "draw X"
 
 [Docs/](Docs/) - [protocols](Docs/protocols.md) (every endpoint + client compatibility),
 [engines](Docs/engines.md) (chat, memory, faces, speech, voice, LoRA adapters, model install),
-[hosting](Docs/hosting.md) (desktop + browser + the demo), [tools](Docs/tools.md), and
+[hosting](Docs/hosting.md) (desktop + browser + the demo), [hive](Docs/hive.md) (pooling GPUs across machines and tabs with
+SpawnDev.Hive), [tools](Docs/tools.md), and
 [reliability](Docs/reliability.md).
 
 ## Quick start (desktop, Ollama-compatible)
