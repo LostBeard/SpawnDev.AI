@@ -16,7 +16,8 @@ Release gate: GATE_PENDING.
 - **Speech: Whisper's merged decoder.** `AiSpeechEngine` loads `decoder_model_merged.onnx` (one copy of the decoder weights: about 113 MB less for
   whisper-tiny) and falls back to the two-file pair; `speech-merged-test` checks the transcript is identical to the pair's (red-checked).
 - A warm-up follows the model actually resident (`ModelRegistry.LoadGeneration`): a model evicted or swapped away is warmed again.
-- On SpawnDev.ILGPU.ML 5.8.54.
+- On SpawnDev.ILGPU.ML 5.8.56 and SpawnDev.ILGPU 5.4.63. ML 5.8.56 fixes ZipVoice text-to-speech: shape values downstream of an `If` were
+  folded as constants, so the relative-position bias was an empty tensor (wrong audio up to ML 5.8.53, a hard failure on 5.8.54).
 
 ## SpawnDev.AI.Server 1.5.4 - 2026-11-26 - SpawnDev.ILGPU.ML 5.8.34, SpawnDev.ILGPU 5.4.54
 
