@@ -43,6 +43,22 @@ internal sealed class M2Member
     public List<(SwarmLink Link, bool IsA)> Links { get; } = new();
     /// <summary>The multi-machine gates: the member's tracker connector.</summary>
     public SwarmConnector? Connector { get; set; }
+    /// <summary>Plans this member's node made as the coordinator (HiveNode.Planned). In M2 only C holds the lease, so a peer's count must stay 0.</summary>
+    public int PlansMade;
+    /// <summary>The SetBudget directives of each plan this node made, in order (the shares the coordinator SENT).</summary>
+    public List<List<HiveDirective>> BudgetPlans { get; } = new();
+
+    /// <summary>Starts recording <see cref="PlansMade"/> and <see cref="BudgetPlans"/>; call before the node can plan.</summary>
+    public M2Member RecordPlans()
+    {
+        Node.Planned += plan =>
+        {
+            Interlocked.Increment(ref PlansMade);
+            var budgets = plan.Directives.Where(d => d.Kind == HiveDirectiveKind.SetBudget).ToList();
+            if (budgets.Count > 0) lock (BudgetPlans) BudgetPlans.Add(budgets);
+        };
+        return this;
+    }
     public ConcurrentQueue<HiveDirectiveMessage> Directives { get; } = new();
     public ConcurrentQueue<HiveAiRequest> Received { get; } = new();
     public ConcurrentQueue<(string Peer, string Model, int Resumed)> Sends { get; } = new();
@@ -83,7 +99,7 @@ internal sealed record M2Resident(string Id, long Bytes);
 internal sealed record M2Assigned(string Id, string State);
 internal sealed record M2State(string Name, string Id, string? Coordinator, List<string> SessionsTo, List<M2Resident> Resident, List<M2Assigned> Assigned,
     long Budget, long ResidencyBudget, long ResidentBytes, List<long> BudgetsApplied, List<string> LoadDirectives, int Received, string? DeviceId, string Machine, string Backend,
-    bool AdvertFrozen);
+    bool AdvertFrozen, int PlansMade);
 /// <summary>One request's outcome: the peer that served it (the last send), the text, how many sends, the status, and every peer it was sent to, in order.</summary>
 internal sealed record M2Ask(string Peer, string Text, int Sends, int Status, List<string> Via);
 
@@ -305,7 +321,7 @@ internal static class M2
     public static M2Member CreateClient(IPortableCrypto crypto, string name, SwarmKey key, RegistryVerifier verifier)
     {
         var coordinator = new SwarmCoordinator(crypto, key, verifier, Lease);
-        return new M2Member { Name = name, Key = key, Verifier = verifier, Coordinator = coordinator, Node = new HiveNode(coordinator, key.PublicKey, host: null, NodeOptions()) };
+        return new M2Member { Name = name, Key = key, Verifier = verifier, Coordinator = coordinator, Node = new HiveNode(coordinator, key.PublicKey, host: null, NodeOptions()) }.RecordPlans();
     }
 
     /// <summary>
@@ -332,7 +348,7 @@ internal static class M2
         {
             Name = name, Key = key, Verifier = verifier, Coordinator = coordinator, Node = node, Host = host, GateHost = gateHost,
             Accelerator = acc, Residency = residency, Registry = registry, Router = new AiApiRouter(new AiChatEngine(registry)),
-        };
+        }.RecordPlans();
     }
 
     /// <summary>The member's hive-mode chat router (skills sized on its own registry, or on <paramref name="sizer"/> when it hosts nothing) and the gate's recorders.</summary>
@@ -401,7 +417,8 @@ internal static class M2
             m.Host?.DeviceId,
             Environment.MachineName,
             m.Host?.Backend ?? "",
-            m.GateHost?.Frozen == true);
+            m.GateHost?.Frozen == true,
+            Volatile.Read(ref m.PlansMade));
     }
 
     /// <summary>Unloads <paramref name="model"/> on the member; <paramref name="silent"/>: its advert frozen first (GateHost), so the coordinator does not learn of it.</summary>
@@ -669,8 +686,30 @@ internal static class M2Scenarios
         {
             var applied = s.BudgetsApplied;
             Console.WriteLine($"  (1) {p.Name}: SetBudget applied [{string.Join(", ", applied.Select(b => (b >> 20) + " MB"))}], budget {s.Budget >> 20} MB, resident {s.ResidentBytes >> 20} MB");
-            Check(applied.Count > 0 && (!firstMoves || Math.Abs(applied[0] - evenShare) <= 1) && s.Budget == applied[^1] && s.ResidencyBudget == applied[^1] && s.ResidentBytes <= s.Budget,
-                $"(1) {p.Name}: the coordinator's SetBudget shares were applied ({(firstMoves ? $"the first the even {evenShare >> 20} MB of the device, from the initial {r.InitialShare >> 20} MB" : "the first share is the initial half, so the shares it got follow the holdings")}) and its residency holds no more than the last");
+            // Hosts on separate machines advertise one by one, so a host's FIRST share can be that of fewer hosts (the whole device while it is the
+            // only one known; 3-machine run 2026-12-01). Once all are known it gets the even split; the over-commit question is the check below.
+            Check(applied.Count > 0 && (!firstMoves || applied.Any(a => Math.Abs(a - evenShare) <= 1)) && s.Budget == applied[^1] && s.ResidencyBudget == applied[^1] && s.ResidentBytes <= s.Budget,
+                $"(1) {p.Name}: the coordinator's SetBudget shares were applied ({(firstMoves ? $"the even {evenShare >> 20} MB of the device once every host was known" : "the first share is the initial half, so the shares it got follow the holdings")}) and its residency holds no more than the last");
+        }
+        // No over-commit: after every plan the coordinator made, the shares it had last SENT the hosts of the shared device sum to no more than the device
+        // (allowing the planner's resend threshold per host: a change smaller than it is not sent). Joins happen one at a time, so this is what matters.
+        {
+            List<List<HiveDirective>> plans;
+            lock (C.BudgetPlans) plans = C.BudgetPlans.Select(x => x.ToList()).ToList();
+            var lastSent = new Dictionary<string, long>(StringComparer.Ordinal);
+            long maxSum = 0; int worstPlan = -1; string worst = "";
+            for (int i = 0; i < plans.Count; i++)
+            {
+                foreach (var d in plans[i]) lastSent[d.PeerId] = d.BudgetBytes;
+                long sum = lastSent.Values.Sum();
+                if (sum > maxSum) { maxSum = sum; worstPlan = i; worst = string.Join(", ", lastSent.OrderBy(e => e.Key).Select(e => $"{r.NameOf(e.Key)}={e.Value >> 20}")); }
+            }
+            long slack = (long)threshold * hostCount;
+            Console.WriteLine($"  (1) coordinator SetBudget plans: {plans.Count}; largest sum of the shares in force {maxSum >> 20} MB after plan {worstPlan + 1} [{worst}] (device {r.DeviceTotal >> 20} MB)");
+            Check(plans.Count > 0 && maxSum <= r.DeviceTotal + slack,
+                $"(1) no over-commit: after every plan, the SetBudget shares the coordinator had sent the hosts of the shared device summed to at most its {r.DeviceTotal >> 20} MB (largest {maxSum >> 20} MB, {plans.Count} plans)");
+            Check(st1.All(x => x.S.PlansMade == 0),
+                $"(1) only C coordinates: no peer's node made a plan ({string.Join(", ", st1.Select(x => $"{x.P.Name}={x.S.PlansMade}"))})");
         }
         EndPhase("(1) placement + greedy text + shares");
 
