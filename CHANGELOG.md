@@ -4,7 +4,12 @@ Notable changes per release. Stable from 1.1.0.
 
 ## SpawnDev.AI.Server 1.5.5 + SpawnDev.AI 1.5.1 - 2026-12-01 - Hive serving, Whisper's merged decoder
 
-Release gate: GATE_PENDING.
+Release gate (RTX 4070, code 7c08d53, SpawnDev.ILGPU.ML 5.8.56 / SpawnDev.ILGPU 5.4.63, SpawnDev.Hive 0.3.4 / Swarm 0.3.7 / RTC 2.5.12): heavy
+browser suite 91 / 0 / 0 (ZipVoice speaks again: it failed 3 of 91 on ML 5.8.54); `hive-test` 96/96, `hive-transport-test` 42/42,
+`resume-test` 63/63, `pass-test` 0 failed, `lora-test` every line as before (the documented syn-30 near-tie of the session engine),
+`warm-test` 4/4, `speech-merged-test` 6/6; the hive gates: `hive-m2-test` 26/26 x5 and its three red modes failing where they must,
+`hive-swarm-test` 53/53, `hive-failover-test` 20/20, `hive-m1-test` 13/14 then 14/14 x2 (one browser close reported as ChannelClosed,
+not reproduced; with SpawnDev.Swarm), and the model-free units.
 
 - **Server: hive serving.** `ModelRegistry` on SpawnDev.ILGPU.ML's `ModelResidency`, with a Managed mode: Load / Pin / Unload / Drain directives,
   a per-device budget, Loading / Failed / Evicted assignment state, planner telemetry per resident model, cached models, recent evictions; the
