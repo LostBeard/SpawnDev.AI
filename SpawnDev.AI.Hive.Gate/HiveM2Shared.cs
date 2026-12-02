@@ -851,12 +851,21 @@ internal static class M2Scenarios
                     $"(4) the client detected {victim.Name}'s death ({fo?.Reason}), the {vModel} stream failed over and resumed on {resumedOn.Peer} after {resumedOn.Resumed} delivered chars");
                 Check(error == null && directText.Length > 0 && sb.ToString() == directText,
                     "(4) the caller's ONE stream is the direct router call's greedy text (no restart, no repeat)");
+                // The coordinator's re-placement is judged on its own, not through the router's failover: wait for the new placement's Load to land and
+                // the model to be resident there, then ask who holds it. (It read the holder right after the stream ended, which only the failover path
+                // had waited for, so under --red failover it failed although the coordinator had re-placed the skill; Seven, 2026-12-01.)
                 bool replaced = await M2.WaitUntilAsync(() => PlacedOn(vSkill).Count > 0 && PlacedOn(vSkill).All(id => id != victim.Id), TimeSpan.FromSeconds(20));
+                List<(IM2Peer P, M2State S)> after = new();
+                bool loaded = await M2.WaitUntilAsync(async () =>
+                {
+                    after = await StatesAsync();
+                    var placedSoFar = PlacedOn(vSkill).Select(r.NameOf).ToList();
+                    return placedSoFar.Count > 0 && placedSoFar.All(n => after.Any(x => x.P.Name == n && x.S.LoadDirectives.Contains(vSkill) && x.S.Resident.Any(m => m.Id == vSkill)));
+                }, TimeSpan.FromSeconds(30));
                 var placedNow = PlacedOn(vSkill).Select(r.NameOf).ToList();
-                var after = await StatesAsync();
-                bool loaded = placedNow.All(n => after.Any(x => x.P.Name == n && x.S.LoadDirectives.Contains(vSkill) && x.S.Resident.Any(m => m.Id == vSkill)));
+                var holderNow = await HolderAsync(vSkill);
                 int directivesAfter = after.Where(x => x.P != victim).Sum(x => x.S.LoadDirectives.Count(k => k == vSkill));
-                Check(replaced && loaded && directivesAfter > directivesBefore && newHolder != null && placedNow.Contains(newHolder.Name),
+                Check(replaced && loaded && directivesAfter > directivesBefore && holderNow != null && placedNow.Contains(holderNow.Name),
                     $"(4) {vModel} is re-placed on a live peer ({string.Join(",", placedNow)}) that got its Load directive after the kill and holds it");
                 List<(IM2Peer P, M2State S)> surv = new();
                 await M2.WaitUntilAsync(async () => (surv = await StatesAsync()).All(x => x.S.BudgetsApplied.Count > 0 && x.S.Budget == x.S.BudgetsApplied[^1]), TimeSpan.FromSeconds(10));
