@@ -206,4 +206,14 @@ Built in SpawnDev.AI.Hive (still the only project that references Swarm and Hive
   It talks to the existing SharedWorker host (AiWorkerServer, one model set and one GPU queue for all tabs) over that worker's MessagePort.
   Non-leader tabs run locally and do NOT relay through the leader (agreed with Lore for SpawnGen: a relay copies every payload between tabs
   and loses work if the leader closes). Device key: SwarmKey.LoadOrCreateAsync over SpawnJS.Cryptography 2.2.0 (non-extractable, IndexedDB).
-  A browser coordinator uses Swarm's default 6 s lease (hidden-tab renewal gaps reach ~3.6 s).
+  A browser coordinator uses Swarm's default 6 s lease, but CORRECTED 2026-12-02 (Seven, PLAN-Swarm "swarm-hidden-tab-lease" bench): a hidden tab
+  held L = 6 s for 10 min with no lapse, yet renewals were median 2970 ms / max 5176 ms apart and the least lease left before a renewal was 1809 ms:
+  it holds, but does not survive ONE lost renewal. So browser members get a LOWER registry Priority than desktop ones (a desktop coordinates
+  whenever one is up). HiveMember: DefaultLeaseDuration 6 s, 6 missed heartbeats (hidden-tab ping answers worst ~2.1 s apart: network events,
+  not timers).
+  The leader tab's IHiveSkillHost = a SpawnDevAiHiveHost variant backed by AiWorkerClient (directives -> the worker's /ai/hive/* routes, serving
+  through its chat route), in SpawnDev.AI.Hive; no generic Hive-level proxy (agreed with Seven 2026-12-02). From Hive's code (Seven): each
+  directive runs in its own Task.Run and is acked when the host call returns (a Load is also acked on receipt), a re-send while a call runs is
+  de-duplicated, GetStateAsync only feeds adverts (on Changed and every 5 s), and a SetBudget ack updates the coordinator at once. The adapter
+  MUST (1) raise Changed on every load / evict / budget / telemetry change, and (2) answer CanServeLocally SYNCHRONOUSLY from cached state
+  (the router calls it inside Pick), never a MessagePort round trip.
