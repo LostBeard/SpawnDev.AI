@@ -11,7 +11,7 @@ namespace SpawnDev.AI.Server;
 /// the ONE resident model and the decode-capture warmup amortizes across the app - and speaks the
 /// same protocol surface as an Ollama HTTP endpoint, over marshalled callback frames.
 /// </summary>
-public sealed class AiWorkerClient
+public sealed class AiWorkerClient : IAiFrameChannel
 {
     private static readonly JsonSerializerOptions J = new(JsonSerializerDefaults.Web);
     private readonly WebWorkerService _workers;

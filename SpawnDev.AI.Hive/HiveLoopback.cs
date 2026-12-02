@@ -15,11 +15,15 @@ namespace SpawnDev.AI.Hive;
 public sealed class HiveLoopback
 {
     /// <summary>Serves <paramref name="router"/> to <see cref="Client"/> in this process.</summary>
-    public HiveLoopback(AiApiRouter router)
+    public HiveLoopback(AiApiRouter router) : this(HiveAiServerHost.RouterServe(router ?? throw new ArgumentNullException(nameof(router)))) { }
+
+    /// <summary>Serves the server behind <paramref name="server"/> (the browser's SharedWorker, <see cref="AiWorkerClient"/>) to <see cref="Client"/>, its frames relayed.</summary>
+    public HiveLoopback(IAiFrameChannel server) : this(HiveAiServerHost.ChannelServe(server ?? throw new ArgumentNullException(nameof(server)))) { }
+
+    private HiveLoopback(HiveAiServe serve)
     {
-        ArgumentNullException.ThrowIfNull(router);
         HiveAiClient? client = null;
-        var host = new HiveAiServerHost(router, (id, seq, frame, ct) =>
+        var host = new HiveAiServerHost(serve, (id, seq, frame, ct) =>
         {
             client!.OnFrame(id, seq, frame.Span);
             return Task.CompletedTask;

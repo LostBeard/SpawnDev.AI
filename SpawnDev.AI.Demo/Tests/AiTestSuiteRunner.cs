@@ -221,7 +221,7 @@ public static class AiTestSuiteRunner
     /// <summary>True when the query string asks the voice tests to emit their audio (<c>wav=1</c>).</summary>
     public static bool SaveAudioFromLocation() => QueryValue("wav") is "1" or "true";
 
-    private static string? QueryValue(string key)
+    internal static string? QueryValue(string key)
     {
         var js = SpawnJSRuntime.Instance;
         var search = js?.Get<string?>("location.search");

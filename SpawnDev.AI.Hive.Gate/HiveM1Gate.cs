@@ -225,7 +225,7 @@ internal static class HiveM1Gate
     // ---------------------------------------------------------------------------------------------------- publish + browser
 
     /// <summary>Publish SpawnDev.AI.Demo with the hive tests, into its own obj-hive/ and bin-hive/ so the normal build's restore never sees Swarm or RTC.</summary>
-    private static async Task<string?> PublishDemoAsync()
+    internal static async Task<string?> PublishDemoAsync(string folder = "m1-publish")
     {
         var root = AppContext.BaseDirectory;
         while (!string.IsNullOrEmpty(root) && Directory.GetFiles(root, "*.slnx").Length == 0) root = Path.GetDirectoryName(root) ?? "";
@@ -233,7 +233,7 @@ internal static class HiveM1Gate
         if (!File.Exists(demo)) { Console.WriteLine($"SpawnDev.AI.Demo.csproj not found (looked in {demo})"); return null; }
         // Inside the repo's gitignored bin-hive/ (next to the source, so on the source drive), not %TEMP%: on Yoda %TEMP% is C:,
         // which is nearly full, and this publish is rewritten on every run (TJ: no caching on C:).
-        var outDir = Path.Combine(root, "bin-hive", "m1-publish");
+        var outDir = Path.Combine(root, "bin-hive", folder);
         // Clean first (the TestRunner's reason): a republish into the same folder keeps every earlier fingerprinted assembly.
         try { if (Directory.Exists(outDir)) Directory.Delete(outDir, recursive: true); }
         catch (Exception ex) { Console.WriteLine($"  (could not clean {outDir}: {ex.Message})"); }

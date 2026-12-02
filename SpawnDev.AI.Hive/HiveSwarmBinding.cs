@@ -48,16 +48,16 @@ public sealed class HiveSwarmBinding
     private int _closed;
     private long _sentControl, _sentBulk, _received;
 
-    private HiveSwarmBinding(SwarmSession session, AiApiRouter? router, bool connect)
+    private HiveSwarmBinding(SwarmSession session, HiveAiServe? serve, bool connect)
     {
         Session = session;
         // Forward compatibility (Swarm 0.2.5): a type a newer peer added in 0x100-0x1FF is dropped and counted (IgnoredMessages), not a session
         // close. First, so a binding attached to a session that already started fails here with HiveSwarmWire.Reserve's explanation, before
         // any registration (Swarm takes reservations and registrations only before Start).
         HiveSwarmWire.Reserve(session);
-        if (router != null)
+        if (serve != null)
         {
-            Host = new HiveAiServerHost(router, SendFrameAsync);
+            Host = new HiveAiServerHost(serve, SendFrameAsync);
             session.Register(HiveSwarmWire.RequestType, SwarmRole.Worker, OnRequest);
             session.Register(HiveSwarmWire.CancelType, SwarmRole.Worker, OnCancel);
         }
@@ -71,13 +71,22 @@ public sealed class HiveSwarmBinding
     }
 
     /// <summary>Serve this session's requests with <paramref name="router"/> (the peer is a hive client). Call before <see cref="SwarmSession.Start"/> (else <see cref="InvalidOperationException"/>).</summary>
-    public static HiveSwarmBinding Serve(SwarmSession session, AiApiRouter router) => new(session, router ?? throw new ArgumentNullException(nameof(router)), connect: false);
+    public static HiveSwarmBinding Serve(SwarmSession session, AiApiRouter router) => new(session, HiveAiServerHost.RouterServe(router ?? throw new ArgumentNullException(nameof(router))), connect: false);
+
+    /// <summary>
+    /// Serve this session's requests with the server behind <paramref name="server"/>, its answer frames relayed as they come (the browser hive member: the
+    /// SharedWorker's handlers through <see cref="AiWorkerClient"/>; <see cref="AiFrameRelay"/>). Call before <see cref="SwarmSession.Start"/>.
+    /// </summary>
+    public static HiveSwarmBinding Serve(SwarmSession session, IAiFrameChannel server) => new(session, HiveAiServerHost.ChannelServe(server ?? throw new ArgumentNullException(nameof(server))), connect: false);
 
     /// <summary>Call the peer's server over this session (<see cref="Client"/>). Call before <see cref="SwarmSession.Start"/> (else <see cref="InvalidOperationException"/>).</summary>
     public static HiveSwarmBinding Connect(SwarmSession session) => new(session, null, connect: true);
 
     /// <summary>Both: serve the peer's requests and call the peer's server on one session. Call before <see cref="SwarmSession.Start"/> (else <see cref="InvalidOperationException"/>).</summary>
-    public static HiveSwarmBinding ServeAndConnect(SwarmSession session, AiApiRouter router) => new(session, router ?? throw new ArgumentNullException(nameof(router)), connect: true);
+    public static HiveSwarmBinding ServeAndConnect(SwarmSession session, AiApiRouter router) => new(session, HiveAiServerHost.RouterServe(router ?? throw new ArgumentNullException(nameof(router))), connect: true);
+
+    /// <summary>Both, serving with the server behind <paramref name="server"/> (see <see cref="Serve(SwarmSession, IAiFrameChannel)"/>). Call before <see cref="SwarmSession.Start"/>.</summary>
+    public static HiveSwarmBinding ServeAndConnect(SwarmSession session, IAiFrameChannel server) => new(session, HiveAiServerHost.ChannelServe(server ?? throw new ArgumentNullException(nameof(server))), connect: true);
 
     /// <summary>The session.</summary>
     public SwarmSession Session { get; }

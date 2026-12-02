@@ -116,6 +116,17 @@ public sealed class HiveChatRouter
         if (local != null) _local = new HiveChatPeer("self", new HiveLoopback(local).Client);
     }
 
+    /// <summary>
+    /// A hive-mode router whose local server is behind <paramref name="local"/> (the browser hive member: the SharedWorker through <see cref="AiWorkerClient"/>):
+    /// what the placement gives to THIS member is served there, its frames relayed (<see cref="HiveLoopback(IAiFrameChannel)"/>). Otherwise as the other constructor.
+    /// </summary>
+    public HiveChatRouter(HiveNode node, Func<string, AdapterRef?, CancellationToken, Task<HiveSkill>> skillFor, IAiFrameChannel local)
+    {
+        _node = node ?? throw new ArgumentNullException(nameof(node));
+        _skillFor = skillFor ?? throw new ArgumentNullException(nameof(skillFor));
+        _local = new HiveChatPeer("self", new HiveLoopback(local ?? throw new ArgumentNullException(nameof(local))).Client);
+    }
+
     /// <summary>Hive mode: the node the peers come from (null in static mode).</summary>
     public HiveNode? Node => _node;
 

@@ -175,9 +175,8 @@ public sealed class SpawnDevAiHiveHost : IHiveSkillHost, IDisposable
     public static async Task<HiveSkill> SkillAsync(ModelRegistry registry, string model, AdapterRef? adapter = null, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(registry);
-        var mref = new ModelRef(model, adapter == null ? null : new[] { adapter });
-        var fit = await registry.CanFitAsync(mref, ct).ConfigureAwait(false);
-        return new HiveSkill(fit.Id, new[] { new HiveModel(fit.Id, fit.Bytes) }, HiveFitMode.Sum);
+        var fit = await registry.CanFitAsync(HiveHostMapping.ModelRefOf(model, adapter), ct).ConfigureAwait(false);
+        return HiveHostMapping.SkillOf(fit);
     }
 
     /// <summary><see cref="SkillAsync(ModelRegistry, string, AdapterRef?, CancellationToken)"/> on this host's registry.</summary>
@@ -187,34 +186,8 @@ public sealed class SpawnDevAiHiveHost : IHiveSkillHost, IDisposable
     public async Task<HiveHostState> GetStateAsync()
     {
         var st = await _registry.GetStateAsync().ConfigureAwait(false);
-        // LastUsed on the node's monotonic clock (lower = older): the registry's UTC times are relative to the state's AtUtc.
-        long nowMs = Environment.TickCount64;
-        long ToMs(DateTime utc) => nowMs - (long)Math.Max(0, (st.AtUtc - utc).TotalMilliseconds);
-        var assigned = st.Assigned.ToDictionary(a => a.Id, StringComparer.Ordinal);
-        var resident = new List<HiveResidentModel>();
-        foreach (var r in st.Resident)
-        {
-            bool pinned = assigned.TryGetValue(r.Id, out var a) && a.Pinned;
-            // A pin is a lease too; the advert's Leases are the requests in flight (Managed mode leases a request before it queues).
-            int requests = Math.Max(0, r.Leases - (pinned ? 1 : 0));
-            resident.Add(new HiveResidentModel(r.Id, r.Bytes, HiveModelState.Ready, pinned, requests, ToMs(r.LastUsedUtc)));
-        }
-        foreach (var a in st.Assigned)
-        {
-            if (a.State != AiHiveAssignmentState.Loading || resident.Any(r => r.Key == a.Id)) continue;
-            // Counted at the bytes the planner placed it with; a Load this host was not sent (a local LoadAsync) at what its load makes room for.
-            long bytes = _plannedBytes.TryGetValue(a.Id, out var planned) ? planned
-                : (await _registry.CanFitAsync(new ModelRef(a.Model, a.Adapters.Count > 0 ? a.Adapters : null)).ConfigureAwait(false)).Bytes;
-            resident.Add(new HiveResidentModel(a.Id, bytes, HiveModelState.Loading, a.Pinned, 0, nowMs));
-        }
-        var measured = new Dictionary<string, double>(StringComparer.Ordinal);
-        foreach (var r in st.Resident)
-            if (r.Telemetry.TotalMs is double ms && ms > 0) measured[r.Id] = ms / 1000.0;
-        var failed = st.Assigned.Where(a => a.State == AiHiveAssignmentState.Failed).Select(a => a.Id).ToList();
-        return new HiveHostState(Backend, st.BudgetBytes ?? DeviceTotalBytes, resident, st.Cached ?? Array.Empty<string>(),
-            // Finding B: the PEER's queue, every model (one decode gate). Active counts every request from its acquire to its lease end, queued ones included.
-            st.Active, measured, _o.SpeedFactor, _o.PluggedIn, failed,
-            _o.DeviceId, DeviceTotalBytes, DeviceFreeBytes(), SupportsSetBudget: true);
+        return await HiveHostMapping.ToHostStateAsync(st, Backend, DeviceTotalBytes, _o.DeviceId, _o.SpeedFactor, _o.PluggedIn, DeviceFreeBytes(), _plannedBytes,
+            async a => (await _registry.CanFitAsync(HiveHostMapping.ModelRefOf(a)).ConfigureAwait(false)).Bytes).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -250,8 +223,7 @@ public sealed class SpawnDevAiHiveHost : IHiveSkillHost, IDisposable
     private async Task<HiveHostResult> LoadCoreAsync(HiveSkill skill, IReadOnlyList<string> models, IReadOnlyList<string>? mayEvict, IProgress<double>? progress, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(skill);
-        if (skill.FitMode != HiveFitMode.Sum)
-            return new HiveHostResult(HiveAckStatus.Failed, $"SpawnDev.AI holds a skill's models resident together (fit mode Sum), not {skill.FitMode}");
+        if (HiveHostMapping.RefuseFitMode(skill) is { } refused) return refused;
         foreach (var m in skill.Models) _plannedBytes[m.Key] = m.Bytes;
         var keys = (models ?? Array.Empty<string>()).Distinct(StringComparer.Ordinal).ToList();
         bool reported = false;
@@ -259,7 +231,7 @@ public sealed class SpawnDevAiHiveHost : IHiveSkillHost, IDisposable
         {
             // The first stage makes the assignment visible as Loading: the coordinator should see it at once (finding C).
             if (!reported) { reported = true; RaiseChanged(); }
-            progress?.Report(p.Stage switch { "waiting" => 0, "ready" => 1, _ => 0.1 + 0.9 * Math.Clamp(p.Fraction, 0, 1) });
+            progress?.Report(HiveHostMapping.LoadFraction(p));
         });
         try
         {

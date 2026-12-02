@@ -86,11 +86,41 @@ public abstract class AiWireFrameTransport : IAiServerTransport
         return EmitAsync(new AiWireFrame { T = "error", Status = 500, Data = ex.Message });
     }
 
-    /// <summary>The "end" frame: always with <see cref="EndAfterTerminal"/>, otherwise only when no terminal frame ended the response (a stream, or nothing written).</summary>
+    /// <summary>An "end" frame was written (<see cref="EndAsync"/>, or one relayed by <see cref="RelayAsync"/>): the response is over.</summary>
+    public bool Ended { get; private set; }
+
+    /// <summary>
+    /// The "end" frame: always with <see cref="EndAfterTerminal"/>, otherwise only when no terminal frame ended the response (a stream, or nothing written).
+    /// Never a second one: a response that already ended (a relayed "end") is left as it is.
+    /// </summary>
     public Task EndAsync()
     {
-        if (Terminal && !EndAfterTerminal) return Task.CompletedTask;
+        if (Ended || (Terminal && !EndAfterTerminal)) return Task.CompletedTask;
+        Ended = true;
         return EmitAsync(new AiWireFrame { T = "end" });
+    }
+
+    /// <summary>
+    /// Writes a frame another frame transport produced (<see cref="AiFrameRelay"/>: the browser hive member relays the SharedWorker's answer to a
+    /// hive peer), keeping this transport's rules: a json / text / error frame is terminal, a "start" starts a stream, and "end" is
+    /// <see cref="EndAsync"/> (so the worker's "end" after a single terminal frame is dropped in the hive shape, where the terminal frame itself
+    /// ends the response). Nothing is written after a terminal frame in the hive shape, and nothing after "end". The frame object is passed on as
+    /// it is (no copy); its headers are dropped when <see cref="CarryHeaders"/> is false.
+    /// </summary>
+    public Task RelayAsync(AiWireFrame frame)
+    {
+        ArgumentNullException.ThrowIfNull(frame);
+        if (Ended) return Task.CompletedTask;
+        switch (frame.T)
+        {
+            case "end": return EndAsync();
+            case "json" or "text" or "error":
+                if (Terminal && !EndAfterTerminal) return Task.CompletedTask;
+                Terminal = true;
+                break;
+            case "start": StreamStarted = true; break;
+        }
+        return EmitAsync(!CarryHeaders && frame.Headers != null ? frame with { Headers = null } : frame);
     }
 
     /// <summary>

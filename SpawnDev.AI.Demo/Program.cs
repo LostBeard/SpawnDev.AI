@@ -158,6 +158,15 @@ builder.Services.AddSpawnDevAI(options =>
 await builder.Build().RunAsync(async app =>
 {
     if (!JS.IsWindow) return;
+#if SPAWNDEV_AI_HIVE
+    // The hive gate build only (-p:SpawnDevAIHive=true): `?hiveagent=1` makes this tab a browser hive member driven by SpawnDev.AI.Hive.Gate
+    // `hive-browser-test` (Tests/Hive/HiveTabAgent.cs).
+    if (SpawnDev.AI.Demo.Tests.Hive.HiveTabAgent.RequestedFromLocation())
+    {
+        _ = SpawnDev.AI.Demo.Tests.Hive.HiveTabAgent.RunAsync(app.Services);
+        return;
+    }
+#endif
     if (!AiTestSuiteRunner.RequestedFromLocation()) return;
 
     var failed = await AiTestSuiteRunner.RunAllAsync(

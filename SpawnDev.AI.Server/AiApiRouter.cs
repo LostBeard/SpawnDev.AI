@@ -96,7 +96,10 @@ public sealed class AiApiRouter
             case ("POST", "/api/generate"): await ChatRoute(Body(body), t, Protocol.Ollama, tt => RefusalsAsBadRequest(tt, Protocol.Ollama, ttt => ApiGenerate(Body(body), ttt))); return true;
             case ("POST", "/v1/messages"): await ChatRoute(Body(body), t, Protocol.Anthropic, tt => RefusalsAsBadRequest(tt, Protocol.Anthropic, ttt => V1Messages(Body(body), ttt))); return true;
             case ("POST", "/v1/messages/count_tokens"): await ChatRoute(Body(body), t, Protocol.Anthropic, tt => V1CountTokens(Body(body), tt)); return true;
-            case ("GET", "/ai/hive/state"): await t.WriteJsonAsync(200, await _engine.Registry.GetStateAsync(t.Aborted)); return true;
+            // ?cached=0: the in-memory state alone (Cached null), without the provider's cache walk: what a poller that only watches for changes asks for.
+            case ("GET", "/ai/hive/state"):
+                await t.WriteJsonAsync(200, ParseQuery(query).GetValueOrDefault("cached") == "0" ? _engine.Registry.GetState() : await _engine.Registry.GetStateAsync(t.Aborted));
+                return true;
             case ("GET", "/ai/hive/canfit"): await HiveCanFit(query, t); return true;
             case ("POST", _) when path.StartsWith("/ai/hive/", StringComparison.Ordinal): return await HiveRoute(path["/ai/hive/".Length..], Body(body), t);
             case ("POST", "/v1/images/generations") when Images != null: await V1ImagesGenerations(Body(body), t); return true;
@@ -439,6 +442,12 @@ public sealed class AiApiRouter
     /// "needs": [ { "id", "bytes" } ], "dropped": [], "message" }</c> with nothing loaded or dropped (<c>needs</c>: the other idle models that would also have to go, least
     /// recently used first, by assignment id, or by residency key for another kind's; <c>dropped</c> lists drops only when the plan's sizes were wrong); an assignment the
     /// load created is removed again, an existing one is Failed with the reason. An id in <c>mayEvict</c> that is not an assignment of this server is a 400.</item>
+    /// <item>Instead of the model body, <c>{ "id": assignment id }</c> names the model by its assignment id (<see cref="ModelRegistry.ModelRefForAssignmentIdAsync"/>:
+    /// a hive directive's model key), for load, pin, unpin and unload; an id this server could not have is a 400 with <c>"code": "not_an_assignment_id"</c>.</item>
+    /// <item><c>expect</c> <c>{ "ids": [assignment ids], "end": false | true }</c>: announce loads that are about to start (<see cref="ModelRegistry.ExpectLoad"/>), or end the
+    /// announcements (<see cref="ModelRegistry.EndExpectedLoad"/>); answers <c>{ "expected": ids, "end": bool }</c> without the state. The announcement is made synchronously
+    /// when the request is handled, before anything awaits, so a request that reaches this server after it (in channel order: the browser hive member posts it on the
+    /// SharedWorker's port while the Load directive is dispatched, before the directive is acknowledged) waits for the load instead of a 409. Any mode.</item>
     /// <item><c>pin</c> / <c>unpin</c> (model body): hold / drop the lease that keeps it resident under memory pressure.</item>
     /// <item><c>unload</c> (model body): unassign; a model in use drops after its running request.</item>
     /// <item><c>drain</c> <c>{}</c>: refuse new requests (503), answer once the queued and running ones finished (state.drained = true).</item>
@@ -453,6 +462,17 @@ public sealed class AiApiRouter
     private async Task<bool> HiveRoute(string directive, JsonElement req, IAiServerTransport t)
     {
         var registry = _engine.Registry;
+        if (directive == "expect")
+        {
+            // Synchronous up to the announcement: nothing above this line awaits (see the summary).
+            List<string> ids;
+            bool end;
+            try { (ids, end) = ReadExpect(req); }
+            catch (ArgumentException ex) { await t.WriteJsonAsync(400, new { error = ex.Message }); return true; }
+            foreach (var id in ids) { if (end) registry.EndExpectedLoad(id); else registry.ExpectLoad(id); }
+            await t.WriteJsonAsync(200, new { expected = ids, end });
+            return true;
+        }
         try
         {
             string? loaded = null;
@@ -470,13 +490,14 @@ public sealed class AiApiRouter
                     // mayEvict (SpawnDev.Hive M2, PLAN-Hive finding A): only the named assignments may be dropped for this load (SpawnDev.ILGPU.ML 5.8.47's planned
                     // AcquireAsync), never an unconstrained load the planner did not ask for. Absent or null: the residency's own least-recently-used choice, as before.
                     var mayEvict = ReadMayEvict(req);
+                    var toLoad = await ReadModelRefAsync(req, registry, t.Aborted);
                     loaded = mayEvict != null
-                        ? await registry.LoadAsync(ReadModelRef(req), mayEvict, null, t.Aborted)
-                        : await registry.LoadAsync(ReadModelRef(req), null, t.Aborted);
+                        ? await registry.LoadAsync(toLoad, mayEvict, null, t.Aborted)
+                        : await registry.LoadAsync(toLoad, null, t.Aborted);
                     break;
-                case "pin": await registry.PinAsync(ReadModelRef(req), t.Aborted); break;
-                case "unpin": await registry.UnpinAsync(ReadModelRef(req), t.Aborted); break;
-                case "unload": await registry.UnloadAsync(ReadModelRef(req), t.Aborted); break;
+                case "pin": await registry.PinAsync(await ReadModelRefAsync(req, registry, t.Aborted), t.Aborted); break;
+                case "unpin": await registry.UnpinAsync(await ReadModelRefAsync(req, registry, t.Aborted), t.Aborted); break;
+                case "unload": await registry.UnloadAsync(await ReadModelRefAsync(req, registry, t.Aborted), t.Aborted); break;
                 case "drain": await registry.DrainAsync(t.Aborted); break;
                 case "resume": registry.Resume(); break;
                 case "budget": await registry.SetBudgetAsync(ReadBudget(req), t.Aborted); break;
@@ -493,9 +514,33 @@ public sealed class AiApiRouter
             });
         }
         catch (FileNotFoundException ex) { await t.WriteJsonAsync(404, new { error = ex.Message }); }
+        catch (FormatException ex) { await t.WriteJsonAsync(400, new { error = ex.Message, code = "not_an_assignment_id" }); }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or NotSupportedException)
         { await t.WriteJsonAsync(400, new { error = ex.Message }); }
         return true;
+    }
+
+    // A directive's model: { "id": assignment id } (ModelRefForAssignmentIdAsync; FormatException for an id this server could not have), else the model body.
+    private static async Task<ModelRef> ReadModelRefAsync(JsonElement req, ModelRegistry registry, CancellationToken ct)
+    {
+        if (req.ValueKind == JsonValueKind.Object && req.TryGetProperty("id", out var id) && id.ValueKind != JsonValueKind.Null)
+        {
+            if (id.ValueKind != JsonValueKind.String || id.GetString() is not { Length: > 0 } s) throw new ArgumentException("'id' must be a non-empty assignment id string");
+            return await registry.ModelRefForAssignmentIdAsync(s, ct);
+        }
+        return ReadModelRef(req);
+    }
+
+    // The expect body: { "ids": [non-empty strings], "end": bool (default false) }.
+    private static (List<string> Ids, bool End) ReadExpect(JsonElement req)
+    {
+        if (req.ValueKind != JsonValueKind.Object || !req.TryGetProperty("ids", out var arr) || arr.ValueKind != JsonValueKind.Array)
+            throw new ArgumentException("body needs 'ids': an array of assignment ids");
+        var ids = new List<string>();
+        foreach (var e in arr.EnumerateArray())
+            ids.Add(e.ValueKind == JsonValueKind.String && e.GetString() is { Length: > 0 } s ? s : throw new ArgumentException("each 'ids' entry must be a non-empty assignment id string"));
+        bool end = req.TryGetProperty("end", out var en) && en.ValueKind == JsonValueKind.True;
+        return (ids, end);
     }
 
     /// <summary>

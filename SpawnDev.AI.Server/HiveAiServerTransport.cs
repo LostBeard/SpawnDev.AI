@@ -63,15 +63,21 @@ public sealed class HiveAiServerTransport : AiWireFrameTransport
 /// <param name="SendFailure">The channel's send failed (the response could not be finished), else null.</param>
 public sealed record HiveAiServed(Guid RequestId, string Method, string Path, uint FramesSent, bool Cancelled, bool ChannelClosed, Exception? SendFailure);
 
+/// <summary>Serves one hive request onto its frame transport, to the terminal frame (<see cref="HiveAiServerHost"/>'s serving).</summary>
+/// <param name="request">The request.</param>
+/// <param name="t">Its transport (hive shape: the terminal frame ends the response).</param>
+public delegate Task HiveAiServe(HiveAiRequest request, AiWireFrameTransport t);
+
 /// <summary>
-/// Serves a hive peer channel's requests with an <see cref="AiApiRouter"/>: one host per channel. Each request gets a
-/// <see cref="HiveAiServerTransport"/> and goes through the same serving and error mapping as the worker server
-/// (<see cref="AiWireFrameTransport.ServeAsync"/>: an unknown route and a missing model are 404 json frames, any other failure an error frame).
-/// <see cref="Cancel"/> trips one request's Aborted; <see cref="Close"/> (the channel went away) trips every request's.
+/// Serves a hive peer channel's requests: one host per channel. Each request gets a <see cref="HiveAiServerTransport"/> and is served either
+/// by an <see cref="AiApiRouter"/> in this process, through the same serving and error mapping as the worker server
+/// (<see cref="AiWireFrameTransport.ServeAsync"/>: an unknown route and a missing model are 404 json frames, any other failure an error frame),
+/// or by an <see cref="IAiFrameChannel"/> whose frames are relayed (<see cref="AiFrameRelay"/>: the browser hive member, whose router lives in the
+/// SharedWorker). <see cref="Cancel"/> trips one request's Aborted; <see cref="Close"/> (the channel went away) trips every request's.
 /// </summary>
 public sealed class HiveAiServerHost
 {
-    private readonly AiApiRouter _router;
+    private readonly HiveAiServe _serve;
     private readonly Func<Guid, uint, ReadOnlyMemory<byte>, CancellationToken, Task> _send;
     private readonly ConcurrentDictionary<Guid, CancellationTokenSource> _inFlight = new();
     private readonly CancellationTokenSource _closed = new();
@@ -79,10 +85,35 @@ public sealed class HiveAiServerHost
     /// <param name="router">The protocol router (shared with every other transport of this server).</param>
     /// <param name="send">The channel's frame send: (requestId, frameSeq, frame UTF-8, ct); see <see cref="HiveFrameSend"/>.</param>
     public HiveAiServerHost(AiApiRouter router, Func<Guid, uint, ReadOnlyMemory<byte>, CancellationToken, Task> send)
+        : this(RouterServe(router ?? throw new ArgumentNullException(nameof(router))), send) { }
+
+    /// <param name="server">The server the requests go to, its answer frames relayed as they come (<see cref="AiFrameRelay.ServeAsync"/>):
+    /// the browser's SharedWorker through <see cref="AiWorkerClient"/>.</param>
+    /// <param name="send">The channel's frame send: (requestId, frameSeq, frame UTF-8, ct); see <see cref="HiveFrameSend"/>.</param>
+    public HiveAiServerHost(IAiFrameChannel server, Func<Guid, uint, ReadOnlyMemory<byte>, CancellationToken, Task> send)
+        : this(ChannelServe(server ?? throw new ArgumentNullException(nameof(server))), send) { }
+
+    /// <param name="serve">Serves each request onto its transport.</param>
+    /// <param name="send">The channel's frame send: (requestId, frameSeq, frame UTF-8, ct); see <see cref="HiveFrameSend"/>.</param>
+    public HiveAiServerHost(HiveAiServe serve, Func<Guid, uint, ReadOnlyMemory<byte>, CancellationToken, Task> send)
     {
-        _router = router;
-        _send = send;
+        _serve = serve ?? throw new ArgumentNullException(nameof(serve));
+        _send = send ?? throw new ArgumentNullException(nameof(send));
     }
+
+    /// <summary>Serving by a router in this process (<see cref="AiWireFrameTransport.ServeAsync"/>).</summary>
+    public static HiveAiServe RouterServe(AiApiRouter router) => (request, t) => AiWireFrameTransport.ServeAsync(t, () => Task.FromResult(router),
+        request.Method, request.Path, () => AiWireFrameTransport.ParseBody(request.Body));
+
+    /// <summary>
+    /// Serving by relaying another frame server's answer (<see cref="AiFrameRelay.ServeAsync"/>). The body is decoded from its UTF-8 to the string the
+    /// channel takes (the worker's call marshals a string); an empty body is none.
+    /// </summary>
+    public static HiveAiServe ChannelServe(IAiFrameChannel server) => (request, t) => AiFrameRelay.ServeAsync(server, t, request.Method, request.Path,
+        request.Body.IsEmpty ? null : System.Text.Encoding.UTF8.GetString(request.Body.Span));
+
+    /// <summary>Raised before each request is served (on the serving task, after it was registered): diagnostics and gates.</summary>
+    public event Action<HiveAiRequest>? Serving;
 
     /// <summary>Carry response headers in the frames (default true); false is the red-check of the "h" field.</summary>
     public bool CarryHeaders { get; set; } = true;
@@ -125,12 +156,12 @@ public sealed class HiveAiServerHost
         Exception? sendFailure = null;
         try
         {
-            await AiWireFrameTransport.ServeAsync(t, () => Task.FromResult(_router), request.Method, request.Path,
-                () => AiWireFrameTransport.ParseBody(request.Body)).ConfigureAwait(false);
+            Serving?.Invoke(request);
+            await _serve(request, t).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            // Only the channel's own send failing gets here (ServeAsync turns every request failure into a frame).
+            // Only the channel's own send failing gets here (both serves turn every request failure into a frame).
             sendFailure = ex;
         }
         finally

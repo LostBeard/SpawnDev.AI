@@ -31,6 +31,12 @@
 //                [--models a,b] [--key-dir d]   one serving peer process for hive-m2-remote; dies on its die file, stops on the run's stop file. GPU.
 //   hive-tracker [--listen ip] [--port n]       the WebTorrent-protocol tracker (default 127.0.0.1:5590) for a dry run on one machine.
 //
+//   hive-browser-unit [model]                   the browser hive member's adapter (SpawnDevAiWorkerHiveHost) against a fake worker, and the worker's /ai/hive
+//                                               routes and the frame relay against the real router over a CPU registry (HiveBrowserUnit.cs). Nothing loads, no GPU.
+//   hive-browser-test [model] [--port n] [--headed] [--red priority|newkey|relay] [--keep-profile]   the BROWSER hive member (HiveBrowserGate.cs): a desktop
+//                                               coordinator here, the published demo's tabs in installed Chrome (BrowserHiveMember over the SharedWorker): placement
+//                                               on the browser, the relay, a non-leader's direct path, the leader handover. Loads a model in the browser: GPU. -c Release.
+//
 // Exit code = failures.
 
 // A gate never dies silently: an exception that escapes a gate, or one thrown on a background thread (e.g. an RTC library callback), is
@@ -103,6 +109,16 @@ try
     if (args.Length > 0 && args[0] == "hive-tracker")
     {
         Environment.ExitCode = await HiveMultiMachine.TrackerAsync(args);
+        return;
+    }
+    if (args.Length > 0 && args[0] == "hive-browser-test")
+    {
+        Environment.ExitCode = await HiveBrowserGate.RunAsync(args);
+        return;
+    }
+    if (args.Length > 0 && args[0] == "hive-browser-unit")
+    {
+        Environment.ExitCode = await HiveBrowserUnit.RunAsync(args);
         return;
     }
     if (args.Length > 0 && args[0] == "hive-m1-test")
