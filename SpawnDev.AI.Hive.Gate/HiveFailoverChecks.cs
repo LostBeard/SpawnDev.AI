@@ -578,6 +578,11 @@ internal static class HiveFailoverChecks
             Exception? e2 = null;
             try { await call2.WaitAsync(TimeSpan.FromSeconds(30)); } catch (Exception ex) { e2 = ex; }
             var rd = await d.NextAsync(TimeSpan.FromSeconds(1));
+            // Diagnostics for the intermittent 30 s hang (2026-12-02, 3 of 7 runs on Swarm 0.3.9, 1 of 6 on 0.3.8): did C's sessions close at all?
+            Console.WriteLine($"  [diag] after {clock.ElapsedMilliseconds} ms: client-side session closed {c.Pair.B.Closed.IsCompleted} " +
+                $"({(c.Pair.B.Closed.IsCompleted ? c.Pair.B.Closed.Result.ToString() : "-")} {c.Pair.B.CloseDetail}), server-side session closed " +
+                $"{c.Pair.A.Closed.IsCompleted} ({(c.Pair.A.Closed.IsCompleted ? c.Pair.A.Closed.Result.ToString() : "-")}), client IsClosed {c.Client.IsClosed}, " +
+                $"pcB state {c.Pair.PcB.ConnectionState}");
             Check(e2 is OperationCanceledException && rd == null,
                 $"unit: cancelled right after the crash, before detection: OperationCanceledException once the session closes ({clock.ElapsedMilliseconds} ms), nothing goes to D ({e2?.GetType().Name})");
         }

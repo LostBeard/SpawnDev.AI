@@ -182,11 +182,11 @@ public sealed class BrowserHiveMember : IAsyncDisposable
                 KeepRegistry = w => _store.PutAsync(RegistryName, w),
                 KeepTrustState = s => _store.PutAsync(TrustName, s),
                 OnSession = OnSession,
+                // The node is observed before it starts (Hive 0.3.5's OnNode): every Load, even one dispatched in the membership's first
+                // moments, is announced to the worker before it is acknowledged, so a request routed right after it waits instead of a 409.
+                OnNode = host.Observe,
             };
             var member = await HiveMember.StartAsync(_crypto, membership, host, memberOptions).ConfigureAwait(false);
-            // A Load dispatched before this line is not announced to the worker (HiveMember builds the node inside StartAsync): a request routed in
-            // that gap may meet a 409, which the router reports as stale and the coordinator re-plans. Only the first moments of a membership.
-            host.Observe(member.Node);
             var chat = new HiveChatRouter(member.Node, (m, a, ct) => SpawnDevAiWorkerHiveHost.SkillAsync(_worker, m, a, ct), _worker);
             List<HiveSwarmBinding> early;
             lock (_lock)
