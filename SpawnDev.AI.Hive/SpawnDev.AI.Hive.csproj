@@ -40,7 +40,7 @@
 
 	<ItemGroup>
 		<!-- PackageReference only (never a ProjectReference to the Swarm repo). -->
-		<PackageReference Include="SpawnDev.Swarm" Version="0.3.7" />
+		<PackageReference Include="SpawnDev.Swarm" Version="0.3.8" />
 		<!-- Pinned: Swarm's handshake needs RTC's verified DTLS fingerprint API, first in 2.5.0; 2.5.3 brings
 		     SpawnDev.SIPSorcery 10.0.14. Keep this equal to the version Swarm was built against (Swarm 0.2.10's nuspec: RTC 2.5.3, SpawnJS.Cryptography 2.2.0). -->
 		<PackageReference Include="SpawnDev.RTC" Version="2.5.12" />
