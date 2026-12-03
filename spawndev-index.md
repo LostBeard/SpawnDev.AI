@@ -106,7 +106,7 @@ Repo: https://github.com/LostBeard/Anaglyphohol - full README + CHANGELOG availa
 ## anaglyphohol-chrome-web-store
 A documented record of a Chrome Web Store review dispute over Anaglyphohol, a free open source WebAssembly extension. Resolved October 14, 2026: Google reinstated it. Install steps and every email.
 
-A documented record of a Chrome Web Store review dispute over a free, open source WebAssembly browser extension. **Resolved October 14, 2026: Google reinstated Anaglyphohol 4.0.0 and it is live on the store.**  [Anaglyphohol](https://github.com/LostBeard/AnaglyphoholV2) turns the videos and images on web pages into 3D as you browse. It is free on every site, has no account, no ads, no tracking, and sends nothing anywhere: the depth AI runs on your own graphics card. The full source is public.  Version 4.0.0 was submitted to the Chrome Web Store in October 2026. It was rejected twice and two ap...
+A documented record of a Chrome Web Store review dispute over a free, open source WebAssembly browser extension. **Resolved October 14, 2026: Google reinstated Anaglyphohol 4.0.0 and it is live on the store.**  **December 2, 2026: the first update after that, 4.0.2, was rejected for the same reason.** Same permissions, used the same way, as the 4.0.0 build Google reinstated. An appeal is pending. See [December 2026](#december-2026-the-same-rejection-for-an-update).  [Anaglyphohol](https://github.com/LostBeard/AnaglyphoholV2) turns the videos and images on web pages into 3D as you browse. It is...
 
 Repo: https://github.com/LostBeard/anaglyphohol-chrome-web-store - full README + CHANGELOG available via github_lookup.
 
