@@ -302,6 +302,8 @@ Repo: https://github.com/LostBeard/SpawnDev.Bink - full README + CHANGELOG avail
 ## SpawnDev.Blazor.BootRecovery
 Temporary fix for dotnet/runtime#135090: Blazor WebAssembly apps stuck on a cached boot-file error (503/404) recover on the next load. Add the package, no code changes.
 
+**A temporary fix for [dotnet/runtime#135090](https://github.com/dotnet/runtime/issues/135090): a Blazor WebAssembly app whose browser cached an error for one of its boot files never starts again, not even after a hard reload.** Add the package and the app recovers on the next load. No code changes.  ``` dotnet add package SpawnDev.Blazor.BootRecovery ```  [Demo](https://lostbeard.github.io/SpawnDev.Blazor.BootRecovery/)   The .NET WebAssembly loader fetches every fingerprinted boot file (the assemblies, `dotnet.native.wasm`, ICU data) with `fetch(url, { cache: "force-cache", integrity })`. `f...
+
 Repo: https://github.com/LostBeard/SpawnDev.Blazor.BootRecovery - full README + CHANGELOG available via github_lookup.
 
 ## SpawnDev.Blazor.QRCodeRenderer
