@@ -16,7 +16,7 @@
 
 	<ItemGroup>
 		<!-- Same as ServerHost: the newest ILGPU, not the floor SpawnDev.ILGPU.ML asks for. -->
-		<PackageReference Include="SpawnDev.ILGPU" Version="5.4.67" />
+		<PackageReference Include="SpawnDev.ILGPU" Version="5.4.69" />
 	</ItemGroup>
 
 	<!-- hive-m1-test (HiveM1Gate.cs): this process is the desktop hive host, and it also serves the published demo, the WebTorrent-protocol tracker
