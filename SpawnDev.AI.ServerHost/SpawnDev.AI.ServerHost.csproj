@@ -13,7 +13,7 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<PackageReference Include="SpawnDev.ILGPU" Version="5.4.63" />
+		<PackageReference Include="SpawnDev.ILGPU" Version="5.4.67" />
 	</ItemGroup>
 
 </Project>
