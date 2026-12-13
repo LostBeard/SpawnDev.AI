@@ -106,7 +106,7 @@ Repo: https://github.com/LostBeard/Anaglyphohol - full README + CHANGELOG availa
 ## anaglyphohol-chrome-web-store
 A documented record of a Chrome Web Store review dispute over Anaglyphohol, a free open source WebAssembly extension. Resolved October 14, 2026: Google reinstated it. Install steps and every email.
 
-A documented record of a Chrome Web Store review dispute over a free, open source WebAssembly browser extension. **Resolved October 14, 2026: Google reinstated Anaglyphohol 4.0.0 and it is live on the store.**  **December 2, 2026: the first update after that, 4.0.2, was rejected for the same reason.** Same permissions, used the same way, as the 4.0.0 build Google reinstated. The developer's appeal that day was sent as an email reply to the rejection notice, not through the Appeal button in the Developer Dashboard that the notice asks appeals to use, so it most likely never reached a reviewer: ...
+A documented record of a Chrome Web Store review dispute over a free, open source WebAssembly browser extension. **Resolved October 14, 2026: Google reinstated Anaglyphohol 4.0.0.** **December 13, 2026: Google published 4.0.3, the current version, and it is live on the store.** Microsoft Edge Add-ons published 4.0.3 on December 12.  **December 2, 2026: the first update after the reinstatement, 4.0.2, was rejected for the same reason.** Same permissions, used the same way, as the 4.0.0 build Google reinstated. The developer's appeal that day was sent as an email reply to the rejection notice, n...
 
 Repo: https://github.com/LostBeard/anaglyphohol-chrome-web-store - full README + CHANGELOG available via github_lookup.
 
