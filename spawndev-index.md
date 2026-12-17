@@ -42,7 +42,6 @@ file, call github_lookup with its repo name (and optional path).
 - **SpawnDev.Codecs** (LostBeard/SpawnDev.Codecs) - Pure-.NET, ILGPU-accelerated, patent-clean audio, video, image and data codecs (Opus, VP8/9, AV1, FLAC, Vorbis). Runs on every ILGPU backend - CUDA, OpenCL, CPU, WebGPU, WebGL, Wasm. Desktop and Blazor WebAssembly.
 - **SpawnDev.com** (LostBeard/SpawnDev.com) - Issues repo for SpawnDev.com
 - **SpawnDev.Cronos** (LostBeard/SpawnDev.Cronos) - A cron based timer for .Net
-- **SpawnDev.EBML** (LostBeard/SpawnDev.EBML) - An extendable .Net library for reading and writing Extensible Binary Meta Language (aka EBML) documents. Includes schema for Matroska and WebM.
 
 ## Apps and projects built with SpawnDev
 Real applications that use the SpawnDev libraries (and show off what they can do).
@@ -529,11 +528,4 @@ A cron based timer for .Net
 **SpawnDev.Cronos** is a Timer that is set using [cron](https://en.wikipedia.org/wiki/Cron) notation. Cron notation is parsed using the [Cronos](https://github.com/HangfireIO/Cronos) library by [HangfireIO](https://github.com/HangfireIO).   ```bash dotnet add package SpawnDev.Cronos ```   ```csharp using SpawnDev.Cronos;  // Create a timer that fires every 5 minutes var timer = new CronTimer("*/5 * * * *"); timer.Elapsed += (sender, e) => Console.WriteLine($"Fired at {DateTime.Now}"); timer.Start();  // Standard cron notation: // ┌───────────── minute (0-59) // │ ┌───────────── hour (0-23) // ...
 
 Repo: https://github.com/LostBeard/SpawnDev.Cronos - full README + CHANGELOG available via github_lookup.
-
-## SpawnDev.EBML
-An extendable .Net library for reading and writing Extensible Binary Meta Language (aka EBML) documents. Includes schema for Matroska and WebM.
-
-An extensible .NET library for reading, editing, and writing Extensible Binary Meta Language (EBML) documents — the container format family that underlies Matroska (`.mkv`) and WebM. Schemas for `ebml`, `matroska`, and `webm` ship in the box; custom schemas can be loaded via `ParseSchemas(xml)`.  Targets: `net10.0`, `net9.0`, `net8.0`.   [Blazor EBML Editor](https://lostbeard.github.io/SpawnDev.EBML/)   The original motivation: when Chrome's MediaRecorder produces a WebM stream from JavaScript, the resulting container is missing the `Duration` element. Players can still read it, but every seek...
-
-Repo: https://github.com/LostBeard/SpawnDev.EBML - full README + CHANGELOG available via github_lookup.
 
