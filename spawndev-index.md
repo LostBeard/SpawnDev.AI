@@ -41,7 +41,6 @@ file, call github_lookup with its repo name (and optional path).
 - **SpawnDev.BlazorJS.WebWorkers** (LostBeard/SpawnDev.BlazorJS.WebWorkers) - Easily call Services in separate threads with WebWorkers and SharedWebWorkers. Run Blazor WASM in the ServiceWorker.
 - **SpawnDev.Codecs** (LostBeard/SpawnDev.Codecs) - Pure-.NET, ILGPU-accelerated, patent-clean audio, video, image and data codecs (Opus, VP8/9, AV1, FLAC, Vorbis). Runs on every ILGPU backend - CUDA, OpenCL, CPU, WebGPU, WebGL, Wasm. Desktop and Blazor WebAssembly.
 - **SpawnDev.com** (LostBeard/SpawnDev.com) - Issues repo for SpawnDev.com
-- **SpawnDev.Cronos** (LostBeard/SpawnDev.Cronos) - A cron based timer for .Net
 
 ## Apps and projects built with SpawnDev
 Real applications that use the SpawnDev libraries (and show off what they can do).
@@ -60,6 +59,7 @@ Real applications that use the SpawnDev libraries (and show off what they can do
 - **BlazorWebApp10** (LostBeard/BlazorWebApp10) - Testing SpawnDev.BlazorJS.WebWorkers in Blazor Web App .Net 10
 - **BlazorWebAppSIMDDetectExample** (LostBeard/BlazorWebAppSIMDDetectExample) - This .Net 8 Blazor Web App project demonstrates a way of detecting SIMD support and using it if available.
 - **BlockBenchSkinFixer** (LostBeard/BlockBenchSkinFixer) - Simple tool to convert 24bpp PNG Minecraft skins exported by BlockBench to 32bpp PNG Minecraft skins so they work in Minecraft Bedrock.
+- **BrainSpawn** (LostBeard/BrainSpawn) - Run, serve, train and share AI models on your own devices. One app, in a browser tab or on the desktop. C#, no Python.
 - **claude-crew** (LostBeard/claude-crew) - Configure Claude Code to actually use what you're paying for. Bat files that fix the silent effort downgrade for Max 20x subscribers, with mitmproxy verification proving they work.
 - **DayZServerRunner** (LostBeard/DayZServerRunner) - DayZ server manager for Windows and Linux
 - **free-your-data** (LostBeard/free-your-data) - Tools and articles for escaping Google Photos, Drive, and other cloud data hostage situations
@@ -180,6 +180,13 @@ Simple tool to convert 24bpp PNG Minecraft skins exported by BlockBench to 32bpp
 Simple tool to convert 24bpp PNG Minecraft skins exported by BlockBench to 32bpp PNG Minecraft skins so they work in Minecraft Bedrock.
 
 Repo: https://github.com/LostBeard/BlockBenchSkinFixer - full README + CHANGELOG available via github_lookup.
+
+## BrainSpawn
+Run, serve, train and share AI models on your own devices. One app, in a browser tab or on the desktop. C#, no Python.
+
+Run, serve, train and share AI models on your own devices. One app, in a browser tab or on the desktop.  > **Status: just started.** There is no chat yet. What exists is the app itself, in the browser and on the Windows desktop, and a > [device check](https://brain.spawndev.com/#/device) that shows what a phone, tablet, headset or PC can do for it. The plan is in [Plans/PLAN-BrainSpawn.md](Plans/PLAN-BrainSpawn.md).   - **In a browser:** [brain.spawndev.com](https://brain.spawndev.com). Nothing to install. - **Windows 10 and 11:** download [the installer](https://github.com/LostBeard/BrainSpaw...
+
+Repo: https://github.com/LostBeard/BrainSpawn - full README + CHANGELOG available via github_lookup.
 
 ## claude-crew
 Configure Claude Code to actually use what you're paying for. Bat files that fix the silent effort downgrade for Max 20x subscribers, with mitmproxy verification proving they work.
@@ -521,11 +528,4 @@ Issues repo for SpawnDev.com
 Issues repo for [SpawnDev.com](https://www.spawndev.com/)  SpawnDev.com is a Blazor WebAssembly web desktop built to test and demonstrate web browser APIs.
 
 Repo: https://github.com/LostBeard/SpawnDev.com - full README + CHANGELOG available via github_lookup.
-
-## SpawnDev.Cronos
-A cron based timer for .Net
-
-**SpawnDev.Cronos** is a Timer that is set using [cron](https://en.wikipedia.org/wiki/Cron) notation. Cron notation is parsed using the [Cronos](https://github.com/HangfireIO/Cronos) library by [HangfireIO](https://github.com/HangfireIO).   ```bash dotnet add package SpawnDev.Cronos ```   ```csharp using SpawnDev.Cronos;  // Create a timer that fires every 5 minutes var timer = new CronTimer("*/5 * * * *"); timer.Elapsed += (sender, e) => Console.WriteLine($"Fired at {DateTime.Now}"); timer.Start();  // Standard cron notation: // ┌───────────── minute (0-59) // │ ┌───────────── hour (0-23) // ...
-
-Repo: https://github.com/LostBeard/SpawnDev.Cronos - full README + CHANGELOG available via github_lookup.
 
