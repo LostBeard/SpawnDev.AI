@@ -90,7 +90,7 @@ public sealed class LocalModelProvider(Func<IReadOnlyList<LocalModel>> find) : I
     private IReadOnlyList<LocalModel> _models = [];
     private long _asked = long.MinValue;
 
-    /// <summary>How long a look at the disk counts. A model is looked up for every request.</summary>
+    /// <summary>How long a look at the disk counts. A model is looked up for every request. Zero: looks every time.</summary>
     public TimeSpan Fresh { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>Which decoder a loaded model uses (see <see cref="OllamaCacheModelProvider.Engine"/>).</summary>
@@ -103,7 +103,7 @@ public sealed class LocalModelProvider(Func<IReadOnlyList<LocalModel>> find) : I
         {
             lock (_lock)
             {
-                if (_asked == long.MinValue || Environment.TickCount64 - _asked > Fresh.TotalMilliseconds) (_models, _asked) = (find(), Environment.TickCount64);
+                if (_asked == long.MinValue || Environment.TickCount64 - _asked >= Fresh.TotalMilliseconds) (_models, _asked) = (find(), Environment.TickCount64);
                 return _models;
             }
         }
