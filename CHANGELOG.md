@@ -30,6 +30,10 @@ What the browser hive member needed from the server (SpawnDev.AI.Hive itself is 
     a model that does not load is an error status too and no longer an event in a 200.
   - `/v1/messages/count_tokens` left out the tools, most of Claude Code's prompt.
   - Text blocks of one message were joined without a break.
+- `ModelRegistry.ContextLengthFor`: a context length per model, for a host that gives each one what its chip has room for. The cache is allocated in full at the load:
+  Qwen3 0.6B holds 979 MB with 2,048 tokens, 1,214 MB with 4,096 and 1,684 MB with 8,192, at the same speed (GeForce 940MX, CUDA). `/api/ps` says the real length.
+- `AiChatEngine.DefaultOutputTokens` (512, as before): how long an answer gets when the request sets no limit. `num_predict` -1 and -2 ("until it is done") now
+  go to the server's own cap; they were taken for "no limit given" and ended at 512.
 - `/ai/hive/*`: `{ "id": assignment id }` bodies for load / pin / unpin / unload (400 `not_an_assignment_id` for an unknown one),
   POST `/ai/hive/expect { ids, end }` (announce a Load before it is acknowledged, so a request routed in the gap waits instead of a 409),
   GET `/ai/hive/state?cached=0` (in-memory only, for a poll).

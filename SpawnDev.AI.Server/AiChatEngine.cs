@@ -22,6 +22,10 @@ public sealed class AiChatEngine : IAiChatService
     /// (Claude CLI: 32000) that a small local model would ramble into. Requests are clamped to this.</summary>
     public int MaxOutputTokens { get; set; } = 1024;
 
+    /// <summary>How long an answer may get when the request sets no limit (within <see cref="MaxOutputTokens"/>). OpenAI and Ollama then let a model finish, which a very
+    /// small one may never do; a host with better models raises this.</summary>
+    public int DefaultOutputTokens { get; set; } = 512;
+
     /// <summary>Optional perf-log sink: one line per generation (prompt/reused/prefill/decode split).</summary>
     public Action<string>? PerfLog { get; set; }
 
