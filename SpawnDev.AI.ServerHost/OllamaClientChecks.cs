@@ -227,6 +227,23 @@ internal static class OllamaClientChecks
         }
         router.StreamPulse = TimeSpan.FromSeconds(10);
 
+        // A program that passes tools and asks for a stream gets one. It was a JSON body, of which OpenAI's own library (2.15.0) reads nothing: no text, no call, no error.
+        // The call itself needs a model that can make one; here is what surrounds it. The token counts come when they are asked for, as that library always does.
+        object[] offered = [new { type = "function", function = new { name = "look", description = "Looks at a place", parameters = new { type = "object", properties = new { place = new { type = "string" } } } } }];
+        foreach (bool counts in new[] { true, false })
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/chat/completions") { Content = new StringContent(JsonSerializer.Serialize(new
+                { model = Toy, max_tokens = 12, temperature = 0, stream = true, stream_options = new { include_usage = counts }, tools = offered, messages = new[] { new { role = "user", content = "Once upon a time" } } }), Encoding.UTF8, "application/json") };
+            using var answer = await client.SendAsync(request);
+            var events = (await answer.Content.ReadAsStringAsync()).Split("\n\n", StringSplitOptions.RemoveEmptyEntries).Where(e => e.StartsWith("data: ")).Select(e => e["data: ".Length..]).ToArray();
+            var chunks = events.Where(e => e[0] == '{').Select(e => JsonDocument.Parse(e).RootElement).ToArray();
+            var choices = chunks.SelectMany(c => c.GetProperty("choices").EnumerateArray()).ToArray();
+            string said = string.Concat(choices.Select(c => c.GetProperty("delta").TryGetProperty("content", out var piece) ? piece.GetString() : ""));
+            int? total = chunks.Length > 0 && chunks[^1].TryGetProperty("usage", out var u) && chunks[^1].GetProperty("choices").GetArrayLength() == 0 ? u.GetProperty("completion_tokens").GetInt32() : null;
+            Check(answer.Content.Headers.ContentType?.MediaType == "text/event-stream" && said.Length > 0 && choices[^1].GetProperty("finish_reason").GetString() == "length" && events[^1] == "[DONE]" && total == (counts ? 12 : null),
+                $"/v1/chat/completions, a stream with tools: {answer.Content.Headers.ContentType?.MediaType}, {chunks.Length} chunks, usage {(total is { } n ? n : "not sent")}, \"{said}\"");
+        }
+
         // What the server adds itself can be too much as well.
         engine.Tools = new();
         engine.Tools.Register(new LongTool());
