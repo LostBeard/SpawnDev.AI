@@ -1,9 +1,9 @@
 namespace SpawnDev.AI.Server;
 
 /// <summary>
-/// Writes a sign of life into a stream that has been silent for a while: reading a long prompt takes minutes on a weak chip, tool markup is held back until it is
-/// complete, and a client that hears nothing hangs up (Claude Code did, 2026-12-23, and asked the same question again). One write at a time: the sign comes from a
-/// timer, everything else from the generation.
+/// Writes a sign of life into a stream that has been silent for a while: reading a long prompt takes minutes on a weak chip, and tool markup is held back until it is
+/// complete. MEASURED with Claude Code 2.1.357 (2026-12-23, stand-in servers): it gives up a silent stream after 300 s and asks again; with a ping every 10 s it waits
+/// 610 s, and then gives up all the same (its API_TIMEOUT_MS changes neither). One write at a time: the sign comes from a timer, everything else from the generation.
 /// </summary>
 internal sealed class PulsingTransport : IAiServerTransport, IAsyncDisposable
 {
