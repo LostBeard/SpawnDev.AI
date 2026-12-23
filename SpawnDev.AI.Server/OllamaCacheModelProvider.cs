@@ -106,33 +106,10 @@ public sealed class OllamaCacheModelProvider : IAiModelProvider
     {
         var meta = _store.Resolve(name)
             ?? throw new FileNotFoundException($"Model '{name}' is not in the Ollama cache.");
-        // The generator owns this stream on either engine (ownsStream): the session engine reads weights from it on demand.
-        var fs = new FileStream(meta.GgufPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, useAsync: true);
-        GgufGenerator gen; GGUFModel gguf; SentencePieceTokenizer tok;
-        try
-        {
-            gguf = await GGUFParser.ParseHeaderAsync(fs, ct).ConfigureAwait(false);
-            tok = SentencePieceTokenizer.FromGGUF(gguf)
-                ?? throw new InvalidOperationException($"'{meta.Name}' has no SentencePiece tokenizer metadata.");
-            int ctxCap = gguf.ContextLength > 0 ? Math.Min((int)gguf.ContextLength, maxSeqLen) : maxSeqLen;
-            if (FastInt8Decode is bool int8)
-                SpawnDev.ILGPU.ML.Kernels.FusedDequantMatMul.Int8ActGemv = int8;
-            gen = await GgufGenerator.CreateAsync(accelerator, fs, ctxCap, model: gguf, engine: Engine, ownsStream: true, ct: ct, lora: lora).ConfigureAwait(false);
-        }
-        catch { fs.Dispose(); throw; }
-        gen.EnableWebGPUDecodeCapture = enableWebGPUDecodeCapture;
-        Console.WriteLine($"[SpawnDev.AI] {meta.Name}: decoding with {gen.Engine}{(gen.EngineReason.Length > 0 ? " (" + gen.EngineReason + ")" : "")}");
-        return new LoadedModel
-        {
-            Info = new AiModelInfo(meta.Name, meta.GgufSize,
-                string.IsNullOrEmpty(gguf.Architecture) ? "gguf" : gguf.Architecture,
-                QuantOf(meta.Name), gguf.ContextLength, Capabilities(meta)),
-            Gguf = gguf,
-            Session = gen.Engine == GgufEngine.Generator ? gen.Session : null,
-            Generator = gen,
-            Tokenizer = tok,
-            Format = ChatTemplates.DetectChatFormat(gguf),
-        };
+        if (FastInt8Decode is bool int8)
+            SpawnDev.ILGPU.ML.Kernels.FusedDequantMatMul.Int8ActGemv = int8;
+        return await GgufFiles.LoadAsync(meta.GgufPath, new AiModelInfo(meta.Name, meta.GgufSize, "gguf", QuantOf(meta.Name), 0, Capabilities(meta)), accelerator, maxSeqLen,
+            enableWebGPUDecodeCapture, Engine, lora, ct).ConfigureAwait(false);
     }
 
     private static IReadOnlyList<string> Capabilities(OllamaModel m)

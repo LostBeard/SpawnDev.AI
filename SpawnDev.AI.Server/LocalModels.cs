@@ -1,0 +1,196 @@
+using System.Text.RegularExpressions;
+using ILGPU.Runtime;
+using SpawnDev.ILGPU.ML.GGUF;
+using SpawnDev.ILGPU.ML.Pipelines;
+using SpawnDev.ILGPU.ML.Preprocessing;
+
+namespace SpawnDev.AI.Server;
+
+/// <summary>A GGUF file on this disk that another program downloaded.</summary>
+/// <param name="Name">What clients ask for. From Ollama's folder its own name (<c>qwen3:4b</c>); from a folder laid out like Hugging Face the name Ollama gives such a
+/// file (<c>hf.co/Qwen/Qwen3-4B-GGUF:Q4_K_M</c>); from any other folder the file's name without its ending.</param>
+/// <param name="Path">The file. It is read where it lies, never copied, changed or deleted.</param>
+/// <param name="Owner">Whose folder it is: "Ollama", "LM Studio", "Hugging Face", or the folder itself.</param>
+public sealed record LocalModel(string Name, string Path, long SizeBytes, DateTime ModifiedUtc, string Owner)
+{
+    /// <summary>sha256 of the manifest for a model of Ollama's, as Ollama shows it. Null when nobody recorded one.</summary>
+    public string? Digest { get; init; }
+    /// <summary>The model's own sampling defaults (Ollama's "params" layer).</summary>
+    public string? DefaultOptionsJson { get; init; }
+}
+
+/// <summary>Finds the models that other programs keep on this computer. Only names and sizes are read, no file is opened except Ollama's small manifests.</summary>
+public static partial class LocalModels
+{
+    /// <summary>All three programs' folders, where they are by default or where the programs' own variables say. A folder that is not there has none.</summary>
+    public static IReadOnlyList<LocalModel> FindAll() => [.. FindOllama(), .. FindLmStudio(), .. FindHuggingFace()];
+
+    /// <param name="root">Default: <see cref="OllamaModelStore.DefaultRoot"/> (<c>OLLAMA_MODELS</c>, or <c>.ollama/models</c> in the user's folder).</param>
+    public static IReadOnlyList<LocalModel> FindOllama(string? root = null) => [.. new OllamaModelStore(root).List()
+        .Select(m => new LocalModel(m.Name, m.GgufPath, m.GgufSize, m.ModifiedUtc, "Ollama") { Digest = m.ManifestDigest, DefaultOptionsJson = m.ParamsJson })];
+
+    /// <summary>LM Studio's folder: <c>owner/repo/file.gguf</c>.</summary>
+    /// <param name="root">Default: <c>.lmstudio/models</c> in the user's folder, or the older <c>.cache/lm-studio/models</c>.</param>
+    public static IReadOnlyList<LocalModel> FindLmStudio(string? root = null)
+    {
+        root ??= new[] { InHome(".lmstudio", "models"), InHome(".cache", "lm-studio", "models") }.FirstOrDefault(Directory.Exists);
+        if (root == null) return [];
+        return Files(root, "LM Studio", file => System.IO.Path.GetRelativePath(root, file).Split(System.IO.Path.DirectorySeparatorChar) is [var owner, var repo, _] ? $"{owner}/{repo}" : null);
+    }
+
+    /// <summary>Hugging Face's cache: <c>models--owner--repo/snapshots/revision/file.gguf</c>. Of several revisions of a file the newest counts.</summary>
+    /// <param name="root">Default: <c>HF_HUB_CACHE</c>, <c>HF_HOME/hub</c>, or <c>.cache/huggingface/hub</c> in the user's folder.</param>
+    public static IReadOnlyList<LocalModel> FindHuggingFace(string? root = null)
+    {
+        root ??= Variable("HF_HUB_CACHE") ?? (Variable("HF_HOME") is { } home ? System.IO.Path.Combine(home, "hub") : InHome(".cache", "huggingface", "hub"));
+        return Files(root, "Hugging Face", file => System.IO.Path.GetRelativePath(root, file).Split(System.IO.Path.DirectorySeparatorChar) is [var repo, "snapshots", _, ..]
+            && repo.Split("--") is ["models", var owner, .. var name] && name.Length > 0 ? $"{owner}/{string.Join("--", name)}" : null);
+    }
+
+    /// <summary>Any folder with GGUF files, its subfolders included.</summary>
+    public static IReadOnlyList<LocalModel> FindFolder(string root) => Files(root, root, _ => null);
+
+    private static List<LocalModel> Files(string root, string owner, Func<string, string?> repoOf)
+    {
+        var found = new Dictionary<string, LocalModel>(StringComparer.OrdinalIgnoreCase);
+        if (!Directory.Exists(root)) return [];
+        // A folder we may not read is somebody else's business; the others still count. Hugging Face's cache links to its blobs, so links are followed for files, not for folders.
+        var all = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = 0, MaxRecursionDepth = 8 };
+        foreach (var path in Directory.EnumerateFiles(root, "*.gguf", all))
+        {
+            var file = System.IO.Path.GetFileNameWithoutExtension(path);
+            // Not models by themselves: the part of a vision model that reads pictures, and a model cut into several files (which the engine does not read).
+            if (file.Contains("mmproj", StringComparison.OrdinalIgnoreCase) || PartOfSeveral().IsMatch(file)) continue;
+            FileInfo info;
+            try { info = new FileInfo(path); if (info.LinkTarget != null) info = info.ResolveLinkTarget(true) as FileInfo ?? info; if (!info.Exists || info.Length == 0) continue; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
+            var name = repoOf(path) is { } repo ? $"hf.co/{repo}:{(Quantization().Match(file) is { Success: true } q ? q.Value.ToUpperInvariant() : file)}" : file;
+            var model = new LocalModel(name, info.FullName, info.Length, info.LastWriteTimeUtc, owner);
+            if (!found.TryGetValue(name, out var other) || other.ModifiedUtc < model.ModifiedUtc) found[name] = model;
+        }
+        return [.. found.Values.OrderBy(m => m.Name, StringComparer.OrdinalIgnoreCase)];
+    }
+
+    [GeneratedRegex(@"-\d{5}-of-\d{5}$")]
+    private static partial Regex PartOfSeveral();
+    [GeneratedRegex(@"(?<![A-Za-z0-9])(I?Q\d(_[A-Z0-9]+)*|BF16|F16|F32)(?![A-Za-z0-9])", RegexOptions.IgnoreCase | RegexOptions.RightToLeft)]
+    private static partial Regex Quantization();
+
+    private static string? Variable(string name) => Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value : null;
+    private static string InHome(params string[] parts) => System.IO.Path.Combine([Variable("USERPROFILE") ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), .. parts]);
+}
+
+/// <summary>
+/// Serves <see cref="LocalModel"/>s from where they lie. It downloads and deletes nothing: the files belong to the programs that fetched them.
+/// </summary>
+/// <param name="find">Which there are, e.g. <see cref="LocalModels.FindAll"/>. Asked again when the last answer is older than <see cref="Fresh"/>.</param>
+public sealed class LocalModelProvider(Func<IReadOnlyList<LocalModel>> find) : IAiModelProvider
+{
+    private readonly Lock _lock = new();
+    private IReadOnlyList<LocalModel> _models = [];
+    private long _asked = long.MinValue;
+
+    /// <summary>How long a look at the disk counts. A model is looked up for every request.</summary>
+    public TimeSpan Fresh { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>Which decoder a loaded model uses (see <see cref="OllamaCacheModelProvider.Engine"/>).</summary>
+    public GgufEngine Engine { get; set; } = GgufEngine.Auto;
+
+    /// <summary>The models that are there now.</summary>
+    public IReadOnlyList<LocalModel> Models
+    {
+        get
+        {
+            lock (_lock)
+            {
+                if (_asked == long.MinValue || Environment.TickCount64 - _asked > Fresh.TotalMilliseconds) (_models, _asked) = (find(), Environment.TickCount64);
+                return _models;
+            }
+        }
+    }
+
+    /// <summary>By its name; one without a tag means <c>:latest</c>, as with Ollama.</summary>
+    public LocalModel? Find(string name) => Models.FirstOrDefault(m => Is(m, name)) ?? (name.Contains(':') ? null : Models.FirstOrDefault(m => Is(m, name + ":latest")));
+
+    private static bool Is(LocalModel m, string name) => string.Equals(m.Name, name, StringComparison.OrdinalIgnoreCase);
+
+    public Task<IReadOnlyList<AiModelInfo>> ListAsync(CancellationToken ct = default)
+        => Task.FromResult<IReadOnlyList<AiModelInfo>>([.. Models.Select(m => new AiModelInfo(m.Name, m.SizeBytes, "gguf", OllamaCacheModelProvider.QuantOf(m.Name), 0, GgufFiles.Capabilities))]);
+
+    public async Task<AiModelInfo?> ShowAsync(string name, CancellationToken ct = default)
+    {
+        if (Find(name) is not { } m) return null;
+        var (family, context) = ("gguf", 0L);
+        try
+        {
+            var header = await GgufFiles.HeaderAsync(m.Path, ct).ConfigureAwait(false);
+            (family, context) = (header.Architecture, header.ContextLength);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException) { }   // the load says what is wrong with the file
+        return new AiModelInfo(m.Name, m.SizeBytes, family, OllamaCacheModelProvider.QuantOf(m.Name), context, GgufFiles.Capabilities) { DefaultOptionsJson = m.DefaultOptionsJson };
+    }
+
+    public Task<string?> ResolveAsync(string name, CancellationToken ct = default) => Task.FromResult(Find(name)?.Name);
+
+    public Task<IReadOnlyList<string>> ListCachedAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<string>>([.. Models.Select(m => m.Name)]);
+
+    public Task<AiInstalledModel?> InstalledAsync(string name, CancellationToken ct = default)
+        => Task.FromResult(Find(name) is { } m ? new AiInstalledModel(m.Digest, m.SizeBytes, m.ModifiedUtc) : null);
+
+    public async Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, CancellationToken ct = default)
+    {
+        if (Find(name) is not { } m) return 0;
+        try { return m.SizeBytes + ModelRegistry.EstimateKvBytes(await GgufFiles.HeaderAsync(m.Path, ct).ConfigureAwait(false), maxSeqLen); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { return m.SizeBytes; }
+    }
+
+    public Task<LoadedModel> LoadAsync(string name, Accelerator accelerator, int maxSeqLen, bool enableWebGPUDecodeCapture, CancellationToken ct = default)
+        => LoadAsync(name, accelerator, maxSeqLen, enableWebGPUDecodeCapture, null, ct);
+
+    public Task<LoadedModel> LoadAsync(string name, Accelerator accelerator, int maxSeqLen, bool enableWebGPUDecodeCapture, SpawnDev.ILGPU.ML.Training.LoraAdapterSet? lora, CancellationToken ct = default)
+        => Find(name) is { } m
+            ? GgufFiles.LoadAsync(m.Path, new AiModelInfo(m.Name, m.SizeBytes, "gguf", OllamaCacheModelProvider.QuantOf(m.Name), 0, GgufFiles.Capabilities) { DefaultOptionsJson = m.DefaultOptionsJson },
+                accelerator, maxSeqLen, enableWebGPUDecodeCapture, Engine, lora, ct)
+            : throw new FileNotFoundException($"The model '{name}' is not on this computer any more.");
+}
+
+/// <summary>Loading a GGUF file of the local disk, shared by the providers that have one.</summary>
+internal static class GgufFiles
+{
+    public static readonly string[] Capabilities = ["completion", "tools"];
+
+    public static async Task<GGUFModel> HeaderAsync(string path, CancellationToken ct)
+    {
+        await using var file = File.OpenRead(path);
+        return await GGUFParser.ParseHeaderAsync(file, ct).ConfigureAwait(false);
+    }
+
+    /// <param name="info">What is known without the file; family and context length are filled in from its header.</param>
+    public static async Task<LoadedModel> LoadAsync(string path, AiModelInfo info, Accelerator accelerator, int maxSeqLen, bool enableWebGPUDecodeCapture, GgufEngine engine,
+        SpawnDev.ILGPU.ML.Training.LoraAdapterSet? lora, CancellationToken ct)
+    {
+        // The generator owns this stream on either engine (ownsStream): the session engine reads weights from it on demand. Others may delete the file meanwhile, as
+        // Ollama does with a model it is told to remove: the name goes at once, the bytes when the model is unloaded.
+        var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1 << 20, useAsync: true);
+        GgufGenerator gen; GGUFModel gguf; SentencePieceTokenizer tok;
+        try
+        {
+            gguf = await GGUFParser.ParseHeaderAsync(fs, ct).ConfigureAwait(false);
+            tok = SentencePieceTokenizer.FromGGUF(gguf) ?? throw new InvalidOperationException($"'{info.Name}' has no SentencePiece tokenizer metadata.");
+            int ctxCap = gguf.ContextLength > 0 ? Math.Min((int)gguf.ContextLength, maxSeqLen) : maxSeqLen;
+            gen = await GgufGenerator.CreateAsync(accelerator, fs, ctxCap, model: gguf, engine: engine, ownsStream: true, ct: ct, lora: lora).ConfigureAwait(false);
+        }
+        catch { fs.Dispose(); throw; }
+        gen.EnableWebGPUDecodeCapture = enableWebGPUDecodeCapture;
+        Console.WriteLine($"[SpawnDev.AI] {info.Name}: decoding with {gen.Engine}{(gen.EngineReason.Length > 0 ? " (" + gen.EngineReason + ")" : "")}");
+        return new LoadedModel
+        {
+            Info = info with { Family = string.IsNullOrEmpty(gguf.Architecture) ? "gguf" : gguf.Architecture, ContextLength = gguf.ContextLength },
+            Gguf = gguf,
+            Session = gen.Engine == GgufEngine.Generator ? gen.Session : null,
+            Generator = gen,
+            Tokenizer = tok,
+            Format = ChatTemplates.DetectChatFormat(gguf),
+        };
+    }
+}
