@@ -70,6 +70,11 @@ static class HuggingFaceChecks
         var lengths = Enumerable.Range(0, 20_000).Select(n => HuggingFaceModels.ReadStart(bytes.AsSpan(0, n))).Select(m => m == null ? -1 : ModelRegistry.EstimateKvBytes(m, 1)).ToList();
         Check(lengths[0] == -1 && lengths[^1] == 640, $"cut off anywhere, the start of a file is read or refused, never an error: {lengths.Count(l => l < 0)} times nothing, {lengths.Count(l => l == 640)} times 640");
 
+        var deleted = new List<string>();
+        provider.OnDeleted = deleted.Add;
+        Check(await provider.DeleteAsync("hf.co/ggml-org/models") && deleted.SequenceEqual([Toy]) && await provider.InstalledAsync(Toy) == null, $"a deletion is told: {string.Join(", ", deleted)}");
+        Check(!await provider.DeleteAsync(Toy) && deleted.Count == 1, "but not when there was nothing to delete");
+
         // A page adds a model to its worker
         using var context = MLContext.Create().ToContext();
         using var accelerator = MLContext.CreateCpuAccelerator(context);

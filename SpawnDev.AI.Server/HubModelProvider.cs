@@ -91,6 +91,9 @@ public sealed class HubModelProvider : IAiModelProvider
     /// <summary>Told of a model that a pull found on Hugging Face, before its download, so that a host can remember it for its next start.</summary>
     public Action<HubModelOption>? OnFound { get; set; }
 
+    /// <summary>Told the name of a model whose file was deleted (<see cref="DeleteAsync"/>). A host that remembers what <see cref="OnFound"/> told it can forget it here, and <see cref="Remove"/> it.</summary>
+    public Action<string>? OnDeleted { get; set; }
+
     /// <summary>Adds a model, or replaces the one of the same name, while requests are answered.</summary>
     public void Add(HubModelOption model)
     {
@@ -257,8 +260,10 @@ public sealed class HubModelProvider : IAiModelProvider
         bool here = caching.Store is IResumableModelStore resumable
             ? (await resumable.GetStateAsync(key, ct).ConfigureAwait(false)).Exists
             : await caching.Store.ExistsAsync(key, ct).ConfigureAwait(false);
-        if (here) await caching.Store.RemoveAsync(key, ct).ConfigureAwait(false);
-        return here;
+        if (!here) return false;
+        await caching.Store.RemoveAsync(key, ct).ConfigureAwait(false);
+        OnDeleted?.Invoke(opt.Name);
+        return true;
     }
 
     /// <summary>Name, size, purpose and how much is cached - what a picker needs before asking.</summary>

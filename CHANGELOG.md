@@ -7,7 +7,7 @@ Notable changes per release. Stable from 1.1.0.
 - GGUF models on Hugging Face, gated by `hugging-face-test` (the real site):
   - `HuggingFaceModels`: search, the files of a repository, the file a name means (`hf.co/owner/repo:Q4_K_M`, as with Ollama), and `StartOfAsync`: architecture, longest chat and
     cost of a chat from the first 128 KB of a file, before a download.
-  - `HubModelProvider.HuggingFace` lets `/api/pull` fetch such names; `OnFound` tells the host, which can remember them. Off by default. A question never looks there.
+  - `HubModelProvider.HuggingFace` lets `/api/pull` fetch such names; `OnFound` tells the host, which can remember them, and `OnDeleted` when one's file is gone. Off by default. A question never looks there.
   - `HubModelProvider.Add` and `Remove` change the list while requests are answered. POST `/ai/models` (`AiApiRouter.AllowAddingModels`, on in `AiWorkerServer` only) does it for a page
     whose models run in a worker. The worker also takes `/api/pull` and `/api/delete` now: a page can download ahead of a chat.
 - `LocalModelProvider.Fresh` 0 looks every time, also within one tick of the clock.
