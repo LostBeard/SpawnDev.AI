@@ -74,6 +74,13 @@ if (args.Length > 0 && args[0] == "ollama-client-test")
     return;
 }
 
+// Gate: `hugging-face-test` - search, files, names and pulls of GGUF models on Hugging Face (HuggingFaceChecks.cs). Network, about 3 MB, no GPU.
+if (args.Length > 0 && args[0] == "hugging-face-test")
+{
+    Environment.ExitCode = await HuggingFaceChecks.RunAsync();
+    return;
+}
+
 // Gate: `local-models-test [cpu|cuda|opencl] [path of ollama.exe]` - models that Ollama, LM Studio and Hugging Face keep on this computer (LocalModelChecks.cs).
 if (args.Length > 0 && args[0] == "local-models-test")
 {

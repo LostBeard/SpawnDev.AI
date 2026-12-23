@@ -60,16 +60,21 @@ public static partial class LocalModels
         {
             var file = System.IO.Path.GetFileNameWithoutExtension(path);
             // Not models by themselves: the part of a vision model that reads pictures, and a model cut into several files (which the engine does not read).
-            if (file.Contains("mmproj", StringComparison.OrdinalIgnoreCase) || PartOfSeveral().IsMatch(file)) continue;
+            if (!IsWholeModel(file)) continue;
             FileInfo info;
             try { info = new FileInfo(path); if (info.LinkTarget != null) info = info.ResolveLinkTarget(true) as FileInfo ?? info; if (!info.Exists || info.Length == 0) continue; }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
-            var name = repoOf(path) is { } repo ? $"hf.co/{repo}:{(Quantization().Match(file) is { Success: true } q ? q.Value.ToUpperInvariant() : file)}" : file;
+            var name = repoOf(path) is { } repo ? $"hf.co/{repo}:{QuantizationOf(file) ?? file}" : file;
             var model = new LocalModel(name, info.FullName, info.Length, info.LastWriteTimeUtc, owner);
             if (!found.TryGetValue(name, out var other) || other.ModifiedUtc < model.ModifiedUtc) found[name] = model;
         }
         return [.. found.Values.OrderBy(m => m.Name, StringComparer.OrdinalIgnoreCase)];
     }
+
+    /// <summary>Not the part of a vision model that reads pictures, and not one of several files of a model.</summary>
+    internal static bool IsWholeModel(string fileName) => !fileName.Contains("mmproj", StringComparison.OrdinalIgnoreCase) && !PartOfSeveral().IsMatch(fileName);
+
+    internal static string? QuantizationOf(string fileName) => Quantization().Match(fileName) is { Success: true } q ? q.Value.ToUpperInvariant() : null;
 
     [GeneratedRegex(@"-\d{5}-of-\d{5}$")]
     private static partial Regex PartOfSeveral();

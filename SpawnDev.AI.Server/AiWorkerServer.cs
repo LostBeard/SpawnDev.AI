@@ -553,6 +553,8 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
                 // Only the hub provider knows a model's download size and whether this device already
                 // has it - the desktop Ollama-cache provider has everything locally by definition.
                 HubModels = provider,
+                // The worker serves the page it belongs to and nobody else: the page may add models, download them ahead of a chat and delete them.
+                AllowAddingModels = true, AllowModelChanges = true,
             };
         }
         finally { _initGate.Release(); }

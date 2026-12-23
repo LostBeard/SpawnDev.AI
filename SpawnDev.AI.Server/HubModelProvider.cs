@@ -49,7 +49,8 @@ public sealed class HubModelProvider : IAiModelProvider
 {
     private readonly IModelSource _source;
     private readonly HttpClient _http;
-    private readonly List<HubModelOption> _models;
+    private readonly Lock _adding = new();
+    private volatile List<HubModelOption> _models;
 
     /// <summary>Progress callback while weights stream ((stage, percent) per hub events).</summary>
     public Action<string, int>? OnLoadProgress { get; set; }
@@ -78,8 +79,46 @@ public sealed class HubModelProvider : IAiModelProvider
         _models = models.ToList();
     }
 
-    /// <summary>The configured model list (mutable - add options at runtime before they're requested).</summary>
+    /// <summary>The configured model list (mutable - add options at runtime before they're requested). On a server that answers meanwhile, use <see cref="Add"/>.</summary>
     public List<HubModelOption> Models => _models;
+
+    /// <summary>
+    /// When set, a pull of <c>hf.co/owner/repo:Q4_K_M</c>, as with Ollama, looks that file up on Hugging Face, adds it to the models and downloads it. Nothing else looks
+    /// there: a question to a model that is not known stays unknown. Null (the default): only the configured models can be pulled.
+    /// </summary>
+    public HuggingFaceModels? HuggingFace { get; set; }
+
+    /// <summary>Told of a model that a pull found on Hugging Face, before its download, so that a host can remember it for its next start.</summary>
+    public Action<HubModelOption>? OnFound { get; set; }
+
+    /// <summary>Adds a model, or replaces the one of the same name, while requests are answered.</summary>
+    public void Add(HubModelOption model)
+    {
+        lock (_adding) _models = [.. _models.Where(m => !string.Equals(m.Name, model.Name, StringComparison.OrdinalIgnoreCase)), model];
+    }
+
+    /// <summary>Forgets a model. Its file stays: see <see cref="DeleteAsync"/>.</summary>
+    public bool Remove(string name)
+    {
+        lock (_adding)
+        {
+            var left = _models.Where(m => !string.Equals(m.Name, name, StringComparison.OrdinalIgnoreCase)).ToList();
+            var known = left.Count < _models.Count;
+            _models = left;
+            return known;
+        }
+    }
+
+    private async Task<HubModelOption?> LookUpAsync(string name, CancellationToken ct)
+    {
+        if (HuggingFace == null || await HuggingFace.FindAsync(name, ct).ConfigureAwait(false) is not { } file) return null;
+        // the same file under a name of the host's own
+        if (_models.FirstOrDefault(m => m.Repo == file.Repo && m.File == file.File) is { } known) return known;
+        var found = new HubModelOption(file.Name, file.Repo, file.File, file.SizeBytes);
+        Add(found);
+        OnFound?.Invoke(found);
+        return found;
+    }
 
     public Task<IReadOnlyList<AiModelInfo>> ListAsync(CancellationToken ct = default)
         => Task.FromResult<IReadOnlyList<AiModelInfo>>(
@@ -173,8 +212,10 @@ public sealed class HubModelProvider : IAiModelProvider
     /// <inheritdoc />
     public async Task PullAsync(string name, Func<AiPullProgress, Task> report, CancellationToken ct = default)
     {
-        var opt = Find(name) ?? throw new FileNotFoundException(
-            $"'{name}' is not a model this server can download. It can download: {string.Join(", ", _models.Select(m => m.Name))}.");
+        var opt = Find(name) ?? await LookUpAsync(name, ct).ConfigureAwait(false) ?? throw new FileNotFoundException(HuggingFace != null && HuggingFaceModels.Split(name) != null
+            ? $"Hugging Face has no GGUF file for '{name}', or it is not open to everyone."
+            : $"'{name}' is not a model this server can download. It can download: {string.Join(", ", _models.Select(m => m.Name))}{(HuggingFace != null ? ", and GGUF files from Hugging Face: hf.co/owner/repo:Q4_K_M" : "")}.");
+        name = opt.Name;
         if (_source is not ICachingModelSource caching) throw new NotSupportedException($"{_source.GetType().Name} does not keep what it downloads.");
         if (await InstalledAsync(name, ct).ConfigureAwait(false) is { } here)
         {
@@ -317,5 +358,12 @@ public sealed class HubModelProvider : IAiModelProvider
     public GgufEngine Engine { get; set; } = GgufEngine.Auto;
 
     private HubModelOption? Find(string name)
-        => _models.FirstOrDefault(m => string.Equals(m.Name, name, StringComparison.OrdinalIgnoreCase));
+    {
+        var models = _models;
+        if (models.FirstOrDefault(m => string.Equals(m.Name, name, StringComparison.OrdinalIgnoreCase)) is { } exact) return exact;
+        // "hf.co/owner/repo" and "huggingface.co/owner/repo:Q4_K_M" mean what a pull of that name brought here
+        if (HuggingFaceModels.Split(name) is not (var repo, var tag)) return null;
+        return models.FirstOrDefault(m => string.Equals(m.Repo, repo, StringComparison.OrdinalIgnoreCase) && (tag == null || m.Name.EndsWith(":" + tag, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(Path.GetFileNameWithoutExtension(m.File), tag, StringComparison.OrdinalIgnoreCase) || string.Equals(LocalModels.QuantizationOf(Path.GetFileNameWithoutExtension(m.File)), tag, StringComparison.OrdinalIgnoreCase)));
+    }
 }

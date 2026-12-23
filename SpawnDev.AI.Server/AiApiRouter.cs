@@ -33,6 +33,9 @@ public sealed class AiApiRouter
     /// </remarks>
     public HubModelProvider? HubModels { get; set; }
 
+    /// <summary>Lets a client add models to <see cref="HubModels"/> (POST /ai/models). For a page and its own worker, which has no list of its own; off by default.</summary>
+    public bool AllowAddingModels { get; set; }
+
     /// <summary>Optional tool registry - enables /ai/artifacts/{id} (base64 fetch of tool outputs).</summary>
     public AiToolRegistry? Tools { get; set; }
 
@@ -150,6 +153,16 @@ public sealed class AiApiRouter
                     }),
                 });
                 return true;
+            case ("POST", "/ai/models") when HubModels != null && AllowAddingModels:
+            {
+                // { name, repo, file, sizeBytes, description }: what HubModelOption has. The same again changes nothing.
+                var b = Body(body);
+                string Field(string name) => b.ValueKind == JsonValueKind.Object && b.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "";
+                if (Field("name").Length == 0 || Field("repo").Split('/').Length != 2 || Field("file").Length == 0) { await OllamaError(t, "name, repo (owner/name) and file are required", 400); return true; }
+                HubModels.Add(new HubModelOption(Field("name"), Field("repo"), Field("file"), b.TryGetProperty("sizeBytes", out var size) && size.TryGetInt64(out var bytes) ? bytes : 0, Field("description")));
+                await t.WriteJsonAsync(200, new { status = "success" });
+                return true;
+            }
             case ("GET", "/ai/progress") when Progress != null:
                 await t.WriteJsonAsync(200, Progress.Snapshot()); return true;
             case ("GET", "/ai/image-models") when Images != null:
