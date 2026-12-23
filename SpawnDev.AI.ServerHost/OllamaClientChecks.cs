@@ -208,7 +208,7 @@ internal static class OllamaClientChecks
         Check(fits.Status == 200 && Tokens() == length && length > limit - 1 - 8 - 128, $"max_tokens 32000 with a server that gives 64: {fits.Status} for {length} of {limit} tokens");
         engine.MaxOutputTokens = 1024;
 
-        // A sign of life while nothing else is written: a long prompt takes minutes on a weak chip, and Claude Code hangs up on silence.
+        // A sign of life while nothing else is written: a long prompt takes minutes on a weak chip, and Claude Code gives up a silent stream after 5 (PulsingTransport).
         foreach (var (path, sign) in new[] { ("/v1/messages", "event: ping\ndata: {\"type\":\"ping\"}"), ("/v1/chat/completions", ": still working") })
         {
             async Task<string[]> Stream(double seconds)
