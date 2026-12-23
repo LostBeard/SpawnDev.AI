@@ -147,6 +147,8 @@ public sealed class HuggingFaceModels(HttpClient http)
                     return Encoding.UTF8.GetString(here.Slice(8, (int)length));
                 default:
                     var (inner, count) = (BinaryPrimitives.ReadUInt32LittleEndian(here), BinaryPrimitives.ReadUInt64LittleEndian(here[4..]));
+                    // No model has lists of lists. A made-up file with thousands of them in each other would end the process (the stack), so they are not read.
+                    if (inner == 9) { at = -1; return null; }
                     for (ulong i = 0; i < count && at >= 0; i++) Value(data, ref at, inner);
                     return null;
             }

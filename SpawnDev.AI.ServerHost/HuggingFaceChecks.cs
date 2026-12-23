@@ -69,6 +69,11 @@ static class HuggingFaceChecks
         var bytes = File.ReadAllBytes(Directory.GetFiles(folder).Single(f => new FileInfo(f).Length == 1_185_376));
         var lengths = Enumerable.Range(0, 20_000).Select(n => HuggingFaceModels.ReadStart(bytes.AsSpan(0, n))).Select(m => m == null ? -1 : ModelRegistry.EstimateKvBytes(m, 1)).ToList();
         Check(lengths[0] == -1 && lengths[^1] == 640, $"cut off anywhere, the start of a file is read or refused, never an error: {lengths.Count(l => l < 0)} times nothing, {lengths.Count(l => l == 640)} times 640");
+        // A header of nothing but lists, each in the one before: 10,000 levels in 120 KB
+        var nested = new byte[24 + 8 + 1 + 4 + 12 * 10_000];
+        "GGUF"u8.CopyTo(nested); nested[4] = 3; nested[16] = 1; nested[24] = 1; nested[32] = (byte)'x'; nested[33] = 9;
+        for (var n = 37; n < nested.Length; n += 12) { nested[n] = 9; nested[n + 4] = 1; }
+        Check(HuggingFaceModels.ReadStart(nested) == null, "lists in lists in lists are refused, and the process lives");
 
         var deleted = new List<string>();
         provider.OnDeleted = deleted.Add;
@@ -90,6 +95,8 @@ static class HuggingFaceChecks
             Check(answer.Status == 200 && worker.Models is [{ ApproxSizeBytes: 1_185_376, Description: "A toy." }], $"a page adds a model, twice is once: {answer.Status} {answer.Body}");
             await router.TryHandleAsync("POST", "/ai/models", JsonSerializer.SerializeToElement(new { name = "x", repo = "no-owner", file = "y" }), answer = new());
             Check(answer.Status == 400 && worker.Models.Count == 1, $"half a model: {answer.Status} {answer.Body}");
+            await router.TryHandleAsync("POST", "/ai/models", JsonSerializer.SerializeToElement(new { name = "x", repo = "a/b", file = "y", sizeBytes = "many" }), answer = new());
+            Check(answer.Status == 200 && worker.Models.Count == 2 && worker.Remove("x"), $"a size that is no number counts as unknown: {answer.Status} {answer.Body}");
             await router.TryHandleAsync("POST", "/api/chat", JsonSerializer.SerializeToElement(new { model = Toy, stream = false, messages = new[] { new { role = "user", content = "Once" } }, options = new { num_predict = 12 } }), answer = new());
             Check(answer.Status == 200 && answer.Body.Contains("\"done\":true"), $"and it answers: {answer.Status} {(answer.Body.Length > 160 ? answer.Body[..160] : answer.Body)}");
             Check(worker.Remove(Toy) && !worker.Remove(Toy) && await worker.ResolveAsync(Toy) == null, "and can be forgotten");
