@@ -52,4 +52,37 @@ public interface IAiModelProvider
     /// </summary>
     Task<IReadOnlyList<string>> ListCachedAsync(CancellationToken ct = default)
         => Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+
+    /// <summary>
+    /// The complete copy of <paramref name="name"/> on this device, or null when there is none (never downloaded, a partial, an unknown name). The default is
+    /// null: a provider that cannot tell claims nothing, and serves nothing under <see cref="AiApiRouter.InstalledModelsOnly"/>.
+    /// </summary>
+    Task<AiInstalledModel?> InstalledAsync(string name, CancellationToken ct = default) => Task.FromResult<AiInstalledModel?>(null);
+
+    /// <summary>Whether <see cref="PullAsync"/> and <see cref="DeleteAsync"/> work here. Default false.</summary>
+    bool CanChangeModels => false;
+
+    /// <summary>
+    /// Download <paramref name="name"/> to this device without loading it (POST /api/pull). <paramref name="report"/> gets the bytes about four times a second,
+    /// one call at a time; when it throws (the client is gone) the download stops, and the part that is there is resumed by the next one.
+    /// Throws <see cref="FileNotFoundException"/> for a model this provider does not know.
+    /// </summary>
+    Task PullAsync(string name, Func<AiPullProgress, Task> report, CancellationToken ct = default)
+        => throw new NotSupportedException($"{GetType().Name} does not download models.");
+
+    /// <summary>Remove <paramref name="name"/>, or the part of it that is there, from this device's disk (DELETE /api/delete). False when nothing was there. Unload it first.</summary>
+    Task<bool> DeleteAsync(string name, CancellationToken ct = default)
+        => throw new NotSupportedException($"{GetType().Name} does not delete models.");
 }
+
+/// <summary>A model file on this device.</summary>
+/// <param name="Digest">sha256 as 64 hex digits: of the manifest for a model of Ollama's cache (as Ollama shows it), of the file otherwise. Null when it was never recorded.</param>
+/// <param name="SizeBytes">Its size on disk.</param>
+/// <param name="ModifiedUtc">When it was last written, or null when the store does not say.</param>
+public sealed record AiInstalledModel(string? Digest, long SizeBytes, DateTime? ModifiedUtc);
+
+/// <summary>How far a pull is.</summary>
+/// <param name="Digest">"sha256:" + 64 hex digits of the file being fetched, or its name when nobody publishes a hash of it.</param>
+/// <param name="CompletedBytes">Bytes on this device, the part of an earlier attempt included.</param>
+/// <param name="TotalBytes">The whole file.</param>
+public readonly record struct AiPullProgress(string Digest, long CompletedBytes, long TotalBytes);

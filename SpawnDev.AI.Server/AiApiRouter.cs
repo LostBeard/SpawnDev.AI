@@ -66,6 +66,19 @@ public sealed class AiApiRouter
     /// </remarks>
     public AiVadEngine? Vad { get; set; }
 
+    /// <summary>
+    /// Let clients download and delete models (POST /api/pull, DELETE /api/delete). Off by default, because it lets whoever reaches this server fill or clear its
+    /// disk: both answer 403 until the host turns it on.
+    /// </summary>
+    public bool AllowModelChanges { get; set; }
+
+    /// <summary>
+    /// Serve only models that are on this device already, as Ollama does: the lists leave the others out, and a request for one is a 404 (which makes
+    /// "ollama run" pull it first). Off by default: a request for a configured model that is not here downloads it, whatever its size.
+    /// Needs a provider that implements <see cref="IAiModelProvider.InstalledAsync"/>, as the built-in ones do.
+    /// </summary>
+    public bool InstalledModelsOnly { get; set; }
+
     /// <summary>Server version string reported by /api/version.</summary>
     public string Version { get; set; } = "0.1.0-spawndev";
 
@@ -90,7 +103,10 @@ public sealed class AiApiRouter
             case ("GET", "/api/version"): await t.WriteJsonAsync(200, new { version = Version }); return true;
             case ("GET", "/api/tags"): await ApiTags(t); return true;
             case ("GET", "/v1/models"): await V1Models(t); return true;
+            case ("GET", "/api/ps"): await ApiPs(t); return true;
             case ("POST", "/api/show"): await ApiShow(Body(body), t); return true;
+            case ("POST", "/api/pull"): await ApiPull(Body(body), t); return true;
+            case ("DELETE", "/api/delete"): await ApiDelete(Body(body), t); return true;
             case ("POST", "/v1/chat/completions"): await ChatRoute(Body(body), t, Protocol.OpenAi, tt => RefusalsAsBadRequest(tt, Protocol.OpenAi, ttt => V1ChatCompletions(Body(body), ttt))); return true;
             case ("POST", "/api/chat"): await ChatRoute(Body(body), t, Protocol.Ollama, tt => RefusalsAsBadRequest(tt, Protocol.Ollama, ttt => ApiChat(Body(body), ttt))); return true;
             case ("POST", "/api/generate"): await ChatRoute(Body(body), t, Protocol.Ollama, tt => RefusalsAsBadRequest(tt, Protocol.Ollama, ttt => ApiGenerate(Body(body), ttt))); return true;
@@ -643,27 +659,128 @@ public sealed class AiApiRouter
     // ── Listing / metadata ──
     private async Task ApiTags(IAiServerTransport t)
     {
-        var models = (await _engine.ListModelsAsync(t.Aborted)).Select(m => new
-        {
-            name = m.Name,
-            model = m.Name,
-            size = m.SizeBytes,
-            details = new { family = m.Family, parameter_size = "", quantization_level = m.QuantizationLevel },
-        });
+        var models = new List<object>();
+        foreach (var (m, here) in await ServedAsync(t.Aborted))
+            models.Add(new
+            {
+                name = m.Name,
+                model = m.Name,
+                modified_at = GoTime(here?.ModifiedUtc),
+                size = here?.SizeBytes ?? m.SizeBytes,
+                digest = here?.Digest ?? NoDigest,
+                details = Details(m),
+            });
         await t.WriteJsonAsync(200, new { models });
     }
 
     private async Task V1Models(IAiServerTransport t)
     {
-        var data = (await _engine.ListModelsAsync(t.Aborted)).Select(m => new
-        { id = m.Name, @object = "model", created = 0, owned_by = "spawndev-ai" });
+        var data = (await ServedAsync(t.Aborted)).Select(m => new
+        { id = m.Model.Name, @object = "model", created = 0, owned_by = "spawndev-ai" });
         await t.WriteJsonAsync(200, new { @object = "list", data });
     }
 
+    // GET /api/ps: what is in device memory. Nothing expires here (a model stays until another needs the room, or a client sends keep_alive 0): Ollama's "Forever".
+    private async Task ApiPs(IAiServerTransport t)
+    {
+        var models = new List<object>();
+        foreach (var (id, bytes, info, contextLength) in _engine.Registry.Loaded())
+            models.Add(new
+            {
+                name = id,
+                model = id,
+                size = bytes,
+                digest = (await _engine.Registry.Provider.InstalledAsync(info?.Name ?? id, t.Aborted))?.Digest ?? NoDigest,
+                details = Details(info ?? new AiModelInfo(id, bytes, "", "", 0, [])),
+                expires_at = GoTime(DateTime.MaxValue),
+                size_vram = _engine.Registry.OnProcessor ? 0 : bytes,
+                context_length = contextLength,
+            });
+        await t.WriteJsonAsync(200, new { models });
+    }
+
+    // POST /api/pull { model, stream } - Ollama's progress frames: a status, then the file's digest with total and completed, then "success" or an error.
+    private async Task ApiPull(JsonElement req, IAiServerTransport t)
+    {
+        if (await ModelChangesRefusedAsync(t)) return;
+        string name = ModelName(req);
+        if (name.Length == 0) { await OllamaError(t, "model is required", 400); return; }
+        var provider = _engine.Registry.Provider;
+        if (!(GetBool(req, "stream") ?? true))
+        {
+            try { await provider.PullAsync(name, _ => Task.CompletedTask, t.Aborted); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { await OllamaError(t, ex.Message, ex is FileNotFoundException ? 404 : 500); return; }
+            await t.WriteJsonAsync(200, new { status = "success" });
+            return;
+        }
+        await t.StartEventStreamAsync(AiEventStreamKind.Ndjson);
+        try
+        {
+            await t.WriteEventAsync(null, new { status = "pulling manifest" });
+            await provider.PullAsync(name, p =>
+            {
+                string file = p.Digest.StartsWith("sha256:", StringComparison.Ordinal) ? p.Digest[7..19] : p.Digest;
+                return t.WriteEventAsync(null, new { status = "pulling " + file, digest = p.Digest, total = p.TotalBytes, completed = p.CompletedBytes });
+            }, t.Aborted);
+        }
+        // The answer has started with 200, so a failure is a frame, as with Ollama. A client that is gone gets none.
+        catch (Exception ex) when (!t.Aborted.IsCancellationRequested) { await t.WriteEventAsync(null, new { error = ex.Message }); return; }
+        await t.WriteEventAsync(null, new { status = "success" });
+    }
+
+    // DELETE /api/delete { model }: out of device memory, then off the disk.
+    private async Task ApiDelete(JsonElement req, IAiServerTransport t)
+    {
+        if (await ModelChangesRefusedAsync(t)) return;
+        string name = ModelName(req);
+        if (name.Length == 0) { await OllamaError(t, "model is required", 400); return; }
+        await _engine.Registry.EvictAsync(name, t.Aborted);
+        bool deleted;
+        try { deleted = await _engine.Registry.Provider.DeleteAsync(name, t.Aborted); }
+        catch (InvalidOperationException ex) { await OllamaError(t, ex.Message, 409); return; }
+        if (deleted) await t.WriteTextAsync(200, "");
+        else await OllamaError(t, $"model '{name}' not found", 404);
+    }
+
+    private async Task<bool> ModelChangesRefusedAsync(IAiServerTransport t)
+    {
+        if (!AllowModelChanges) { await OllamaError(t, "this server does not let clients download or delete models (AiApiRouter.AllowModelChanges is off)", 403); return true; }
+        if (!_engine.Registry.Provider.CanChangeModels) { await OllamaError(t, "the models of this server are managed elsewhere: it cannot download or delete them", 501); return true; }
+        return false;
+    }
+
+    // What Ollama's command line shows as ID when there is no file to name (it cuts 12 characters without looking, so it needs some).
+    private static readonly string NoDigest = new('0', 64);
+
+    private static object Details(AiModelInfo m) => new
+    { parent_model = "", format = "gguf", family = m.Family, families = new[] { m.Family }, parameter_size = "", quantization_level = m.QuantizationLevel };
+
+    // UTC with a Z: System.Text.Json writes the + of an offset as \u002B, which is the same string in JSON but which Go's time parser does not undo. Null = Go's zero time ("Never").
+    private static string GoTime(DateTime? utc) => utc is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Utc).ToString("o") : "0001-01-01T00:00:00Z";
+
+    // The models this server answers for, each with its copy on this device (null when it has none).
+    private async Task<List<(AiModelInfo Model, AiInstalledModel? Here)>> ServedAsync(CancellationToken ct)
+    {
+        var served = new List<(AiModelInfo, AiInstalledModel?)>();
+        foreach (var m in await _engine.ListModelsAsync(ct))
+        {
+            var here = await _engine.Registry.Provider.InstalledAsync(m.Name, ct);
+            if (here != null || !InstalledModelsOnly) served.Add((m, here));
+        }
+        return served;
+    }
+
+    // One model as this server answers for it, or null: unknown, or not on this device when only those count.
+    private async Task<AiModelInfo?> ServedAsync(string name, CancellationToken ct)
+        => InstalledModelsOnly && await _engine.Registry.Provider.InstalledAsync(name, ct) == null ? null : await _engine.ShowModelAsync(name, ct);
+
+    // Ollama's clients send "model", older ones "name", and its command line both, one of them empty.
+    private static string ModelName(JsonElement req) => GetString(req, "model") is { Length: > 0 } model ? model : GetString(req, "name") ?? "";
+
     private async Task ApiShow(JsonElement req, IAiServerTransport t)
     {
-        string name = GetString(req, "model") ?? GetString(req, "name") ?? "";
-        var m = await _engine.ShowModelAsync(name, t.Aborted);
+        string name = ModelName(req);
+        var m = await ServedAsync(name, t.Aborted);
         if (m == null) { await OllamaError(t, $"model '{name}' not found", 404); return; }
 
         var modelInfo = new Dictionary<string, object> { ["general.architecture"] = m.Family };
@@ -675,15 +792,7 @@ public sealed class AiApiRouter
             modelfile = $"# Modelfile for {m.Name}",
             parameters = "",
             template = "",
-            details = new
-            {
-                parent_model = "",
-                format = "gguf",
-                family = m.Family,
-                families = new[] { m.Family },
-                parameter_size = "",
-                quantization_level = m.QuantizationLevel,
-            },
+            details = Details(m),
             model_info = modelInfo,
             capabilities = m.Capabilities,
         });
@@ -693,7 +802,7 @@ public sealed class AiApiRouter
     private async Task V1ChatCompletions(JsonElement req, IAiServerTransport t)
     {
         string model = GetString(req, "model") ?? "";
-        if (await _engine.ShowModelAsync(model, t.Aborted) == null)
+        if (await ServedAsync(model, t.Aborted) == null)
         { await OpenAiError(t, $"model '{model}' not found", 404); return; }
         var messages = ParseMessages(req, "messages");
         bool stream = GetBool(req, "stream") ?? false;
@@ -748,14 +857,15 @@ public sealed class AiApiRouter
     private async Task ApiChat(JsonElement req, IAiServerTransport t)
     {
         string model = GetString(req, "model") ?? "";
-        var modelInfo = await _engine.ShowModelAsync(model, t.Aborted);
+        var modelInfo = await ServedAsync(model, t.Aborted);
         if (modelInfo == null)
         { await OllamaError(t, $"model '{model}' not found", 404); return; }
         var messages = ParseMessages(req, "messages");
+        if (messages.Count == 0) { await LoadOrUnload(req, model, "message", new { role = "assistant", content = "" }, t); return; }
         bool stream = GetBool(req, "stream") ?? true; // Ollama defaults to streaming
         var options = ReadOllamaOptions(req, modelInfo.DefaultOptionsJson);
         if (SamplingError(options) is string samplingError) { await OllamaError(t, samplingError, 400); return; }
-        string created = DateTimeOffset.UtcNow.ToString("o");
+        string created = GoTime(DateTime.UtcNow);
         var tools = GetTools(req);
         var adapter = ReadChatAdapter(req);
         var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req) };
@@ -792,17 +902,21 @@ public sealed class AiApiRouter
     private async Task ApiGenerate(JsonElement req, IAiServerTransport t)
     {
         string model = GetString(req, "model") ?? "";
-        var modelInfo = await _engine.ShowModelAsync(model, t.Aborted);
+        var modelInfo = await ServedAsync(model, t.Aborted);
         if (modelInfo == null)
         { await OllamaError(t, $"model '{model}' not found", 404); return; }
         string prompt = GetString(req, "prompt") ?? "";
+        if (prompt.Length == 0) { await LoadOrUnload(req, model, "response", "", t); return; }
         bool stream = GetBool(req, "stream") ?? true;
         var options = ReadOllamaOptions(req, modelInfo.DefaultOptionsJson);
         if (SamplingError(options) is string samplingError) { await OllamaError(t, samplingError, 400); return; }
-        string created = DateTimeOffset.UtcNow.ToString("o");
+        string created = GoTime(DateTime.UtcNow);
         var adapter = ReadChatAdapter(req);
         var request = new AiChatRequest
-        { Model = model, Messages = new[] { new AiChatMessage("user", prompt) }, Options = options, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength };
+        {
+            Model = model,
+            Messages = GetString(req, "system") is { Length: > 0 } system ? [new AiChatMessage("system", system), new AiChatMessage("user", prompt)] : [new AiChatMessage("user", prompt)],
+            Options = options, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength };
 
         if (!stream)
         {
@@ -817,10 +931,23 @@ public sealed class AiApiRouter
         await t.WriteEventAsync(null, OllamaDoneFrame(model, created, "response", "", res2, OllamaDone(res2)));
     }
 
+    // A chat or a generate without anything to answer is how Ollama's clients load a model ahead of time or, with keep_alive 0, let go of it
+    // ("ollama run" sends the one before its first question, "ollama stop" and "ollama rm" the other). Nothing is generated.
+    private async Task LoadOrUnload(JsonElement req, string model, string bodyKey, object body, IAiServerTransport t)
+    {
+        bool unload = req.TryGetProperty("keep_alive", out var keep) && (keep.ValueKind == JsonValueKind.Number ? keep.GetDouble() == 0
+            : keep.ValueKind == JsonValueKind.String && keep.GetString() is "0" or "0s" or "0m" or "0h" or "0ms");
+        if (unload) await _engine.Registry.EvictAsync(model, t.Aborted);
+        else await (await _engine.Registry.AcquireAsync(model, t.Aborted)).DisposeAsync();
+        await t.WriteJsonAsync(200, new Dictionary<string, object?>
+        { ["model"] = model, ["created_at"] = GoTime(DateTime.UtcNow), [bodyKey] = body, ["done"] = true, ["done_reason"] = unload ? "unload" : "load" });
+    }
+
     // ── Anthropic Messages: /v1/messages (+count_tokens) - Claude CLI ──
     private async Task V1CountTokens(JsonElement req, IAiServerTransport t)
     {
         string model = GetString(req, "model") ?? "";
+        if (InstalledModelsOnly && await ServedAsync(model, t.Aborted) == null) { await AnthropicError(t, $"model '{model}' not found", 404); return; }
         var messages = ParseMessages(req, "messages");
         int n = await _engine.CountTokensAsync(model, messages, t.Aborted);
         await t.WriteJsonAsync(200, new { input_tokens = n });
@@ -829,7 +956,7 @@ public sealed class AiApiRouter
     private async Task V1Messages(JsonElement req, IAiServerTransport t)
     {
         string model = GetString(req, "model") ?? "";
-        if (await _engine.ShowModelAsync(model, t.Aborted) == null)
+        if (await ServedAsync(model, t.Aborted) == null)
         { await AnthropicError(t, $"model '{model}' not found", 404); return; }
         var messages = ParseMessages(req, "messages", anthropicSystem: GetString(req, "system"));
         bool stream = GetBool(req, "stream") ?? false;

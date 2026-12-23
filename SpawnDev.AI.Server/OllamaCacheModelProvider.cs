@@ -51,6 +51,10 @@ public sealed class OllamaCacheModelProvider : IAiModelProvider
     public Task<IReadOnlyList<string>> ListCachedAsync(CancellationToken ct = default)
         => Task.FromResult<IReadOnlyList<string>>(_store.List().Select(m => m.Name).ToList());
 
+    /// <inheritdoc />
+    public Task<AiInstalledModel?> InstalledAsync(string name, CancellationToken ct = default)
+        => Task.FromResult(_store.Resolve(name) is { } m ? new AiInstalledModel(m.ManifestDigest, m.GgufSize, m.ModifiedUtc) : null);
+
     /// <summary>The GGUF file's size plus its KV cache at <paramref name="maxSeqLen"/> (<see cref="ModelRegistry.EstimateKvBytes"/>), read from the header; the file size alone when the header is unreadable.</summary>
     public async Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, CancellationToken ct = default)
     {

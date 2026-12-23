@@ -67,6 +67,13 @@ if (args.Length > 0 && args[0] == "warm-test")
     return;
 }
 
+// Gate: `ollama-client-test [cpu|cuda|opencl] [path of ollama.exe]` - ps, pull, delete, load and unload, installed models only, and Ollama's own program (OllamaClientChecks.cs).
+if (args.Length > 0 && args[0] == "ollama-client-test")
+{
+    Environment.ExitCode = await OllamaClientChecks.RunAsync(args);
+    return;
+}
+
 // Gate: `hive-test [modelA] [modelB] [cuda|opencl|cpu] [adapterDir]` - ModelRegistry's Managed mode and the hive directives (Load / Pin / Unload / Drain, 409 / 503),
 // the planner telemetry and the request adapter field (HiveChecks.cs).
 if (args.Length > 0 && args[0] == "hive-test")

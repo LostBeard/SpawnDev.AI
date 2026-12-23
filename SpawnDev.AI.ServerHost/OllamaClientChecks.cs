@@ -1,0 +1,174 @@
+using System.Diagnostics;
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using ILGPU.Runtime;
+using SpawnDev.AI.Server;
+using SpawnDev.ILGPU.ML;
+using SpawnDev.ILGPU.ML.Hub;
+
+/// <summary>
+/// `ollama-client-test [cpu|cuda|opencl] [path of ollama.exe]` - what Ollama's own clients need besides chat: /api/ps, /api/pull, /api/delete, ids and dates in
+/// /api/tags, loading and unloading, and a server that only serves what is on its disk. Everything is real: Kestrel, HttpClientModelSource, a FileModelStore in a
+/// new temp folder, and a 1 MB model (ggml-org/models tinyllamas/stories260K) that it downloads and runs. With the path of an ollama.exe it also runs that program
+/// against the server: list, pull, show, run, ps, stop, rm. It read our answers more strictly than any JSON test did (2026-12-23, 0.40.25: all of these failed).
+/// </summary>
+internal static class OllamaClientChecks
+{
+    const string Toy = "tinystories:260k", Other = "qwen3:0.6b-q8_0";
+
+    public static async Task<int> RunAsync(string[] args)
+    {
+        string device = args.Length > 1 ? args[1] : "cpu";
+        int failures = 0;
+        void Check(bool ok, string what) { Console.WriteLine($"TEST: {what}|{(ok ? "PASS" : "FAIL")}"); if (!ok) failures++; }
+
+        var folder = Directory.CreateTempSubdirectory("ollama-client-test").FullName;
+        using var context = MLContext.Create().ToContext();
+        using var accelerator = device switch
+        {
+            "cuda" => context.Devices.First(d => d.AcceleratorType == AcceleratorType.Cuda).CreateAccelerator(context),
+            "opencl" => context.Devices.First(d => d.AcceleratorType == AcceleratorType.OpenCL).CreateAccelerator(context),
+            _ => MLContext.CreateCpuAccelerator(context),
+        };
+        using var web = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        var store = new FileModelStore(folder);
+        var provider = new HubModelProvider(new HttpClientModelSource(web, store), web,
+        [
+            new(Toy, "ggml-org/models", "tinyllamas/stories260K.gguf", 1_185_376, "A toy."),
+            new(Other, "Qwen/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q8_0.gguf", 639_446_688, "Never downloaded here."),
+        ]);
+        await using var registry = new ModelRegistry(provider, accelerator, 2048);
+        var router = new AiApiRouter(new AiChatEngine(registry));
+
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.SetMinimumLevel(LogLevel.Warning);
+        builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0));
+        await using var app = builder.Build();
+        app.Run(async http =>
+        {
+            JsonElement? body = null;
+            using var text = new StreamReader(http.Request.Body);
+            if (await text.ReadToEndAsync() is { Length: > 0 } json) body = JsonDocument.Parse(json).RootElement;
+            if (!await router.TryHandleAsync(http.Request.Method, http.Request.Path.Value!, body, new HttpAiServerTransport(http))) http.Response.StatusCode = 404;
+        });
+        await app.StartAsync();
+        var address = app.Urls.First();
+        using var client = new HttpClient { BaseAddress = new(address), Timeout = TimeSpan.FromSeconds(60) };
+        async Task<(int Status, string Raw, JsonElement[] Frames)> Ask(string method, string path, object? body = null)
+        {
+            using var request = new HttpRequestMessage(new(method), path);
+            if (body != null) request.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+            using var answer = await client.SendAsync(request);
+            var raw = await answer.Content.ReadAsStringAsync();
+            return ((int)answer.StatusCode, raw, [.. raw.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonDocument.Parse(l).RootElement)]);
+        }
+        async Task<string[]> Names(string path = "/api/tags", string list = "models", string name = "name")
+            => [.. (await Ask("GET", path)).Frames[0].GetProperty(list).EnumerateArray().Select(m => m.GetProperty(name).GetString()!)];
+        bool Downloaded() => Directory.EnumerateFiles(folder).Any();
+
+        // Changing the disk is refused until the host allows it.
+        var refused = await Ask("POST", "/api/pull", new { model = Toy });
+        Check(refused.Status == 403 && refused.Raw.Contains("does not let clients download") && !Downloaded(), $"pull is refused by default: {refused.Status} {refused.Raw}");
+        refused = await Ask("DELETE", "/api/delete", new { model = Toy });
+        Check(refused.Status == 403, $"delete is refused by default: {refused.Status}");
+        Check((await Names()).Length == 2, "by default the list has every configured model");
+        router.AllowModelChanges = router.InstalledModelsOnly = true;
+
+        // Only what is here is served, and asking for the rest downloads nothing.
+        Check((await Names()).Length == 0 && (await Names("/v1/models", "data", "id")).Length == 0, "nothing is listed before anything is downloaded");
+        (string Path, object Body)[] asks =
+        [
+            ("/api/chat", new { model = Toy, messages = new[] { new { role = "user", content = "Hi" } } }), ("/api/generate", new { model = Toy, prompt = "Hi" }), ("/api/show", new { model = Toy }),
+            ("/v1/chat/completions", new { model = Toy, messages = new[] { new { role = "user", content = "Hi" } } }),
+            ("/v1/messages", new { model = Toy, max_tokens = 5, messages = new[] { new { role = "user", content = "Hi" } } }),
+            ("/v1/messages/count_tokens", new { model = Toy, messages = new[] { new { role = "user", content = "Hi" } } }),
+        ];
+        foreach (var (path, body) in asks)
+        {
+            var answer = await Ask("POST", path, body);
+            Check(answer.Status == 404 && answer.Raw.Contains("not found") && !Downloaded(), $"{path} for a model that is not here: {answer.Status}");
+        }
+
+        // Pull
+        var pull = await Ask("POST", "/api/pull", new { model = "nonsense:1b" });
+        Check(pull.Frames[^1].TryGetProperty("error", out var error) && error.GetString()!.Contains(Toy), $"pulling an unknown model says what there is: {pull.Raw.Split('\n')[^2]}");
+        provider.RefusePull = (m, missing, _) => Task.FromResult<string?>($"no room for {missing}");
+        pull = await Ask("POST", "/api/pull", new { model = Toy });
+        Check(pull.Frames[^1].TryGetProperty("error", out error) && error.GetString() == "no room for 1185376" && !Downloaded(), $"the host can refuse a pull: {error}");
+        provider.RefusePull = null;
+        pull = await Ask("POST", "/api/pull", new { name = Toy, model = "" });
+        var last = pull.Frames.Last(f => f.TryGetProperty("digest", out _));
+        Check(pull.Frames[^1].GetProperty("status").GetString() == "success" && last.GetProperty("completed").GetInt64() == 1_185_376 && last.GetProperty("total").GetInt64() == 1_185_376,
+            $"pull by 'name' with an empty 'model': {last.GetRawText()}");
+        Check((await Names()).SequenceEqual([Toy]), "the pulled model is listed, and only that");
+        var row = (await Ask("GET", "/api/tags")).Frames[0].GetProperty("models")[0];
+        var file = Directory.EnumerateFiles(folder).Single(f => new FileInfo(f).Length == 1_185_376);
+        var sha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(file)));
+        Check(row.GetProperty("digest").GetString() == sha && last.GetProperty("digest").GetString() == "sha256:" + sha, $"the digest is the file's sha256: {row.GetProperty("digest")}, pull said {last.GetProperty("digest")}");
+        Check(row.GetProperty("modified_at").GetRawText().EndsWith("Z\"") && DateTime.UtcNow - row.GetProperty("modified_at").GetDateTime() is { TotalMinutes: > -1 and < 5 }, $"modified_at: {row.GetProperty("modified_at").GetRawText()}");
+        pull = await Ask("POST", "/api/pull", new { model = Toy, stream = false });
+        Check(pull.Status == 200 && pull.Frames is [var only] && only.GetProperty("status").GetString() == "success", $"pull again, not streamed: {pull.Raw}");
+
+        // Load, chat, unload
+        Check((await Names("/api/ps")).Length == 0, "nothing is loaded before anything is asked");
+        var load = await Ask("POST", "/api/generate", new { model = Toy });
+        Check(load.Frames is [var loaded] && loaded.GetProperty("done_reason").GetString() == "load" && loaded.GetProperty("response").GetString() == "", $"a generate without a prompt only loads: {load.Raw}");
+        var ps = (await Ask("GET", "/api/ps")).Frames[0].GetProperty("models")[0];
+        bool processor = device == "cpu";
+        Check(ps.GetProperty("name").GetString() == Toy && ps.GetProperty("size").GetInt64() > 0 && ps.GetProperty("size_vram").GetInt64() == (processor ? 0 : ps.GetProperty("size").GetInt64())
+            && ps.GetProperty("digest").GetString() == sha && ps.GetProperty("context_length").GetInt32() is > 0 and <= 2048, $"ps: {ps.GetRawText()}");
+        var chat = await Ask("POST", "/api/chat", new { model = Toy, messages = new[] { new { role = "user", content = "Once upon a time" } }, options = new { num_predict = 12, temperature = 0 } });
+        Check(chat.Frames.Length > 2 && chat.Frames[^1].GetProperty("eval_count").GetInt32() == 12 && !chat.Raw.Contains("\\u002B") && chat.Frames[0].GetProperty("created_at").GetRawText().EndsWith("Z\""),
+            $"chat, with a time Go can read: {chat.Frames[0].GetProperty("created_at").GetRawText()}");
+        var plain = await Ask("POST", "/api/generate", new { model = Toy, prompt = "Once upon a time", stream = false, options = new { num_predict = 8, temperature = 0 } });
+        var system = await Ask("POST", "/api/generate", new { model = Toy, system = "You tell stories about ships and nothing else.", prompt = "Once upon a time", stream = false, options = new { num_predict = 8, temperature = 0 } });
+        Check(system.Frames[0].GetProperty("prompt_eval_count").GetInt32() > plain.Frames[0].GetProperty("prompt_eval_count").GetInt32(), "generate reads 'system'");
+        var unload = await Ask("POST", "/api/chat", new { model = Toy, messages = Array.Empty<object>(), keep_alive = 0 });
+        Check(unload.Frames is [var gone] && gone.GetProperty("done_reason").GetString() == "unload" && (await Names("/api/ps")).Length == 0, $"keep_alive 0 unloads: {unload.Raw}");
+
+        // Delete, from memory and from the disk
+        await Ask("POST", "/api/generate", new { model = Toy });
+        var delete = await Ask("DELETE", "/api/delete", new { name = Toy, model = "" });
+        Check(delete.Status == 200 && !Downloaded() && (await Names()).Length == 0 && (await Names("/api/ps")).Length == 0, $"delete: {delete.Status}, files left {Directory.EnumerateFiles(folder).Count()}");
+        Check((await Ask("DELETE", "/api/delete", new { model = Toy })).Status == 404, "deleting it again is a 404");
+
+        if (args.Length > 2) await RunOllamasProgramAsync(args[2], address, folder, Check);
+
+        await app.StopAsync();
+        await registry.EvictAsync();
+        Directory.Delete(folder, true);
+        Console.WriteLine(failures == 0 ? "ollama-client-test: all passed" : $"ollama-client-test: {failures} FAILED");
+        return failures == 0 ? 0 : 1;
+    }
+
+    static async Task RunOllamasProgramAsync(string program, string address, string folder, Action<bool, string> check)
+    {
+        var home = Directory.CreateTempSubdirectory("ollama-home").FullName;   // it writes a key pair into its user's folder
+        async Task<(int Code, string Text)> Run(params string[] arguments)
+        {
+            var start = new ProcessStartInfo(program, arguments) { RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true, UseShellExecute = false,
+                StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
+            start.Environment["OLLAMA_HOST"] = address; start.Environment["USERPROFILE"] = start.Environment["HOME"] = home;
+            using var process = Process.Start(start)!;
+            process.StandardInput.Close();
+            var (output, errors) = (process.StandardOutput.ReadToEndAsync(), process.StandardError.ReadToEndAsync());
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            try { await process.WaitForExitAsync(limit.Token); } catch (OperationCanceledException) { process.Kill(true); }
+            var text = Regex.Replace(await output + await errors, "\u001b\\[[0-9;?]*[A-Za-z]", "").Trim();
+            Console.WriteLine($"--- ollama {string.Join(' ', arguments)} -> {process.ExitCode}\n{text}");
+            return (process.ExitCode, text);
+        }
+        check(await Run("list") is (0, var none) && !none.Contains(Toy), "ollama list, empty");
+        check(await Run("run", Toy, "Once upon a time") is (0, { Length: > 40 }), "ollama run downloads the model and answers");
+        check(await Run("list") is (0, var some) && Regex.IsMatch(some, @"tinystories:260k\s+[0-9a-f]{12}\s+1\.2 MB\s+.*ago"), "ollama list");
+        check(await Run("ps") is (0, var up) && Regex.IsMatch(up, @"tinystories:260k\s+[0-9a-f]{12}\s+.*100% (CPU|GPU).*Forever"), "ollama ps");
+        check(await Run("show", Toy) is (0, var shown) && shown.Contains("architecture"), "ollama show");
+        check(await Run("stop", Toy) is (0, _) && await Run("ps") is (0, var down) && !down.Contains(Toy), "ollama stop");
+        check(await Run("pull", Toy) is (0, var pulled) && pulled.Contains("success"), "ollama pull");
+        check(await Run("rm", Toy) is (0, var removed) && removed.Contains("deleted") && !Directory.EnumerateFiles(folder).Any(), "ollama rm");
+        check(await Run("pull", "nonsense:1b") is (not 0, var unknown) && unknown.Contains(Toy), "ollama pull of an unknown model says what there is");
+        Directory.Delete(home, true);
+    }
+}

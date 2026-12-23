@@ -113,9 +113,7 @@ public sealed class HubModelProvider : IAiModelProvider
         // local-file source) has nothing to report, and null already means "nothing has fetched it".
         if (_source is not ICachingModelSource caching) return null;
 
-        var key = opt.IsOllama
-            ? HubModelSource.OllamaCacheKey(opt.OllamaModel!, opt.OllamaTag!, "model")
-            : caching.CacheKey(opt.Repo, opt.File);
+        var key = StoreKey(opt, caching);
 
         // In flight: the downloader knows exactly how far it is.
         foreach (var d in caching.ActiveDownloads)
@@ -143,6 +141,83 @@ public sealed class HubModelProvider : IAiModelProvider
         foreach (var m in _models)
             if (await CachedFractionAsync(m.Name, ct).ConfigureAwait(false) == 1d) cached.Add(m.Name);
         return cached;
+    }
+
+    private static string StoreKey(HubModelOption opt, ICachingModelSource caching) => opt.IsOllama
+        ? HubModelSource.OllamaCacheKey(opt.OllamaModel!, opt.OllamaTag!, "model")
+        : caching.CacheKey(opt.Repo, opt.File);
+
+    /// <inheritdoc />
+    public async Task<AiInstalledModel?> InstalledAsync(string name, CancellationToken ct = default)
+    {
+        if (Find(name) is not { } opt || _source is not ICachingModelSource caching) return null;
+        var key = StoreKey(opt, caching);
+        if (caching.ActiveDownloads.Any(d => d.Key == key) || !await caching.Store.ExistsAsync(key, ct).ConfigureAwait(false)) return null;
+        long size = opt.ApproxSizeBytes;
+        if (caching.Store is IResumableModelStore resumable) size = (await resumable.GetStateAsync(key, ct).ConfigureAwait(false)).BytesWritten;
+        var id = caching.Store is IContentIdStore ids ? await ids.GetContentIdAsync(key, ct).ConfigureAwait(false) : null;
+        // a FileModelStore keeps each entry as one file named by its key (the key its ListAsync returns is the file name)
+        DateTime? modified = caching.Store is FileModelStore files && new FileInfo(Path.Combine(files.RootDirectory, key)) is { Exists: true } file ? file.LastWriteTimeUtc : null;
+        return new AiInstalledModel(id?.Sha256, size, modified);
+    }
+
+    /// <summary>True when the model source keeps what it downloads.</summary>
+    public bool CanChangeModels => _source is ICachingModelSource;
+
+    /// <summary>
+    /// Asked before <see cref="PullAsync"/> downloads anything: a text refuses the download and is what the client is told (no room on the disk, say); null allows it.
+    /// The bytes are what is still missing. Not asked when a chat request loads a model that is not here: see <see cref="AiApiRouter.InstalledModelsOnly"/>.
+    /// </summary>
+    public Func<HubModelOption, long, CancellationToken, Task<string?>>? RefusePull { get; set; }
+
+    /// <inheritdoc />
+    public async Task PullAsync(string name, Func<AiPullProgress, Task> report, CancellationToken ct = default)
+    {
+        var opt = Find(name) ?? throw new FileNotFoundException(
+            $"'{name}' is not a model this server can download. It can download: {string.Join(", ", _models.Select(m => m.Name))}.");
+        if (_source is not ICachingModelSource caching) throw new NotSupportedException($"{_source.GetType().Name} does not keep what it downloads.");
+        if (await InstalledAsync(name, ct).ConfigureAwait(false) is { } here)
+        {
+            await report(new(here.Digest is { } sha ? "sha256:" + sha : opt.CacheFileHint, here.SizeBytes, here.SizeBytes)).ConfigureAwait(false);
+            return;
+        }
+        var key = StoreKey(opt, caching);
+        long started = caching.Store is IResumableModelStore resumable ? (await resumable.GetStateAsync(key, ct).ConfigureAwait(false)).BytesWritten : 0;
+        if (RefusePull != null && await RefusePull(opt, Math.Max(0, opt.ApproxSizeBytes - started), ct).ConfigureAwait(false) is { } refusal) throw new IOException(refusal);
+
+        string digest = (opt.IsOllama ? null : await _source.GetContentIdAsync(opt.Repo, opt.File, ct).ConfigureAwait(false)) ?? opt.CacheFileHint;
+        await report(new(digest, 0, opt.ApproxSizeBytes)).ConfigureAwait(false);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var opening = OpenModelAsync(opt, stop.Token);
+        try
+        {
+            // The bytes come from the source's own list, which every ICachingModelSource has; reported from here alone, so never two writes at once.
+            while (await Task.WhenAny(opening, Task.Delay(250, CancellationToken.None)).ConfigureAwait(false) != opening)
+                foreach (var d in caching.ActiveDownloads)
+                    if (d.Key == key) await report(new(digest, d.BytesReceived, d.TotalBytes > 0 ? d.TotalBytes : opt.ApproxSizeBytes)).ConfigureAwait(false);
+        }
+        catch
+        {
+            stop.Cancel();
+            try { (await opening.ConfigureAwait(false)).Dispose(); } catch { /* it was stopped; what counts is why */ }
+            throw;
+        }
+        await using var file = await opening.ConfigureAwait(false);
+        await report(new(digest, file.Length, file.Length)).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> DeleteAsync(string name, CancellationToken ct = default)
+    {
+        if (Find(name) is not { } opt) return false;
+        if (_source is not ICachingModelSource caching) throw new NotSupportedException($"{_source.GetType().Name} does not keep what it downloads.");
+        var key = StoreKey(opt, caching);
+        if (caching.ActiveDownloads.Any(d => d.Key == key)) throw new InvalidOperationException($"'{opt.Name}' is being downloaded right now.");
+        bool here = caching.Store is IResumableModelStore resumable
+            ? (await resumable.GetStateAsync(key, ct).ConfigureAwait(false)).Exists
+            : await caching.Store.ExistsAsync(key, ct).ConfigureAwait(false);
+        if (here) await caching.Store.RemoveAsync(key, ct).ConfigureAwait(false);
+        return here;
     }
 
     /// <summary>Name, size, purpose and how much is cached - what a picker needs before asking.</summary>
@@ -191,19 +266,7 @@ public sealed class HubModelProvider : IAiModelProvider
         // download - MEASURED 44.4 s for 1.83 GB - and a stage announced only on the way out would leave
         // exactly that stretch unreported, which is the stretch the user is staring at.
         OnLoadProgress?.Invoke("fetch", 0);
-        // Plain HTTP into OPFS. A range request fetches only what is read.
-        // Ollama addressing (model:tag/layer) is deliberately outside IModelSource - it is not repo/path, and
-        // pretending otherwise would force every implementer to honour a shape it does not have. So it is a
-        // capability test, with a message that names the actual limitation rather than a cast failure.
-        var stream = opt.IsOllama
-            ? _source is HubModelSource hub
-                ? await hub.OpenOllamaAsync(opt.OllamaModel!, opt.OllamaTag!, "model", cancellationToken: ct)
-                    .ConfigureAwait(false)
-                : throw new NotSupportedException(
-                    $"'{opt.Name}' comes from the ollama registry, which this model source does not serve " +
-                    $"({_source.GetType().Name}). Use HubModelSource, or configure the model by its " +
-                    "HuggingFace repo/file coordinates instead.")
-            : await _source.OpenAsync(opt.Repo, opt.File, ct).ConfigureAwait(false);
+        var stream = await OpenModelAsync(opt, ct).ConfigureAwait(false);
         try
         {
             stream.Seek(0, SeekOrigin.Begin);
@@ -235,6 +298,20 @@ public sealed class HubModelProvider : IAiModelProvider
             throw;
         }
     }
+
+    // Plain HTTP into OPFS. A range request fetches only what is read.
+    // Ollama addressing (model:tag/layer) is deliberately outside IModelSource - it is not repo/path, and
+    // pretending otherwise would force every implementer to honour a shape it does not have. So it is a
+    // capability test, with a message that names the actual limitation rather than a cast failure.
+    private async Task<Stream> OpenModelAsync(HubModelOption opt, CancellationToken ct) => opt.IsOllama
+        ? _source is HubModelSource hub
+            ? await hub.OpenOllamaAsync(opt.OllamaModel!, opt.OllamaTag!, "model", cancellationToken: ct)
+                .ConfigureAwait(false)
+            : throw new NotSupportedException(
+                $"'{opt.Name}' comes from the ollama registry, which this model source does not serve " +
+                $"({_source.GetType().Name}). Use HubModelSource, or configure the model by its " +
+                "HuggingFace repo/file coordinates instead.")
+        : await _source.OpenAsync(opt.Repo, opt.File, ct).ConfigureAwait(false);
 
     /// <summary>Which decoder a loaded model uses (see <see cref="OllamaCacheModelProvider.Engine"/>). Default <see cref="GgufEngine.Auto"/>.</summary>
     public GgufEngine Engine { get; set; } = GgufEngine.Auto;

@@ -9,6 +9,16 @@ What the browser hive member needed from the server (SpawnDev.AI.Hive itself is 
 
 - `AiWorkerServerOptions.ServerTools` (default true). False leaves out `generate_image` and `github_lookup`, for apps that ask before they download:
   with them, "draw me a cat" loads the image model whatever model the user agreed to. Test: `ToolPlumbingTests.ServerToolsCanBeLeftOut`.
+- Ollama's own clients, checked with `ollama` 0.40.25 itself (`ollama-client-test [cpu|cuda|opencl] [path of ollama.exe]`): list, run, ps, show, stop, pull, rm.
+  - New routes: GET `/api/ps`, POST `/api/pull` (progress frames or `stream: false`), DELETE `/api/delete`. The last two answer 403 unless the host sets
+    `AiApiRouter.AllowModelChanges`; `HubModelProvider.RefusePull` lets a host refuse one download (no room). `IAiModelProvider` gets `InstalledAsync`,
+    `CanChangeModels`, `PullAsync` and `DeleteAsync`, all with defaults.
+  - `AiApiRouter.InstalledModelsOnly` (default false): only models on this device are listed and served, the others are a 404. Without it a request for a
+    configured model downloads it, whatever its size.
+  - A generate without a prompt, or a chat without messages, loads the model, or unloads it with `keep_alive` 0. It used to answer an empty question.
+  - Fixed: `created_at` was unreadable for Go (the + of its offset is escaped as \u002B in JSON): times are UTC with a Z now. `/api/show` read only `model`, and
+    Ollama's program also sends it empty, with the name in `name`. `/api/tags` had no `digest` and `modified_at`, which crashed `ollama list`. `/api/generate`
+    ignored `system`.
 - `/ai/hive/*`: `{ "id": assignment id }` bodies for load / pin / unpin / unload (400 `not_an_assignment_id` for an unknown one),
   POST `/ai/hive/expect { ids, end }` (announce a Load before it is acknowledged, so a request routed in the gap waits instead of a 409),
   GET `/ai/hive/state?cached=0` (in-memory only, for a poll).

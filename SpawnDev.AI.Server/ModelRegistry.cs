@@ -78,6 +78,7 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     private int _waiting;                             // callers waiting on _gate (the queue depth)
     private string? _slotKey;                         // OnDemand: the key of the one chat model; under _gate
     private long _loadGeneration;
+    private readonly Dictionary<string, AiModelInfo> _loadedInfo = new(StringComparer.Ordinal);   // what each key's last load read from the model file; lock(_loadedInfo)
     private readonly Dictionary<string, int> _waitingByKey = new(StringComparer.Ordinal);   // the same callers per model key; lock(_waitingByKey)
     // LoRA adapter per canonical model name: applied at every OnDemand load of that model and on the resident one when set. Dir = the PEFT
     // directory's full path when it was set from one (SetAdapterAsync(string, string?)), so a request's `adapter` field can name it by path.
@@ -89,7 +90,7 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     /// <summary>
     /// A registry whose chat models live in <paramref name="residency"/>: pass the application's shared <see cref="ModelResidency"/> so chat models
     /// and the other kinds share one budget (then do NOT also register a "chat" holder with it). Null = a residency of its own, with no budget, which
-    /// keeps the one OnDemand model exactly as before; a holder registered for the registry (<see cref="IsLoaded"/> / <see cref="EvictAsync"/>) then
+    /// keeps the one OnDemand model exactly as before; a holder registered for the registry (<see cref="IsLoaded"/> / <see cref="EvictAsync()"/>) then
     /// stands for it in the application's residency.
     /// </summary>
     public ModelRegistry(IAiModelProvider provider, Accelerator accelerator, int maxSeqLen, ModelResidency? residency)
@@ -224,6 +225,7 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     {
         var model = await _provider.LoadAsync(canonical, _accelerator, _maxSeqLen, EnableWebGPUDecodeCapture, adapter, ct).ConfigureAwait(false);
         model.AdapterLabel = adapter != null ? label : null;
+        lock (_loadedInfo) _loadedInfo[key] = model.Info;
         ResetTelemetry(key);
         Interlocked.Increment(ref _loadGeneration);
         return model;
@@ -419,6 +421,42 @@ public sealed partial class ModelRegistry : IAsyncDisposable
         }
         finally { _gate.Release(); }
     }
+
+    /// <summary>
+    /// Free <paramref name="modelName"/> from GPU memory if it is the OnDemand model, after the generation in progress; any other resident model stays. False when it
+    /// was not resident, and always in Managed mode, where the planner's Unload decides (a client's keep_alive 0 is not the planner's word).
+    /// </summary>
+    public async Task<bool> EvictAsync(string modelName, CancellationToken ct = default)
+    {
+        if (Mode == ResidencyMode.Managed || await _provider.ResolveAsync(modelName, ct).ConfigureAwait(false) is not { } canonical) return false;
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_slotKey != KeyPrefix + canonical) return false;
+            int released = await _residency.ReleaseAsync(_slotKey).ConfigureAwait(false);
+            _slotKey = null;
+            Interlocked.Increment(ref _loadGeneration);
+            return released > 0;
+        }
+        finally { _gate.Release(); }
+    }
+
+    /// <summary>The chat models in device memory, for GET /api/ps: id, bytes held, what the model file says, the context length they run with.</summary>
+    public IReadOnlyList<(string Id, long Bytes, AiModelInfo? Info, int ContextLength)> Loaded()
+    {
+        var loaded = new List<(string, long, AiModelInfo?, int)>();
+        foreach (var r in _residency.Resident)
+        {
+            if (!r.Key.StartsWith(KeyPrefix, StringComparison.Ordinal)) continue;
+            AiModelInfo? info;
+            lock (_loadedInfo) info = _loadedInfo.GetValueOrDefault(r.Key);
+            loaded.Add((r.Key[KeyPrefix.Length..], r.Bytes, info, info is { ContextLength: > 0 } ? (int)Math.Min(info.ContextLength, _maxSeqLen) : _maxSeqLen));
+        }
+        return loaded;
+    }
+
+    /// <summary>True when the models run on the processor, so that what they hold is ordinary memory.</summary>
+    public bool OnProcessor => _accelerator.AcceleratorType is AcceleratorType.CPU or AcceleratorType.Velocity;
 
     public async ValueTask DisposeAsync()
     {

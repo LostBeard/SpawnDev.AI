@@ -14,7 +14,13 @@ public sealed record OllamaModel(
     string? MmprojPath,     // projector (vision mmproj) blob, or null for text-only
     string? ParamsJson,     // params blob (sampling defaults / stop arrays) JSON, or null
     bool HasOllamaTemplate, // an Ollama "template" layer is present (Go template; secondary to GGUF chat_template)
-    bool HasSystem);        // an Ollama "system" layer is present
+    bool HasSystem)         // an Ollama "system" layer is present
+{
+    /// <summary>sha256 of the manifest (64 hex digits): the id Ollama shows and reports as "digest".</summary>
+    public string ManifestDigest { get; init; } = "";
+    /// <summary>When the manifest was written (UTC): Ollama's "modified_at".</summary>
+    public DateTime ModifiedUtc { get; init; }
+}
 
 /// <summary>
 /// Reads Ollama's model cache (<c>~/.ollama/models</c> or <c>$OLLAMA_MODELS</c>) — an OCI/Docker
@@ -85,7 +91,8 @@ public sealed class OllamaModelStore
     {
         try
         {
-            using var doc = JsonDocument.Parse(File.ReadAllBytes(manifestFile));
+            var manifest = File.ReadAllBytes(manifestFile);
+            using var doc = JsonDocument.Parse(manifest);
             if (!doc.RootElement.TryGetProperty("layers", out var layers)) return null;
 
             string? modelDigest = null, projDigest = null, paramsDigest = null;
@@ -122,7 +129,11 @@ public sealed class OllamaModelStore
             }
 
             return new OllamaModel(DisplayName(manifestFile), ggufPath, modelSize, projPath, paramsJson,
-                hasTemplate, hasSystem);
+                hasTemplate, hasSystem)
+            {
+                ManifestDigest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(manifest)),
+                ModifiedUtc = File.GetLastWriteTimeUtc(manifestFile),
+            };
         }
         catch
         {
