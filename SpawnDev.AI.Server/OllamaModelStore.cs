@@ -28,6 +28,10 @@ public sealed record OllamaModel(
 /// WITHOUT copying anything. Verified against a real cache (17/17 models resolved: gemma4, gpt-oss,
 /// qwen2.5-coder, deepseek-r1, llama3.1, custom spawndev-coder, …).
 /// </summary>
+/// <remarks>
+/// Ollama keeps its manifests in two folders, checked with 0.40.25: <c>manifests-v2</c>, which it writes now, and <c>manifests</c>, from before. A name in both counts from
+/// the first, as in Ollama. A manifest can also be a list with one manifest per runner; the one with a GGUF file is ours.
+/// </remarks>
 public sealed class OllamaModelStore
 {
     private const string ModelMedia     = "application/vnd.ollama.image.model";
@@ -36,13 +40,13 @@ public sealed class OllamaModelStore
     private const string TemplateMedia  = "application/vnd.ollama.image.template";
     private const string SystemMedia    = "application/vnd.ollama.image.system";
 
-    private readonly string _root;          // …/models
-    private readonly string _manifestsRoot; // …/models/manifests
+    private readonly string _root;            // …/models
+    private readonly string[] _manifestRoots; // …/models/manifests-v2 and …/models/manifests
 
     public OllamaModelStore(string? modelsRoot = null)
     {
         _root = modelsRoot ?? DefaultRoot();
-        _manifestsRoot = Path.Combine(_root, "manifests");
+        _manifestRoots = [Path.Combine(_root, "manifests-v2"), Path.Combine(_root, "manifests")];
     }
 
     /// <summary>Default cache root: <c>$OLLAMA_MODELS</c> else <c>%USERPROFILE%/.ollama/models</c>.</summary>
@@ -55,45 +59,66 @@ public sealed class OllamaModelStore
         return Path.Combine(home, ".ollama", "models");
     }
 
-    public bool CacheExists => Directory.Exists(_manifestsRoot);
+    public bool CacheExists => _manifestRoots.Any(Directory.Exists);
 
     /// <summary>Enumerate every cached model whose GGUF blob is present on disk.</summary>
     public IReadOnlyList<OllamaModel> List()
     {
         var result = new List<OllamaModel>();
-        if (!CacheExists) return result;
-
-        foreach (var manifestFile in Directory.EnumerateFiles(_manifestsRoot, "*", SearchOption.AllDirectories))
-        {
-            var m = TryParseManifest(manifestFile);
-            if (m != null) result.Add(m);
-        }
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var root in _manifestRoots.Where(Directory.Exists))
+            foreach (var manifestFile in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+            {
+                var name = DisplayName(root, manifestFile);
+                if (!seen.Contains(name) && TryParseManifest(name, manifestFile) is { } m && seen.Add(name)) result.Add(m);
+            }
         result.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
         return result;
     }
 
     /// <summary>
     /// Resolve a requested model name to its blobs. Accepts the forms Ollama clients send:
-    /// "gemma4:12b", "gemma4" (→ "gemma4:latest"), "ZimaBlueAI/Model:latest". Returns null if not cached.
+    /// "gemma4:12b", "gemma4" (→ "gemma4:latest"), "ZimaBlueAI/Model:latest", "hf.co/bartowski/Model:Q4_K_M" (also without its host). Returns null if not cached.
     /// </summary>
     public OllamaModel? Resolve(string name)
     {
         if (string.IsNullOrWhiteSpace(name)) return null;
         string wanted = name.Contains(':') ? name : name + ":latest";
         // Match by display name (handles the library/ namespace + tag normalization uniformly).
-        foreach (var m in List())
-            if (string.Equals(m.Name, wanted, StringComparison.OrdinalIgnoreCase))
-                return m;
-        return null;
+        var all = List();
+        return all.FirstOrDefault(m => string.Equals(m.Name, wanted, StringComparison.OrdinalIgnoreCase))
+            ?? all.FirstOrDefault(m => m.Name.Split('/') is [_, _, _] && string.Equals(m.Name[(m.Name.IndexOf('/') + 1)..], wanted, StringComparison.OrdinalIgnoreCase));
     }
 
-    private OllamaModel? TryParseManifest(string manifestFile)
+    private OllamaModel? TryParseManifest(string name, string manifestFile)
     {
         try
         {
             var manifest = File.ReadAllBytes(manifestFile);
             using var doc = JsonDocument.Parse(manifest);
-            if (!doc.RootElement.TryGetProperty("layers", out var layers)) return null;
+            var choices = doc.RootElement.TryGetProperty("manifests", out var list) && list.ValueKind == JsonValueKind.Array ? list.EnumerateArray().ToArray() : [doc.RootElement];
+            foreach (var choice in choices)
+                if (FromManifest(name, manifestFile, manifest, choice) is { } model) return model;
+            return null;
+        }
+        catch
+        {
+            return null; // a malformed/partial manifest must not break listing the rest
+        }
+    }
+
+    // One manifest. In a list it is either there in full or only named by its digest, and then it is a blob of its own.
+    private OllamaModel? FromManifest(string name, string manifestFile, byte[] manifest, JsonElement element)
+    {
+        JsonDocument? referenced = null;
+        try
+        {
+            if (!element.TryGetProperty("layers", out var layers))
+            {
+                if (!element.TryGetProperty("digest", out var reference) || reference.GetString() is not { } digest || !File.Exists(BlobPath(digest))) return null;
+                referenced = JsonDocument.Parse(File.ReadAllBytes(BlobPath(digest)));
+                if (!referenced.RootElement.TryGetProperty("layers", out layers)) return null;
+            }
 
             string? modelDigest = null, projDigest = null, paramsDigest = null;
             long modelSize = 0;
@@ -128,32 +153,30 @@ public sealed class OllamaModelStore
                 if (File.Exists(pp)) paramsJson = File.ReadAllText(pp);
             }
 
-            return new OllamaModel(DisplayName(manifestFile), ggufPath, modelSize, projPath, paramsJson,
+            return new OllamaModel(name, ggufPath, modelSize, projPath, paramsJson,
                 hasTemplate, hasSystem)
             {
                 ManifestDigest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(manifest)),
                 ModifiedUtc = File.GetLastWriteTimeUtc(manifestFile),
             };
         }
-        catch
-        {
-            return null; // a malformed/partial manifest must not break listing the rest
-        }
+        finally { referenced?.Dispose(); }
     }
 
     // Manifest digests are "sha256:<hex>"; on disk the blob file is "sha256-<hex>".
     private string BlobPath(string digest) => Path.Combine(_root, "blobs", digest.Replace(':', '-'));
 
-    // …/manifests/registry.ollama.ai/<ns>/<model>/<tag> → "<model>:<tag>" (library ns hidden, like Ollama).
-    private string DisplayName(string manifestFile)
+    // <host>/<ns>/<model>/<tag> → "<model>:<tag>", with the host unless it is Ollama's own, and the namespace unless it is "library": what Ollama shows.
+    private static string DisplayName(string root, string manifestFile)
     {
-        var rel = Path.GetRelativePath(_manifestsRoot, manifestFile).Replace('\\', '/');
+        var rel = Path.GetRelativePath(root, manifestFile).Replace('\\', '/');
         var parts = rel.Split('/');
         if (parts.Length < 4) return rel; // unexpected shape — surface raw rather than guess
         var ns = parts[1];
         var model = string.Join('/', parts[2..^1]);
         var tag = parts[^1];
-        var prefix = ns == "library" ? model : $"{ns}/{model}";
+        var host = parts[0].Replace("%3A", ":", StringComparison.OrdinalIgnoreCase);
+        var prefix = !(host is "registry.ollama.ai" or "ollama.com") ? $"{host}/{ns}/{model}" : ns == "library" ? model : $"{ns}/{model}";
         return $"{prefix}:{tag}";
     }
 }

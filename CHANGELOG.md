@@ -19,6 +19,12 @@ What the browser hive member needed from the server (SpawnDev.AI.Hive itself is 
   - Fixed: `created_at` was unreadable for Go (the + of its offset is escaped as \u002B in JSON): times are UTC with a Z now. `/api/show` read only `model`, and
     Ollama's program also sends it empty, with the name in `name`. `/api/tags` had no `digest` and `modified_at`, which crashed `ollama list`. `/api/generate`
     ignored `system`.
+- Models that other programs keep on this computer, served from where they lie, without a copy (`local-models-test [cpu|cuda|opencl] [path of ollama.exe]`):
+  - `LocalModels` finds those of Ollama, LM Studio, Hugging Face's cache and any folder; `LocalModelProvider` serves them and never changes or deletes one. Files in a folder laid out
+    as owner/repo get the name Ollama gives them, `hf.co/owner/repo:Q4_K_M`.
+  - `CombinedModelProvider` makes several providers one: a server's own downloads and these. `/api/delete` of another program's model is a 403 that says so.
+  - Fixed: `OllamaModelStore` found nothing of a current Ollama (0.40.25), which keeps its manifests in `manifests-v2`; the old folder is read after it. A manifest list (one manifest per
+    runner) is read too. **Names change** for models from other hosts: `hf.co/bartowski/X:Q4_K_M` as Ollama shows it, no longer `bartowski/X:Q4_K_M`; requests may still leave the host out.
 - `AiApiRouter.StreamPulse` (default 10 s, zero: never): a chat stream that is silent for so long gets a sign of life, a `ping` event on `/v1/messages` (as Anthropic sends it) and
   a comment line on `/v1/chat/completions`. Reading Claude Code's 12,320 tokens took 14 minutes on an Intel HD 620; it heard nothing, hung up and asked again. Ollama's format has no such thing.
 - Claude Code (2.1.357) answers through `/v1/messages`; four faults it showed, all in `ollama-client-test` now:

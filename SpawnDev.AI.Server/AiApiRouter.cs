@@ -748,6 +748,7 @@ public sealed class AiApiRouter
         try { deleted = await _engine.Registry.Provider.DeleteAsync(name, t.Aborted); }
         // being downloaded, or loaded again by another request since the line above (the file is open)
         catch (Exception ex) when (ex is InvalidOperationException or IOException) { await OllamaError(t, ex.Message, 409); return; }
+        catch (NotSupportedException ex) { await OllamaError(t, ex.Message, 403); return; }   // another program's file (CombinedModelProvider)
         if (deleted) await t.WriteTextAsync(200, "");
         else await OllamaError(t, $"model '{name}' not found", 404);
     }
