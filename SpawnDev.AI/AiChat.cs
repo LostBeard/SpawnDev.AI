@@ -96,8 +96,9 @@ public sealed class AiChatRequest
 public enum AiLongPrompt
 {
     /// <summary>
-    /// Forget the oldest messages, whole ones, as Ollama does. System messages and the last message stay. More than necessary goes at once (a quarter of the
-    /// context), so that the next turns begin with the same text and its cached part is used again. A last message that is too long by itself loses its beginning.
+    /// Forget the oldest messages, whole ones, as Ollama does. System messages, the user's latest question and the last message stay, and a tool's result
+    /// goes together with its call. More than necessary goes at once (a quarter of the context), so that the next turns begin with the same text and its cached
+    /// part is used again. When what has to stay is too long by itself, the prompt loses its beginning.
     /// </summary>
     DropOldest,
     /// <summary>Refuse with <see cref="AiPromptTooLongException"/>, as OpenAI and Anthropic do: their clients shorten the conversation themselves.</summary>

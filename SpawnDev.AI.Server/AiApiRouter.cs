@@ -842,17 +842,19 @@ public sealed class AiApiRouter
             return;
         }
 
-        await _engine.CheckPromptAsync(request, t.Aborted);   // while the answer can still be a 400
-        await t.StartEventStreamAsync(AiEventStreamKind.Sse);
+        // The stream starts when the engine has taken the request: until then the answer can still be a 400.
+        var start = Once(() => t.StartEventStreamAsync(AiEventStreamKind.Sse));
         bool first = true;
         var res2 = await _engine.ChatStreamAsync(request, async delta =>
         {
+            await start();
             var choice = first
                 ? new { index = 0, delta = (object)new { role = "assistant", content = delta }, finish_reason = (string?)null }
                 : new { index = 0, delta = (object)new { content = delta }, finish_reason = (string?)null };
             first = false;
             await t.WriteEventAsync(null, new { id, @object = "chat.completion.chunk", created, model, choices = new[] { choice } });
-        }, t.Aborted);
+        }, start, t.Aborted);
+        await start();
         await t.WriteEventAsync(null, new { id, @object = "chat.completion.chunk", created, model, choices = new[] { new { index = 0, delta = new { }, finish_reason = FinishReason(res2) } } });
         await t.WriteRawAsync("data: [DONE]\n\n");
     }
@@ -874,7 +876,6 @@ public sealed class AiApiRouter
         var adapter = ReadChatAdapter(req);
         bool refuse = GetBool(req, "truncate") == false;   // Ollama's field: an error instead of a shortened conversation
         var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req), LongPrompt = refuse ? AiLongPrompt.Refuse : AiLongPrompt.DropOldest };
-        await _engine.CheckPromptAsync(request, t.Aborted);
 
         if (tools != null)
         {
@@ -898,10 +899,14 @@ public sealed class AiApiRouter
             return;
         }
 
-        await t.StartEventStreamAsync(AiEventStreamKind.Ndjson);
+        var start = Once(() => t.StartEventStreamAsync(AiEventStreamKind.Ndjson));
+        if (!refuse) await start();   // nothing left to refuse: the client hears from us while the model loads
         var res2 = await _engine.ChatStreamAsync(request, async delta =>
-            await t.WriteEventAsync(null, new { model, created_at = created, message = new { role = "assistant", content = delta }, done = false }),
-            t.Aborted);
+        {
+            await start();
+            await t.WriteEventAsync(null, new { model, created_at = created, message = new { role = "assistant", content = delta }, done = false });
+        }, start, t.Aborted);
+        await start();
         await t.WriteEventAsync(null, OllamaDoneFrame(model, created, "message", new { role = "assistant", content = "" }, res2, OllamaDone(res2)));
     }
 
@@ -955,7 +960,7 @@ public sealed class AiApiRouter
         string model = GetString(req, "model") ?? "";
         if (InstalledModelsOnly && await ServedAsync(model, t.Aborted) == null) { await AnthropicError(t, $"model '{model}' not found", 404); return; }
         var messages = AnthropicMessages(req);
-        int n = await _engine.CountTokensAsync(model, messages, t.Aborted);
+        int n = await _engine.CountTokensAsync(model, messages, GetTools(req), t.Aborted);
         await t.WriteJsonAsync(200, new { input_tokens = n });
     }
 
@@ -991,17 +996,22 @@ public sealed class AiApiRouter
             return;
         }
 
-        await _engine.CheckPromptAsync(request, t.Aborted);   // while the answer can still be a 400: Claude Code then compacts the conversation
         // Streaming (Claude CLI times out on buffered silence): text deltas stream live - the engine
         // holds back tool markup when tools are present - and tool_use blocks emit at the end.
         // Streaming also makes a client disconnect ABORT generation (the event write throws).
-        await t.StartEventStreamAsync(AiEventStreamKind.Sse);
-        await t.WriteEventAsync("message_start", new { type = "message_start", message = new { id, type = "message", role = "assistant", model, content = Array.Empty<object>(), stop_reason = (string?)null, stop_sequence = (string?)null, usage = new { input_tokens = 0, output_tokens = 1 } } });
-        await t.WriteEventAsync("content_block_start", new { type = "content_block_start", index = 0, content_block = new { type = "text", text = "" } });
-
+        // It starts when the engine has taken the request. Until then the answer can still be a 400, after which Claude Code compacts the conversation.
+        var start = Once(async () =>
+        {
+            await t.StartEventStreamAsync(AiEventStreamKind.Sse);
+            await t.WriteEventAsync("message_start", new { type = "message_start", message = new { id, type = "message", role = "assistant", model, content = Array.Empty<object>(), stop_reason = (string?)null, stop_sequence = (string?)null, usage = new { input_tokens = 0, output_tokens = 1 } } });
+            await t.WriteEventAsync("content_block_start", new { type = "content_block_start", index = 0, content_block = new { type = "text", text = "" } });
+        });
         var sres = await _engine.ChatStreamAsync(request, async delta =>
-            await t.WriteEventAsync("content_block_delta", new { type = "content_block_delta", index = 0, delta = new { type = "text_delta", text = delta } }),
-            t.Aborted);
+        {
+            await start();
+            await t.WriteEventAsync("content_block_delta", new { type = "content_block_delta", index = 0, delta = new { type = "text_delta", text = delta } });
+        }, start, t.Aborted);
+        await start();
 
         await t.WriteEventAsync("content_block_stop", new { type = "content_block_stop", index = 0 });
         int bi = 1;
@@ -1014,6 +1024,13 @@ public sealed class AiApiRouter
         }
         await t.WriteEventAsync("message_delta", new { type = "message_delta", delta = new { stop_reason = sres.ToolCalls.Count > 0 ? "tool_use" : AnthropicStop(sres), stop_sequence = (string?)null }, usage = new { output_tokens = sres.GeneratedTokens } });
         await t.WriteEventAsync("message_stop", new { type = "message_stop" });
+    }
+
+    // The stream's beginning, which the engine asks for when it has taken the request, and the first delta if there was no prompt (AiChatEngine.ChatStreamAsync).
+    private static Func<Task> Once(Func<Task> action)
+    {
+        bool done = false;
+        return () => { if (done) return Task.CompletedTask; done = true; return action(); };
     }
 
     // ── Request parsing (protocol JSON → contracts) ──

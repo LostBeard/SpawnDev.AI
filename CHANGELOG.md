@@ -19,13 +19,16 @@ What the browser hive member needed from the server (SpawnDev.AI.Hive itself is 
   - Fixed: `created_at` was unreadable for Go (the + of its offset is escaped as \u002B in JSON): times are UTC with a Z now. `/api/show` read only `model`, and
     Ollama's program also sends it empty, with the name in `name`. `/api/tags` had no `digest` and `modified_at`, which crashed `ollama list`. `/api/generate`
     ignored `system`.
-- Claude Code (2.1.357) answers through `/v1/messages`; three faults it showed, all in `ollama-client-test` now:
+- Claude Code (2.1.357) answers through `/v1/messages`; four faults it showed, all in `ollama-client-test` now:
   - `system` as a list of blocks was ignored, and Claude Code always sends a list. System messages before the first answer join it.
   - A conversation longer than the context lost its beginning in the middle of a word, the system prompt first, and nobody was told.
     `/v1/messages` and `/v1/chat/completions` answer 400 now, in the services' own words ("prompt is too long: N tokens > M maximum",
-    `context_length_exceeded`), before a stream starts; Claude Code explains it or compacts. `/api/chat` forgets the oldest whole messages, as Ollama does, and
-    keeps system messages and the last one (`truncate: false`: 400). It forgets in steps of a quarter of the context, so most turns still reuse the cached
-    prefix. In code: `AiChatRequest.LongPrompt`, `AiPromptTooLongException`, `AiChatEngine.CheckPromptAsync`.
+    `context_length_exceeded`), also for a stream; Claude Code explains it or compacts. `/api/chat` forgets the oldest whole messages, as Ollama does, and keeps
+    system messages, the latest question and the last message (`truncate: false`: 400). A tool's result goes together with its call. It forgets in steps of
+    a quarter of the context, so most turns still reuse the cached prefix. In code: `AiChatRequest.LongPrompt` and `AiPromptTooLongException` (SpawnDev.AI), and
+    `AiChatEngine.ChatStreamAsync` with `onStart`, which is called when the model is loaded and the prompt fits: the OpenAI and Anthropic streams start then, so
+    a model that does not load is an error status too and no longer an event in a 200.
+  - `/v1/messages/count_tokens` left out the tools, most of Claude Code's prompt.
   - Text blocks of one message were joined without a break.
 - `/ai/hive/*`: `{ "id": assignment id }` bodies for load / pin / unpin / unload (400 `not_an_assignment_id` for an unknown one),
   POST `/ai/hive/expect { ids, end }` (announce a Load before it is acknowledged, so a request routed in the gap waits instead of a 409),

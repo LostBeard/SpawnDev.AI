@@ -128,11 +128,15 @@ public sealed class AiChatEngine : IAiChatService
     public Task<AiModelInfo?> ShowModelAsync(string name, CancellationToken ct = default)
         => _registry.Provider.ShowAsync(name, ct);
 
-    public async Task<int> CountTokensAsync(string model, IReadOnlyList<AiChatMessage> messages, CancellationToken ct = default)
+    public Task<int> CountTokensAsync(string model, IReadOnlyList<AiChatMessage> messages, CancellationToken ct = default)
+        => CountTokensAsync(model, messages, null, ct);
+
+    /// <summary>The length of the prompt a chat with these messages and tools (raw JSON definitions) would have.</summary>
+    public async Task<int> CountTokensAsync(string model, IReadOnlyList<AiChatMessage> messages, IReadOnlyList<string>? toolsJson, CancellationToken ct = default)
     {
         await using var lease = await _registry.AcquireAsync(FirstOrDefaultModel(model), ct).ConfigureAwait(false);
         var lm = lease.Model;
-        var (promptIds, _) = ChatTemplates.BuildChatPrompt(lm.Gguf, lm.Tokenizer, ToTuples(messages));
+        var (promptIds, _) = ChatTemplates.BuildChatPrompt(lm.Gguf, lm.Tokenizer, ToTuples(messages), thinking: !SuppressThinking, toolsJson: toolsJson);
         return promptIds.Length;
     }
 
@@ -161,14 +165,22 @@ public sealed class AiChatEngine : IAiChatService
     }
 
     public Task<AiChatResult> ChatAsync(AiChatRequest request, CancellationToken ct = default)
-        => GenerateAsync(request, onDelta: null, ct);
+        => GenerateAsync(request, null, null, ct);
 
     // The request's `adapter` field as the registry's AdapterRef (strength 1 when not given), or null when it named none.
     private static AdapterRef? RequestAdapter(AiChatRequest request)
         => request.Adapter is { } name ? new AdapterRef(name, request.AdapterStrength ?? 1f) : null;
 
     public Task<AiChatResult> ChatStreamAsync(AiChatRequest request, Func<string, Task> onDelta, CancellationToken ct = default)
-        => GenerateAsync(request, onDelta, ct);
+        => GenerateAsync(request, onDelta, null, ct);
+
+    /// <summary>
+    /// As the other overload. <paramref name="onStart"/> is called once, when the model is loaded and the prompt fits into it, before anything is generated: what can
+    /// fail for the request's own sake (<see cref="AiPromptTooLongException"/>, a model that does not load) has not failed, so a protocol can still answer
+    /// with a status until then. It is not called for an answer without a prompt (the image tool forced by <see cref="ForceImageToolOnIntent"/>).
+    /// </summary>
+    public Task<AiChatResult> ChatStreamAsync(AiChatRequest request, Func<string, Task> onDelta, Func<Task>? onStart, CancellationToken ct = default)
+        => GenerateAsync(request, onDelta, onStart, ct);
 
     /// <summary>Server-side tools (generate_image etc.). When set AND the client sent no tools of
     /// its own, tool definitions are injected and the model's calls are EXECUTED here - the agentic
@@ -202,7 +214,7 @@ public sealed class AiChatEngine : IAiChatService
     /// <summary>The GitHub lookup tool consulted for SpawnDev grounding (see <see cref="GroundGitHubOnIntent"/>).</summary>
     public string GitHubToolName { get; set; } = "github_lookup";
 
-    private async Task<AiChatResult> GenerateAsync(AiChatRequest request, Func<string, Task>? onDelta, CancellationToken ct)
+    private async Task<AiChatResult> GenerateAsync(AiChatRequest request, Func<string, Task>? onDelta, Func<Task>? onStart, CancellationToken ct)
     {
         // Server-tool injection (client tools take precedence). Tools that ground (IAiGroundingProvider) are
         // NOT advertised as callable: grounding already injects their answer as context, and dangling the tool
@@ -258,7 +270,8 @@ public sealed class AiChatEngine : IAiChatService
         int round = 0;
         while (true)
         {
-            result = await GenerateOnePassAsync(request, messages, toolsJson, onDelta, ct).ConfigureAwait(false);
+            // After the first round the answer has begun: too late to refuse it because of what a tool returned.
+            result = await GenerateOnePassAsync(request, messages, toolsJson, onDelta, ct, round == 0 ? request.LongPrompt : AiLongPrompt.DropOldest, round == 0 ? onStart : null).ConfigureAwait(false);
             if (serverTools is not { Count: > 0 } || result.ToolCalls.Count == 0 || ++round > MaxToolRounds)
                 break;
             // Execute the model's calls server-side and continue the conversation with the results. A resumed first round's message is the
@@ -321,19 +334,8 @@ public sealed class AiChatEngine : IAiChatService
         return sb.ToString();
     }
 
-    /// <summary>
-    /// Throws <see cref="AiPromptTooLongException"/> now, when <paramref name="request"/> asks for a refusal and does not fit: for a protocol that has to answer with
-    /// a status before it streams. Loads the model, whose tokenizer and context decide.
-    /// </summary>
-    public async Task CheckPromptAsync(AiChatRequest request, CancellationToken ct = default)
-    {
-        if (request.LongPrompt != AiLongPrompt.Refuse) return;
-        await using var lease = await _registry.AcquireAsync(request.Model, RequestAdapter(request), ct).ConfigureAwait(false);
-        FitPrompt(lease.Model, request, request.Messages, request.ToolsJson);
-    }
-
     // The prompt, as the request wants it when it is too long (AiLongPrompt). What still does not fit after that is cut by the decoder, which keeps the end.
-    private (int[] Ids, int[] Stops) FitPrompt(LoadedModel lm, AiChatRequest request, IReadOnlyList<AiChatMessage> messages, IReadOnlyList<string>? toolsJson)
+    private (int[] Ids, int[] Stops) FitPrompt(LoadedModel lm, AiGenerationOptions options, IReadOnlyList<AiChatMessage> messages, IReadOnlyList<string>? toolsJson, AiLongPrompt longPrompt)
     {
         (int[] Ids, int[] Stops) Build(IReadOnlyList<AiChatMessage> m)
             => ChatTemplates.BuildChatPrompt(lm.Gguf, lm.Tokenizer, ToTuples(m), thinking: !SuppressThinking, toolsJson: toolsJson);
@@ -341,34 +343,40 @@ public sealed class AiChatEngine : IAiChatService
         // The room the decoder leaves a prompt (SpawnDev.ILGPU.ML GenerationText.FitPrompt: the answer gets at most an eighth of the context when it is tight),
         // less a few tokens for the closed think block, which is added after this.
         const int ThinkBlock = 8;
-        int context = lm.ContextLength, answer = Math.Max(1, request.Options.MaxOutputTokens);
+        int context = lm.ContextLength, answer = AnswerTokens(options);
         if (context <= 0 || prompt.Ids.Length + ThinkBlock + answer <= context - 1) return prompt;
         int room = context - 1 - ThinkBlock - Math.Clamp(answer, 64, Math.Max(64, context / 8));
         if (prompt.Ids.Length <= room) return prompt;
-        if (request.LongPrompt == AiLongPrompt.Refuse) throw new AiPromptTooLongException(prompt.Ids.Length, Math.Max(0, room));
+        if (longPrompt == AiLongPrompt.Refuse) throw new AiPromptTooLongException(prompt.Ids.Length, Math.Max(0, room));
 
         // Whole steps: the same messages go, turn after turn, until the conversation has grown by another step.
         int before = prompt.Ids.Length, step = Math.Max(1, room / 4), target = before - (before - room + step - 1) / step * step;
         var turns = messages.Where(m => m.Role != "system").ToList();
-        List<AiChatMessage> Without(int oldest) { var gone = turns.Take(oldest).ToHashSet(ReferenceEqualityComparer.Instance); return messages.Where(m => !gone.Contains(m)).ToList(); }
-        // It can go on with something the user said, not with an answer or a tool's result whose question is gone. The last message always stays.
-        var starts = Enumerable.Range(1, Math.Max(0, turns.Count - 1))
-            .Where(i => i == turns.Count - 1 || (turns[i].Role == "user" && !turns[i].Content.StartsWith("<tool_response>", StringComparison.Ordinal))).ToList();
+        static bool IsQuestion(AiChatMessage m) => m.Role == "user" && !m.Content.StartsWith("<tool_response>", StringComparison.Ordinal);
+        // A long run of tool calls has one question, at its start: it stays, whatever goes after it.
+        int question = turns.FindLastIndex(IsQuestion);
+        List<AiChatMessage> From(int oldest)
+        {
+            int turn = -1;
+            return messages.Where(m => m.Role == "system" || ++turn >= oldest || turn == question).ToList();
+        }
+        // It can go on with a question, or after the latest one with an answer or a call, but not with a tool's result whose call is gone.
+        var starts = Enumerable.Range(1, Math.Max(0, turns.Count - 1)).Where(i => i <= question ? IsQuestion(turns[i]) : turns[i].Role == "assistant").ToList();
         if (starts.Count == 0) return prompt;
         int low = 0, high = starts.Count - 1;
         while (low < high)   // the fewest that are enough, measured with the real template
         {
             int middle = (low + high) / 2;
-            if (Build(Without(starts[middle])).Ids.Length <= target) high = middle; else low = middle + 1;
+            if (Build(From(starts[middle])).Ids.Length <= target) high = middle; else low = middle + 1;
         }
-        var left = Without(starts[low]);
+        var left = From(starts[low]);
         prompt = Build(left);
         PerfLog?.Invoke($"conversation too long: {before} tokens, room for {room}; dropped its {messages.Count - left.Count} oldest messages, {prompt.Ids.Length} tokens left");
         return prompt;
     }
 
     private async Task<AiChatResult> GenerateOnePassAsync(AiChatRequest request, IReadOnlyList<AiChatMessage> messages,
-        IReadOnlyList<string>? toolsJson, Func<string, Task>? onDelta, CancellationToken ct)
+        IReadOnlyList<string>? toolsJson, Func<string, Task>? onDelta, CancellationToken ct, AiLongPrompt longPrompt = AiLongPrompt.DropOldest, Func<Task>? onStart = null)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         await using var lease = await _registry.AcquireAsync(request.Model, RequestAdapter(request), ct).ConfigureAwait(false);
@@ -384,7 +392,8 @@ public sealed class AiChatEngine : IAiChatService
         // delta was produced and continues from there. Without the flag a trailing assistant message is a closed turn, as before.
         string? resumedText = ResumedText(request, messages);
         var promptMessages = resumedText != null ? messages.Take(messages.Count - 1).ToList() : messages;
-        var (promptIds, stopIds) = FitPrompt(lm, request, promptMessages, toolsJson);
+        var (promptIds, stopIds) = FitPrompt(lm, request.Options, promptMessages, toolsJson, longPrompt);
+        if (onStart != null) await onStart().ConfigureAwait(false);
         if (SuppressThinking)
         {
             promptIds = WithThinkingSuppressed(promptIds, lm.Tokenizer, out var how);
@@ -985,9 +994,12 @@ public sealed class AiChatEngine : IAiChatService
         return config;
     }
 
+    // The most a request can get: what it asks for, within this server's own limit (clients like Claude Code ask for 32,000 and more).
+    private int AnswerTokens(AiGenerationOptions o) => Math.Min(Math.Max(1, o.MaxOutputTokens), MaxOutputTokens);
+
     private GenerationConfig NewConfig(AiGenerationOptions o) => new()
     {
-        MaxNewTokens = Math.Min(Math.Max(1, o.MaxOutputTokens), MaxOutputTokens),
+        MaxNewTokens = AnswerTokens(o),
         Strategy = o.Temperature > 0 ? o.Strategy : "greedy",
         Temperature = o.Temperature,
         TopP = o.TopP,

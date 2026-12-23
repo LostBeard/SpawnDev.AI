@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using ILGPU.Runtime;
+using SpawnDev.AI;
 using SpawnDev.AI.Server;
 using SpawnDev.ILGPU.ML;
 using SpawnDev.ILGPU.ML.Hub;
@@ -41,7 +42,8 @@ internal static class OllamaClientChecks
         ]);
         await using var registry = new ModelRegistry(provider, accelerator, 1024);
         AiChatPass? pass = null;
-        var router = new AiApiRouter(new AiChatEngine(registry) { PassObserver = p => pass = p, PerfLog = Console.WriteLine });
+        var engine = new AiChatEngine(registry) { PassObserver = p => pass = p, PerfLog = Console.WriteLine };
+        var router = new AiApiRouter(engine);
 
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
@@ -171,6 +173,44 @@ internal static class OllamaClientChecks
             Check(Regex.IsMatch(refusal, Expected) && openAi.Frames[0].GetProperty("error").GetProperty("code").GetString() == "context_length_exceeded", $"/v1/chat/completions, stream {stream}: {refusal}");
         }
 
+        // A long run of tool calls has one question, at its start
+        var tools = new[] { new { type = "function", function = new { name = "look", description = "Looks at a place.", parameters = new { type = "object" } } } };
+        List<object> work = [new { role = "system", content = "SYSTEM: be kind." }, new { role = "user", content = "QUESTION: where is the dog?" }, .. Enumerable.Range(1, 30).SelectMany(i => new object[]
+            { new { role = "assistant", content = "", tool_calls = new[] { new { function = new { name = "look", arguments = new { place = $"place {i}" } } } } }, new { role = "tool", content = $"Result {i}: no dog here." } })];
+        var agent = await Ask("POST", "/api/chat", new { model = Toy, messages = work, tools, options });
+        var kept = pass!.RenderedPrompt;
+        first = int.Parse(Regex.Match(kept, @"place (\d+)").Groups[1].Value);
+        Check(agent.Status == 200 && Tokens() < limit && kept.Contains("SYSTEM: be kind.") && kept.Contains("QUESTION") && first is > 1 and < 30 && kept.Contains("Result 30")
+            && !kept.Contains($"Result {first - 1}:") && kept.Contains($"Result {first}:"), $"a long run of tool calls keeps its question, and calls with their results: {Tokens()} tokens, from call {first}");
+
+        // count_tokens counts what a request really has, tools included: Claude Code decides by it when to compact.
+        var anthropicTools = new[] { new { name = "look", description = "Looks at a place.", input_schema = new { type = "object" } } };
+        async Task<int> Count(object body) => (await Ask("POST", "/v1/messages/count_tokens", body)).Frames[0].GetProperty("input_tokens").GetInt32();
+        var asked = new { model = Toy, max_tokens = 4, system = "SYSTEM", tools = anthropicTools, messages = new[] { new { role = "user", content = "Where is the dog?" } } };
+        int counted = await Count(asked), without = await Count(new { asked.model, asked.system, asked.messages });
+        int real = (await Ask("POST", "/v1/messages", asked)).Frames[0].GetProperty("usage").GetProperty("input_tokens").GetInt32();
+        Check(counted == real && counted > without, $"count_tokens counts the tools: {counted}, really {real}, {without} without them");
+
+        // A client may ask for far more than this server gives: only what it gives is kept free.
+        engine.MaxOutputTokens = 64;
+        var talk = Talk(6);
+        int length;
+        do { talk.Insert(talk.Count - 1, new { role = "user", content = "The little dog ran." }); length = await Count(new { model = Toy, messages = talk }); } while (length < 905);
+        var fits = await Ask("POST", "/v1/messages", new { model = Toy, max_tokens = 32000, messages = talk });
+        Check(fits.Status == 200 && Tokens() == length && length > limit - 1 - 8 - 128, $"max_tokens 32000 with a server that gives 64: {fits.Status} for {length} of {limit} tokens");
+        engine.MaxOutputTokens = 1024;
+
+        // What the server adds itself can be too much as well.
+        engine.Tools = new();
+        engine.Tools.Register(new LongTool());
+        foreach (var path in new[] { "/v1/messages", "/v1/chat/completions" })
+        {
+            var small = await Ask("POST", path, new { model = Toy, max_tokens = 4, messages = new[] { new { role = "user", content = "Hello." } }, stream = true });
+            refusal = TooLong(small, e => e.GetProperty("error").GetProperty("message").GetString());
+            Check(Regex.IsMatch(refusal, Expected), $"{path}, too long because of the server's own tools, stream: {refusal}");
+        }
+        engine.Tools = null;
+
         var unload = await Ask("POST", "/api/chat", new { model = Toy, messages = Array.Empty<object>(), keep_alive = 0 });
         Check(unload.Frames is [var gone] && gone.GetProperty("done_reason").GetString() == "unload" && (await Names("/api/ps")).Length == 0, $"keep_alive 0 unloads: {unload.Raw}");
 
@@ -216,5 +256,13 @@ internal static class OllamaClientChecks
         check(await Run("rm", Toy) is (0, var removed) && removed.Contains("deleted") && !Directory.EnumerateFiles(folder).Any(), "ollama rm");
         check(await Run("pull", "nonsense:1b") is (not 0, var unknown) && unknown.Contains(Toy), "ollama pull of an unknown model says what there is");
         Directory.Delete(home, true);
+    }
+
+    sealed class LongTool : IAiTool
+    {
+        public string Name => "long_tool";
+        public string Description { get; } = string.Concat(Enumerable.Repeat("It does one more thing. ", 400));
+        public string ParametersJsonSchema => """{"type":"object"}""";
+        public Task<AiToolExecutionResult> ExecuteAsync(string argumentsJson, CancellationToken ct = default) => Task.FromResult(new AiToolExecutionResult("done"));
     }
 }
