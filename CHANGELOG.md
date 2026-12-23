@@ -19,6 +19,8 @@ What the browser hive member needed from the server (SpawnDev.AI.Hive itself is 
   - Fixed: `created_at` was unreadable for Go (the + of its offset is escaped as \u002B in JSON): times are UTC with a Z now. `/api/show` read only `model`, and
     Ollama's program also sends it empty, with the name in `name`. `/api/tags` had no `digest` and `modified_at`, which crashed `ollama list`. `/api/generate`
     ignored `system`.
+- `AiApiRouter.StreamPulse` (default 10 s, zero: never): a chat stream that is silent for so long gets a sign of life, a `ping` event on `/v1/messages` (as Anthropic sends it) and
+  a comment line on `/v1/chat/completions`. Reading Claude Code's 12,320 tokens took 14 minutes on an Intel HD 620; it heard nothing, hung up and asked again. Ollama's format has no such thing.
 - Claude Code (2.1.357) answers through `/v1/messages`; four faults it showed, all in `ollama-client-test` now:
   - `system` as a list of blocks was ignored, and Claude Code always sends a list. System messages before the first answer join it.
   - A conversation longer than the context lost its beginning in the middle of a word, the system prompt first, and nobody was told.
