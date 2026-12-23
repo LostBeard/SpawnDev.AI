@@ -827,8 +827,7 @@ public sealed class AiApiRouter
         var adapter = ReadChatAdapter(req);
         var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req), LongPrompt = AiLongPrompt.Refuse };
 
-        // Tools present → non-streaming (the tool_call only resolves at the end).
-        if (tools != null || !stream)
+        if (!stream)
         {
             var res = await _engine.ChatAsync(request, t.Aborted);
             object message = res.ToolCalls.Count > 0
@@ -837,7 +836,7 @@ public sealed class AiApiRouter
                     role = "assistant",
                     content = (string?)null,
                     tool_calls = res.ToolCalls.Select((tc, ix) => new
-                    { id = $"call_{ix}_{Guid.NewGuid().ToString("N")[..8]}", type = "function", function = new { name = tc.Name, arguments = tc.ArgumentsJson } }).ToArray(),
+                    { id = OpenAiCallId(ix), type = "function", function = new { name = tc.Name, arguments = tc.ArgumentsJson } }).ToArray(),
                 }
                 : new { role = "assistant", content = (string?)res.Text };
             string finish = res.ToolCalls.Count > 0 ? "tool_calls" : FinishReason(res);
@@ -845,11 +844,13 @@ public sealed class AiApiRouter
             {
                 id, @object = "chat.completion", created, model,
                 choices = new[] { new { index = 0, message, finish_reason = finish } },
-                usage = new { prompt_tokens = res.PromptTokens, completion_tokens = res.GeneratedTokens, total_tokens = res.PromptTokens + res.GeneratedTokens },
+                usage = OpenAiUsage(res),
             });
             return;
         }
 
+        // With tools too: a client that asked for a stream reads nothing at all from a JSON body (OpenAI's own library, 2.15.0). The engine holds the markup of a
+        // tool call back from the text, and the calls come at the end, each whole in one chunk.
         // The stream starts when the engine has taken the request: until then the answer can still be a 400.
         await using var alive = new PulsingTransport(t, StreamPulse, quiet => quiet.WriteRawAsync(": still working\n\n"));
         t = alive;
@@ -865,10 +866,26 @@ public sealed class AiApiRouter
             await t.WriteEventAsync(null, new { id, @object = "chat.completion.chunk", created, model, choices = new[] { choice } });
         }, start, t.Aborted);
         await start();
-        await t.WriteEventAsync(null, new { id, @object = "chat.completion.chunk", created, model, choices = new[] { new { index = 0, delta = new { }, finish_reason = FinishReason(res2) } } });
+        foreach (var (tc, ix) in res2.ToolCalls.Select((tc, ix) => (tc, ix)))
+        {
+            var call = new { index = ix, id = OpenAiCallId(ix), type = "function", function = new { name = tc.Name, arguments = tc.ArgumentsJson } };
+            object delta = first ? new { role = "assistant", content = (string?)null, tool_calls = new[] { call } } : new { tool_calls = new[] { call } };
+            first = false;
+            await t.WriteEventAsync(null, new { id, @object = "chat.completion.chunk", created, model, choices = new[] { new { index = 0, delta, finish_reason = (string?)null } } });
+        }
+        await t.WriteEventAsync(null, new { id, @object = "chat.completion.chunk", created, model, choices = new[] { new { index = 0, delta = new { }, finish_reason = res2.ToolCalls.Count > 0 ? "tool_calls" : FinishReason(res2) } } });
+        if (WantsUsage(req)) await t.WriteEventAsync(null, new { id, @object = "chat.completion.chunk", created, model, choices = Array.Empty<object>(), usage = OpenAiUsage(res2) });
         await alive.DisposeAsync();
         await t.WriteRawAsync("data: [DONE]\n\n");
     }
+
+    private static string OpenAiCallId(int index) => $"call_{index}_{Guid.NewGuid().ToString("N")[..8]}";
+
+    private static object OpenAiUsage(AiChatResult r) => new { prompt_tokens = r.PromptTokens, completion_tokens = r.GeneratedTokens, total_tokens = r.PromptTokens + r.GeneratedTokens };
+
+    // stream_options.include_usage: a last chunk without choices has the token counts.
+    private static bool WantsUsage(JsonElement req) =>
+        req.TryGetProperty("stream_options", out var o) && o.ValueKind == JsonValueKind.Object && GetBool(o, "include_usage") == true;
 
     // ── Ollama native: /api/chat + /api/generate ──
     private async Task ApiChat(JsonElement req, IAiServerTransport t)
