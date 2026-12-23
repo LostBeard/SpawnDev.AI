@@ -136,6 +136,17 @@ public sealed class AiWorkerServerOptions
     public int MaxSeqLen { get; set; } = 4096;
     /// <summary>Server-wide output-token clamp.</summary>
     public int MaxOutputTokens { get; set; } = 1024;
+    /// <summary>
+    /// True (the default): the server brings its own tools, <c>generate_image</c> and <c>github_lookup</c>, and chats use them on their own.
+    /// False: it has none, and a chat does nothing but generate text.
+    /// </summary>
+    /// <remarks>
+    /// ⚠️ Set it to false in an app that asks before it downloads, and in one that is not about SpawnDev. With the tools, "draw me a cat" loads the
+    /// image model whatever chat model was chosen and agreed to (MEASURED 2026-12-23 in BrainSpawn: 358 MB in the first 20 s after agreeing to a 1 MB
+    /// model), and the first message fetches the SpawnDev digest from raw.githubusercontent.com. A client cannot decline them: an empty
+    /// <c>tools</c> array in a request counts as not given.
+    /// </remarks>
+    public bool ServerTools { get; set; } = true;
 }
 
 /// <summary>
@@ -526,10 +537,13 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             };
 
             _tools = new AiToolRegistry();
-            _tools.Register(new GenerateImageTool(_images, _tools));
-            // GitHub lookup: the model can answer questions about the SpawnDev libraries + crew by fetching
-            // from GitHub (allowlisted hosts, CORS-friendly, so it works in the worker over the same HttpClient).
-            _tools.Register(new GitHubTool(_http));
+            if (_options.ServerTools)
+            {
+                _tools.Register(new GenerateImageTool(_images, _tools));
+                // GitHub lookup: the model can answer questions about the SpawnDev libraries + crew by fetching
+                // from GitHub (allowlisted hosts, CORS-friendly, so it works in the worker over the same HttpClient).
+                _tools.Register(new GitHubTool(_http));
+            }
             engine.Tools = _tools;
             _router = new AiApiRouter(engine)
             {

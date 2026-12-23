@@ -7,6 +7,8 @@ Notable changes per release. Stable from 1.1.0.
 What the browser hive member needed from the server (SpawnDev.AI.Hive itself is not packaged). Gated by `hive-browser-unit` 27/27,
 `hive-browser-test` 13/13 and `hive-m1-test` 14/14 (2026-12-02, Swarm 0.3.10 / Hive 0.3.5); NOT yet through the full release gate above.
 
+- `AiWorkerServerOptions.ServerTools` (default true). False leaves out `generate_image` and `github_lookup`, for apps that ask before they download:
+  with them, "draw me a cat" loads the image model whatever model the user agreed to. Test: `ToolPlumbingTests.ServerToolsCanBeLeftOut`.
 - `/ai/hive/*`: `{ "id": assignment id }` bodies for load / pin / unpin / unload (400 `not_an_assignment_id` for an unknown one),
   POST `/ai/hive/expect { ids, end }` (announce a Load before it is acknowledged, so a request routed in the gap waits instead of a 409),
   GET `/ai/hive/state?cached=0` (in-memory only, for a poll).

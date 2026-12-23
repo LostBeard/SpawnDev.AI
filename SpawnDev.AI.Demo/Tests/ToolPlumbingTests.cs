@@ -1,4 +1,5 @@
 using SpawnDev.AI.Server;
+using SpawnDev.ILGPU.ML.Hub;
 
 namespace SpawnDev.AI.Demo.Tests;
 
@@ -24,9 +25,26 @@ namespace SpawnDev.AI.Demo.Tests;
 public sealed class ToolPlumbingTests
 {
     private readonly AiWorkerClient _client;
+    private readonly IModelSource _source;
+    private readonly HttpClient _http;
 
     /// <summary>New instance.</summary>
-    public ToolPlumbingTests(AiWorkerClient client) => _client = client;
+    public ToolPlumbingTests(AiWorkerClient client, IModelSource source, HttpClient http) => (_client, _source, _http) = (client, source, http);
+
+    /// <summary><see cref="AiWorkerServerOptions.ServerTools"/> decides whether the server has tools at all, so whether a chat can start the image model.</summary>
+    [AiTest(Timeout = 60_000)]
+    public async Task ServerToolsCanBeLeftOut()
+    {
+        foreach (var on in new[] { true, false })
+        {
+            await using var server = new AiWorkerServer(_source, _http, new AiWorkerServerOptions { ServerTools = on });
+            var answer = "";
+            await server.HandleRequestAsync("POST", "/mcp", """{"jsonrpc":"2.0","id":1,"method":"tools/list"}""", frame => answer += frame, default);
+            foreach (var tool in new[] { "generate_image", "github_lookup" })
+                if (answer.Contains(tool) != on) throw new Exception($"ServerTools = {on}, yet {tool} is {(on ? "missing" : "there")}: {Head(answer)}");
+            if (!answer.Contains("tools")) throw new Exception($"no tool list came back: {Head(answer)}");
+        }
+    }
 
     private const string Model = "qwen3:0.6b-q8_0";
 
