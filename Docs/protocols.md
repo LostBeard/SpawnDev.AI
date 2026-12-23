@@ -20,7 +20,7 @@ when the router has that engine: *(tools)* `Tools` (`AiToolRegistry`), *(images)
 | `POST /api/chat` | Ollama native | NDJSON stream (default) or buffered. |
 | `POST /api/generate` | Ollama native | Single-prompt completion. |
 | `GET /v1/models` | OpenAI | List models. |
-| `POST /v1/chat/completions` | OpenAI | SSE stream or buffered; `tool_calls` in the response. |
+| `POST /v1/chat/completions` | OpenAI | SSE stream or buffered; `tool_calls` in the response, in a stream after the text. `stream_options.include_usage` adds a chunk with the token counts. |
 | `POST /v1/messages` | Anthropic Messages | SSE stream (works with Claude CLI); `tool_use` blocks. |
 | `POST /v1/messages/count_tokens` | Anthropic | Prompt token count, with system prompt and tools. |
 | `POST /v1/images/generations` *(images)* | OpenAI Images | DALL-E-compatible; `b64_json` PNG (SD-Turbo). |

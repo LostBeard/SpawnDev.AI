@@ -37,6 +37,9 @@ What the browser hive member needed from the server (SpawnDev.AI.Hive itself is 
     runner) is read too. **Names change** for models from other hosts: `hf.co/bartowski/X:Q4_K_M` as Ollama shows it, no longer `bartowski/X:Q4_K_M`; requests may still leave the host out.
 - `AiApiRouter.StreamPulse` (default 10 s, zero: never): a chat stream that is silent for so long gets a sign of life, a `ping` event on `/v1/messages` (as Anthropic sends it) and
   a comment line on `/v1/chat/completions`. Claude Code (2.1.357) gives up a silent stream after 5 minutes and asks again; with the pings it waits 10, which is its limit in any case. Ollama's format has no such thing.
+- Fixed: `/v1/chat/completions` answered a request with `tools` and `stream: true` with a JSON body instead of a stream. OpenAI's own library (2.15.0) reads nothing of that: no text,
+  no call, no error. Text streams now, the markup of a call stays out of it, and the calls follow, each whole in one chunk (`finish_reason: "tool_calls"`).
+  `stream_options.include_usage` is answered: a last chunk with the token counts.
 - Claude Code (2.1.357) answers through `/v1/messages`; four faults it showed, all in `ollama-client-test` now:
   - `system` as a list of blocks was ignored, and Claude Code always sends a list. System messages before the first answer join it.
   - A conversation longer than the context lost its beginning in the middle of a word, the system prompt first, and nobody was told.
