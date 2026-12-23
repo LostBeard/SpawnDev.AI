@@ -85,6 +85,13 @@ public sealed class AiApiRouter
     public string Version { get; set; } = "0.1.0-spawndev";
 
     /// <summary>
+    /// How long a chat stream may be silent, while a long prompt is read or a tool call is written, before the client gets a sign of life: a <c>ping</c> event on
+    /// <c>/v1/messages</c>, as Anthropic sends it, and a comment line on <c>/v1/chat/completions</c>, which every reader of event streams skips. Ollama's format has
+    /// nothing like it. Zero: never.
+    /// </summary>
+    public TimeSpan StreamPulse { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>
     /// Route one request. Returns false when the (method, path) is not part of this API (the host
     /// decides what a miss means - 404 on HTTP, an error frame on a worker port).
     /// </summary>
@@ -843,6 +850,8 @@ public sealed class AiApiRouter
         }
 
         // The stream starts when the engine has taken the request: until then the answer can still be a 400.
+        await using var alive = new PulsingTransport(t, StreamPulse, quiet => quiet.WriteRawAsync(": still working\n\n"));
+        t = alive;
         var start = Once(() => t.StartEventStreamAsync(AiEventStreamKind.Sse));
         bool first = true;
         var res2 = await _engine.ChatStreamAsync(request, async delta =>
@@ -856,6 +865,7 @@ public sealed class AiApiRouter
         }, start, t.Aborted);
         await start();
         await t.WriteEventAsync(null, new { id, @object = "chat.completion.chunk", created, model, choices = new[] { new { index = 0, delta = new { }, finish_reason = FinishReason(res2) } } });
+        await alive.DisposeAsync();
         await t.WriteRawAsync("data: [DONE]\n\n");
     }
 
@@ -1000,6 +1010,8 @@ public sealed class AiApiRouter
         // holds back tool markup when tools are present - and tool_use blocks emit at the end.
         // Streaming also makes a client disconnect ABORT generation (the event write throws).
         // It starts when the engine has taken the request. Until then the answer can still be a 400, after which Claude Code compacts the conversation.
+        await using var alive = new PulsingTransport(t, StreamPulse, quiet => quiet.WriteEventAsync("ping", new { type = "ping" }));
+        t = alive;
         var start = Once(async () =>
         {
             await t.StartEventStreamAsync(AiEventStreamKind.Sse);
@@ -1023,6 +1035,7 @@ public sealed class AiApiRouter
             bi++;
         }
         await t.WriteEventAsync("message_delta", new { type = "message_delta", delta = new { stop_reason = sres.ToolCalls.Count > 0 ? "tool_use" : AnthropicStop(sres), stop_sequence = (string?)null }, usage = new { output_tokens = sres.GeneratedTokens } });
+        await alive.DisposeAsync();
         await t.WriteEventAsync("message_stop", new { type = "message_stop" });
     }
 

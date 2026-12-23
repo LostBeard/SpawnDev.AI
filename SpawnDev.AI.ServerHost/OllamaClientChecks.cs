@@ -208,6 +208,25 @@ internal static class OllamaClientChecks
         Check(fits.Status == 200 && Tokens() == length && length > limit - 1 - 8 - 128, $"max_tokens 32000 with a server that gives 64: {fits.Status} for {length} of {limit} tokens");
         engine.MaxOutputTokens = 1024;
 
+        // A sign of life while nothing else is written: a long prompt takes minutes on a weak chip, and Claude Code hangs up on silence.
+        foreach (var (path, sign) in new[] { ("/v1/messages", "event: ping\ndata: {\"type\":\"ping\"}"), ("/v1/chat/completions", ": still working") })
+        {
+            async Task<string[]> Stream(double seconds)
+            {
+                router.StreamPulse = TimeSpan.FromSeconds(seconds);
+                List<object> brief = [new { role = "system", content = $"SYSTEM: be kind. {path} {seconds}" }, .. Talk(4).Skip(1)];   // a new beginning, or the prompt is in the cache and read in no time
+                using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = new StringContent(JsonSerializer.Serialize(new { model = Toy, max_tokens = 8, temperature = 0, stream = true, messages = brief }), Encoding.UTF8, "application/json") };
+                using var answer = await client.SendAsync(request);
+                return (await answer.Content.ReadAsStringAsync()).Split("\n\n", StringSplitOptions.RemoveEmptyEntries);
+            }
+            var (often, never) = (await Stream(0.02), await Stream(0));
+            var rest = often.Where(e => e != sign).ToArray();
+            Check(often.Count(e => e == sign) >= 2 && (often[0] != sign || path != "/v1/messages") && often[^1] != sign && rest.All(e => e.Contains("data: ")) && rest.Select(e => e.Split('\n')[0]).Where(l => l.StartsWith("event")).Distinct()
+                .SequenceEqual(never.Select(e => e.Split('\n')[0]).Where(l => l.StartsWith("event")).Distinct()), $"{path}: {often.Length - rest.Length} signs of life between {rest.Length} events, first {often[0].Split('\n')[0][..12]}, last {often[^1].Split('\n')[0]}");
+            Check(!never.Contains(sign), $"{path}: none when they are turned off");
+        }
+        router.StreamPulse = TimeSpan.FromSeconds(10);
+
         // What the server adds itself can be too much as well.
         engine.Tools = new();
         engine.Tools.Register(new LongTool());
