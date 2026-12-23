@@ -21,6 +21,8 @@ when the router has that engine: *(tools)* `Tools` (`AiToolRegistry`), *(images)
 | `POST /api/generate` | Ollama native | Single-prompt completion. |
 | `GET /v1/models` | OpenAI | List models. |
 | `POST /v1/chat/completions` | OpenAI | SSE stream or buffered; `tool_calls` in the response, in a stream after the text. `stream_options.include_usage` adds a chunk with the token counts. |
+| `POST /v1/completions` | OpenAI | One prompt (put to the model as a question, as Ollama does it), SSE stream or buffered. No `suffix`. |
+| `POST /v1/responses` | OpenAI Responses | SSE stream or buffered; functions as tools. Nothing is kept: `input` brings the whole conversation. 400 for `previous_response_id`, `conversation`, `background`, a `text.format` other than text, pictures and files. OpenAI's own tools (`web_search`, ...) are left out, and the answer's `tools` name what the model had. |
 | `POST /v1/messages` | Anthropic Messages | SSE stream (works with Claude CLI); `tool_use` blocks. |
 | `POST /v1/messages/count_tokens` | Anthropic | Prompt token count, with system prompt and tools. |
 | `POST /v1/images/generations` *(images)* | OpenAI Images | DALL-E-compatible; `b64_json` PNG (SD-Turbo). |

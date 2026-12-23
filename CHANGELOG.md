@@ -37,6 +37,9 @@ What the browser hive member needed from the server (SpawnDev.AI.Hive itself is 
     runner) is read too. **Names change** for models from other hosts: `hf.co/bartowski/X:Q4_K_M` as Ollama shows it, no longer `bartowski/X:Q4_K_M`; requests may still leave the host out.
 - `AiApiRouter.StreamPulse` (default 10 s, zero: never): a chat stream that is silent for so long gets a sign of life, a `ping` event on `/v1/messages` (as Anthropic sends it) and
   a comment line on `/v1/chat/completions`. Claude Code (2.1.357) gives up a silent stream after 5 minutes and asks again; with the pings it waits 10, which is its limit in any case. Ollama's format has no such thing.
+- `/v1/responses` and `/v1/completions`, whole or as a stream. The Responses route keeps nothing: `input` brings the conversation, functions are its tools, and what is not
+  there (earlier responses by id, pictures, a JSON schema, background work) is a 400 and not left out in silence. Checked with OpenAI's own `ResponsesClient` (2.15.0) and
+  Qwen3 0.6B: a function call, its result, and the answer from it. In `ollama-client-test`.
 - Fixed: `/v1/chat/completions` answered a request with `tools` and `stream: true` with a JSON body instead of a stream. OpenAI's own library (2.15.0) reads nothing of that: no text,
   no call, no error. Text streams now, the markup of a call stays out of it, and the calls follow, each whole in one chunk (`finish_reason: "tool_calls"`).
   `stream_options.include_usage` is answered: a last chunk with the token counts.

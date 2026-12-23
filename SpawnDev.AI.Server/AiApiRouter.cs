@@ -12,7 +12,7 @@ namespace SpawnDev.AI.Server;
 /// writes through <see cref="IAiServerTransport"/> - the desktop HTTP host and the browser worker
 /// host run THIS same code.
 /// </summary>
-public sealed class AiApiRouter
+public sealed partial class AiApiRouter
 {
     private static readonly JsonSerializerOptions J = new(JsonSerializerDefaults.Web);
     private readonly AiChatEngine _engine;
@@ -120,6 +120,8 @@ public sealed class AiApiRouter
             case ("POST", "/api/pull"): await ApiPull(Body(body), t); return true;
             case ("DELETE", "/api/delete"): await ApiDelete(Body(body), t); return true;
             case ("POST", "/v1/chat/completions"): await ChatRoute(Body(body), t, Protocol.OpenAi, tt => RefusalsAsBadRequest(tt, Protocol.OpenAi, ttt => V1ChatCompletions(Body(body), ttt))); return true;
+            case ("POST", "/v1/completions"): await ChatRoute(Body(body), t, Protocol.OpenAi, tt => RefusalsAsBadRequest(tt, Protocol.OpenAi, ttt => V1Completions(Body(body), ttt))); return true;
+            case ("POST", "/v1/responses"): await ChatRoute(Body(body), t, Protocol.OpenAi, tt => RefusalsAsBadRequest(tt, Protocol.OpenAi, ttt => V1Responses(Body(body), ttt))); return true;
             case ("POST", "/api/chat"): await ChatRoute(Body(body), t, Protocol.Ollama, tt => RefusalsAsBadRequest(tt, Protocol.Ollama, ttt => ApiChat(Body(body), ttt))); return true;
             case ("POST", "/api/generate"): await ChatRoute(Body(body), t, Protocol.Ollama, tt => RefusalsAsBadRequest(tt, Protocol.Ollama, ttt => ApiGenerate(Body(body), ttt))); return true;
             case ("POST", "/v1/messages"): await ChatRoute(Body(body), t, Protocol.Anthropic, tt => RefusalsAsBadRequest(tt, Protocol.Anthropic, ttt => V1Messages(Body(body), ttt))); return true;
@@ -1114,11 +1116,15 @@ public sealed class AiApiRouter
     // first answer belong to the same instructions: models know one system message, at the start, and a question they are to answer comes last.
     private static List<AiChatMessage> AnthropicMessages(JsonElement req)
     {
-        var messages = ParseMessages(req, "messages");
+        return WithInstructions(ParseMessages(req, "messages"), req.TryGetProperty("system", out var s) ? ExtractContent(s) : "");
+    }
+
+    private static List<AiChatMessage> WithInstructions(List<AiChatMessage> messages, string instructions)
+    {
         int answer = messages.FindIndex(m => m.Role == "assistant");
         var early = messages.Take(answer < 0 ? messages.Count : answer).Where(m => m.Role == "system").ToList();
         messages.RemoveAll(m => early.Any(e => ReferenceEquals(e, m)));
-        var system = string.Join("\n\n", early.Select(m => m.Content).Prepend(req.TryGetProperty("system", out var s) ? ExtractContent(s) : "").Where(text => text.Length > 0));
+        var system = string.Join("\n\n", early.Select(m => m.Content).Prepend(instructions).Where(text => text.Length > 0));
         if (system.Length > 0) messages.Insert(0, new AiChatMessage("system", system));
         return messages;
     }
