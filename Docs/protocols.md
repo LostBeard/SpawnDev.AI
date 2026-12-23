@@ -13,13 +13,16 @@ when the router has that engine: *(tools)* `Tools` (`AiToolRegistry`), *(images)
 | `GET /` , `HEAD /` | - | `"Ollama is running (SpawnDev.AI)"` liveness. |
 | `GET /api/version` | Ollama | Server version string. |
 | `GET /api/tags` | Ollama | List models. |
+| `GET /api/ps` | Ollama | The models in device memory (1.5.6+). |
 | `POST /api/show` | Ollama | Model metadata + capabilities. |
+| `POST /api/pull` | Ollama | Download a model, with progress frames or `stream: false` (1.5.6+). 403 unless the host sets `AllowModelChanges`. |
+| `DELETE /api/delete` | Ollama | Take a model out of memory and off the disk (1.5.6+). 403 unless the host sets `AllowModelChanges`; 409 while its file is in use. |
 | `POST /api/chat` | Ollama native | NDJSON stream (default) or buffered. |
 | `POST /api/generate` | Ollama native | Single-prompt completion. |
 | `GET /v1/models` | OpenAI | List models. |
 | `POST /v1/chat/completions` | OpenAI | SSE stream or buffered; `tool_calls` in the response. |
 | `POST /v1/messages` | Anthropic Messages | SSE stream (works with Claude CLI); `tool_use` blocks. |
-| `POST /v1/messages/count_tokens` | Anthropic | Prompt token count. |
+| `POST /v1/messages/count_tokens` | Anthropic | Prompt token count, with system prompt and tools. |
 | `POST /v1/images/generations` *(images)* | OpenAI Images | DALL-E-compatible; `b64_json` PNG (SD-Turbo). |
 | `POST /mcp` *(tools)* | MCP (JSON-RPC 2.0) | `initialize` / `ping` / `tools/list` / `tools/call`. |
 | `GET /ai/artifacts/{id}` *(tools)* | SpawnDev | Base64 fetch of a tool's binary output (generated image). |
@@ -41,6 +44,23 @@ planned follow-up and will not change the routes.
 Verified against the Ollama CLI/clients, OpenAI-compatible clients, and the Claude CLI (Anthropic
 Messages). The Anthropic path streams text deltas live and emits `tool_use` blocks at the end; the
 engine holds back tool-call markup so raw JSON never leaks as visible text.
+
+`ollama-client-test [cpu|cuda|opencl] [path of ollama.exe]` in `SpawnDev.AI.ServerHost` runs Ollama's own program against the server: list, run, ps, show,
+stop, pull and rm. What a host decides for such clients (`AllowModelChanges`, `InstalledModelsOnly`) is in [hosting.md](hosting.md#models-clients-may-use-and-change).
+
+A chat without messages, or a generate without a prompt, loads the model; with `keep_alive` 0 it unloads it. Other `keep_alive` values change nothing: a
+model stays in memory until another one needs the room.
+
+## Conversations longer than the context
+
+| Route | What happens (1.5.6+) |
+|---|---|
+| `/v1/messages` | 400, `prompt is too long: N tokens > M maximum`. Claude Code then shortens the conversation itself. |
+| `/v1/chat/completions` | 400 with the code `context_length_exceeded`. |
+| `/api/chat` | The oldest whole messages are left out, as Ollama does it. System messages, the user's latest question and the last message stay, and a tool's result goes together with its call. With `truncate: false`: 400. |
+
+The 400 comes before a stream starts. `/api/chat` leaves out about a quarter of the context at a time, so that the next turns begin with the same text and the
+cached prefix is used again. In code: `AiChatRequest.LongPrompt` (`DropOldest`, the default, or `Refuse`, which throws `AiPromptTooLongException`).
 
 ## Sampling / options mapping
 

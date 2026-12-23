@@ -27,6 +27,23 @@ Point any Ollama / OpenAI / Anthropic client at `http://localhost:11434`.
 To fetch a model on first run without Ollama installed, `OllamaModelInstaller` writes it into the same
 cache (see [engines.md](engines.md#installing-models-ollamamodelinstaller)).
 
+### Models clients may use and change
+
+Both are off by default (1.5.6+):
+
+```csharp
+var router = new AiApiRouter(engine)
+{
+    InstalledModelsOnly = true,   // as Ollama: only chat models on this device are listed and served, the others are a 404
+    AllowModelChanges = true,     // clients may download and delete models (/api/pull, /api/delete)
+};
+```
+
+- Without `InstalledModelsOnly`, a request for a model that is configured but not here downloads it, whatever its size.
+- `AllowModelChanges` lets whoever reaches the server fill or clear its disk. A web page can reach a server on localhost too, so answer only requests whose
+  `Origin` header is missing or one you know. `HubModelProvider.RefusePull` can refuse a single download, for example when the disk is nearly full.
+- Models come and go through `HubModelProvider`. `OllamaCacheModelProvider` only reads Ollama's own store and refuses both routes.
+
 ## Browser (shared worker, WebGPU)
 
 `AiWorkerServer` runs the identical router inside a (shared) web worker, owning the WebGPU accelerator
@@ -46,6 +63,9 @@ builder.Services.AddSpawnDevAI(options =>
         "Qwen/Qwen2.5-0.5B-Instruct-GGUF", "qwen2.5-0.5b-instruct-q8_0.gguf"));
 });
 ```
+
+An app that asks its users before it downloads should set `options.ServerTools = false` (1.5.6+). By default the server brings two tools of its own,
+`generate_image` and `github_lookup`: "draw me a cat" then loads the image model, whatever chat model was chosen.
 
 ## The demo
 
