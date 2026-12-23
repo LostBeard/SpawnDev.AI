@@ -1148,7 +1148,7 @@ public sealed class AiApiRouter
 
     private AiGenerationOptions ReadOpenAiOptions(JsonElement req)
     {
-        var o = new AiGenerationOptions { MaxOutputTokens = GetInt(req, "max_tokens") ?? GetInt(req, "max_completion_tokens") ?? 512 };
+        var o = new AiGenerationOptions { MaxOutputTokens = GetInt(req, "max_tokens") ?? GetInt(req, "max_completion_tokens") ?? _engine.DefaultOutputTokens };
         ApplySampling(o, GetFloat(req, "temperature"), GetFloat(req, "top_p"), null, GetInt(req, "seed"));
         // presence_penalty is OpenAI's own field; min_p is not, but vLLM and llama.cpp accept it in OpenAI requests too
         if (GetFloat(req, "presence_penalty") is float pp) o.PresencePenalty = pp;
@@ -1157,7 +1157,7 @@ public sealed class AiApiRouter
     }
     private AiGenerationOptions ReadAnthropicOptions(JsonElement req)
     {
-        var o = new AiGenerationOptions { MaxOutputTokens = GetInt(req, "max_tokens") ?? 512 };
+        var o = new AiGenerationOptions { MaxOutputTokens = GetInt(req, "max_tokens") ?? _engine.DefaultOutputTokens };
         ApplySampling(o, GetFloat(req, "temperature"), GetFloat(req, "top_p"), GetInt(req, "top_k"), null);
         return o;
     }
@@ -1195,8 +1195,8 @@ public sealed class AiApiRouter
         }
         if (req.TryGetProperty("options", out var opt) && opt.ValueKind == JsonValueKind.Object) Apply(opt);
 
-        // num_predict <= 0 is Ollama's "until the model stops" (-1) or "fill the context" (-2): the server's own cap applies
-        var o = new AiGenerationOptions { MaxOutputTokens = numPredict is int cap && cap > 0 ? cap : 512 };
+        // num_predict < 0 is Ollama's "until the model stops" (-1) or "fill the context" (-2): the server's own cap applies
+        var o = new AiGenerationOptions { MaxOutputTokens = numPredict switch { null or 0 => _engine.DefaultOutputTokens, < 0 => int.MaxValue, int cap => cap } };
         ApplySampling(o, temperature, topP, topK, seed);
         o.RepetitionPenalty = repeatPenalty;
         o.MinP = minP;

@@ -40,7 +40,7 @@ internal static class OllamaClientChecks
             new(Toy, "ggml-org/models", "tinyllamas/stories260K.gguf", 1_185_376, "A toy."),
             new(Other, "Qwen/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q8_0.gguf", 639_446_688, "Never downloaded here."),
         ]);
-        await using var registry = new ModelRegistry(provider, accelerator, 1024);
+        await using var registry = new ModelRegistry(provider, accelerator, 8192) { ContextLengthFor = name => name == Toy ? 1024 : 0 };
         AiChatPass? pass = null;
         var engine = new AiChatEngine(registry) { PassObserver = p => pass = p, PerfLog = Console.WriteLine };
         var router = new AiApiRouter(engine);
@@ -136,6 +136,14 @@ internal static class OllamaClientChecks
             messages = new object[] { new { role = "user", content = new[] { new { type = "text", text = "A note." }, new { type = "text", text = "Who are you?" } } }, new { role = "system", content = new[] { new { type = "text", text = "It is Monday." } } } } });
         Check(claude.Status == 200 && pass!.Messages is [{ Role: "system", Content: "Your name is Zork.\nBe brief.\n\nIt is Monday." }, { Role: "user", Content: "A note.\nWho are you?" }]
             && pass.RenderedPrompt.Contains("Zork"), $"Anthropic's system blocks reach the model: {JsonSerializer.Serialize(pass!.Messages)}");
+
+        // How long an answer gets that nobody limited
+        (engine.DefaultOutputTokens, engine.MaxOutputTokens) = (12, 30);
+        async Task<int> Length(object? limits) => (await Ask("POST", "/api/generate", new { model = Toy, prompt = "Once upon a time", stream = false, options = limits ?? new { temperature = 0 } })).Frames[0].GetProperty("eval_count").GetInt32();
+        var (none, endless, five) = (await Length(null), await Length(new { temperature = 0, num_predict = -1 }), await Length(new { temperature = 0, num_predict = 5 }));
+        var openAiNone = (await Ask("POST", "/v1/chat/completions", new { model = Toy, temperature = 0, messages = new[] { new { role = "user", content = "Once upon a time" } } })).Frames[0].GetProperty("usage").GetProperty("completion_tokens").GetInt32();
+        Check((none, openAiNone, endless, five) == (12, 12, 30, 5), $"without a limit {none} tokens (OpenAI {openAiNone}), until it is done {endless}, with 5 {five}");
+        (engine.DefaultOutputTokens, engine.MaxOutputTokens) = (512, 1024);
 
         // Longer than the context (1024 tokens here, so that the processor is done in time)
         int limit = ps.GetProperty("context_length").GetInt32();

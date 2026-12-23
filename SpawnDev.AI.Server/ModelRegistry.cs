@@ -80,7 +80,7 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     private int _waiting;                             // callers waiting on _gate (the queue depth)
     private string? _slotKey;                         // OnDemand: the key of the one chat model; under _gate
     private long _loadGeneration;
-    private readonly Dictionary<string, AiModelInfo> _loadedInfo = new(StringComparer.Ordinal);   // what each key's last load read from the model file; lock(_loadedInfo)
+    private readonly Dictionary<string, (AiModelInfo? Info, int ContextLength)> _loadedInfo = new(StringComparer.Ordinal);   // what each key's last load read from the model file, and the length it runs with; lock(_loadedInfo)
     private readonly Dictionary<string, int> _waitingByKey = new(StringComparer.Ordinal);   // the same callers per model key; lock(_waitingByKey)
     // LoRA adapter per canonical model name: applied at every OnDemand load of that model and on the resident one when set. Dir = the PEFT
     // directory's full path when it was set from one (SetAdapterAsync(string, string?)), so a request's `adapter` field can name it by path.
@@ -104,6 +104,15 @@ public sealed partial class ModelRegistry : IAsyncDisposable
         _residency = residency ?? new ModelResidency(accelerator);
         _residency.Evicted += OnEvicted;
     }
+
+    /// <summary>
+    /// The context length a model is loaded with (prompt and answer together, in tokens), by its canonical name. The whole cache is allocated at the load, so this is
+    /// how a host gives each model as much as its chip has room for (<see cref="EstimateKvBytes"/> says what it costs). A model's own limit still caps it. 0, or no
+    /// function: the constructor's length. It has to answer the same for a model as long as this registry lives: a model's size is measured once and remembered.
+    /// </summary>
+    public Func<string, int>? ContextLengthFor { get; init; }
+
+    private int MaxSeqLenOf(string canonical) => ContextLengthFor?.Invoke(canonical) is int length and > 0 ? length : _maxSeqLen;
 
     /// <summary>The model provider backing this registry (listing / metadata endpoints).</summary>
     public IAiModelProvider Provider => _provider;
@@ -225,10 +234,11 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     // The loader delegate ModelResidency runs (once per key; a failure leaves nothing behind). A load starts the key's telemetry over.
     private async Task<LoadedModel> LoadModelAsync(string key, string canonical, LoraAdapterSet? adapter, string? label, CancellationToken ct)
     {
-        var model = await _provider.LoadAsync(canonical, _accelerator, _maxSeqLen, EnableWebGPUDecodeCapture, adapter, ct).ConfigureAwait(false);
+        int maxSeqLen = MaxSeqLenOf(canonical);
+        var model = await _provider.LoadAsync(canonical, _accelerator, maxSeqLen, EnableWebGPUDecodeCapture, adapter, ct).ConfigureAwait(false);
         model.AdapterLabel = adapter != null ? label : null;
-        model.ContextLength = ContextFor(model.Info);
-        lock (_loadedInfo) _loadedInfo[key] = model.Info;
+        model.ContextLength = model.Info is { ContextLength: > 0 } info ? (int)Math.Min(info.ContextLength, maxSeqLen) : maxSeqLen;
+        lock (_loadedInfo) _loadedInfo[key] = (model.Info, model.ContextLength);
         ResetTelemetry(key);
         Interlocked.Increment(ref _loadGeneration);
         return model;
@@ -249,7 +259,7 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     {
         var known = _residency.KnownSizes;
         if (known.TryGetValue(key, out long measured) && measured > 0) return (measured, AiHiveFitBytesSource.Measured);
-        long estimate = await _provider.EstimateDeviceBytesAsync(canonical, _maxSeqLen, ct).ConfigureAwait(false);
+        long estimate = await _provider.EstimateDeviceBytesAsync(canonical, MaxSeqLenOf(canonical), ct).ConfigureAwait(false);
         if (estimate > 0) return (estimate, AiHiveFitBytesSource.Estimate);
         if (_residency.UnknownSizeBytes is long unknown) return (unknown, AiHiveFitBytesSource.UnknownSizeBytes);
         long largest = known.Count > 0 ? known.Values.Max() : 0;
@@ -451,14 +461,12 @@ public sealed partial class ModelRegistry : IAsyncDisposable
         foreach (var r in _residency.Resident)
         {
             if (!r.Key.StartsWith(KeyPrefix, StringComparison.Ordinal)) continue;
-            AiModelInfo? info;
-            lock (_loadedInfo) info = _loadedInfo.GetValueOrDefault(r.Key);
-            loaded.Add((r.Key[KeyPrefix.Length..], r.Bytes, info, ContextFor(info)));
+            (AiModelInfo? Info, int ContextLength) known;
+            lock (_loadedInfo) known = _loadedInfo.GetValueOrDefault(r.Key);
+            loaded.Add((r.Key[KeyPrefix.Length..], r.Bytes, known.Info, known.ContextLength));
         }
         return loaded;
     }
-
-    private int ContextFor(AiModelInfo? info) => info is { ContextLength: > 0 } ? (int)Math.Min(info.ContextLength, _maxSeqLen) : _maxSeqLen;
 
     /// <summary>True when the models run on the processor, so that what they hold is ordinary memory.</summary>
     public bool OnProcessor => _accelerator.AcceleratorType is AcceleratorType.CPU or AcceleratorType.Velocity;
