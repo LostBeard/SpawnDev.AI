@@ -39,8 +39,9 @@ internal static class OllamaClientChecks
             new(Toy, "ggml-org/models", "tinyllamas/stories260K.gguf", 1_185_376, "A toy."),
             new(Other, "Qwen/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q8_0.gguf", 639_446_688, "Never downloaded here."),
         ]);
-        await using var registry = new ModelRegistry(provider, accelerator, 2048);
-        var router = new AiApiRouter(new AiChatEngine(registry));
+        await using var registry = new ModelRegistry(provider, accelerator, 1024);
+        AiChatPass? pass = null;
+        var router = new AiApiRouter(new AiChatEngine(registry) { PassObserver = p => pass = p, PerfLog = Console.WriteLine });
 
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
@@ -118,13 +119,55 @@ internal static class OllamaClientChecks
         var ps = (await Ask("GET", "/api/ps")).Frames[0].GetProperty("models")[0];
         bool processor = device == "cpu";
         Check(ps.GetProperty("name").GetString() == Toy && ps.GetProperty("size").GetInt64() > 0 && ps.GetProperty("size_vram").GetInt64() == (processor ? 0 : ps.GetProperty("size").GetInt64())
-            && ps.GetProperty("digest").GetString() == sha && ps.GetProperty("context_length").GetInt32() is > 0 and <= 2048, $"ps: {ps.GetRawText()}");
+            && ps.GetProperty("digest").GetString() == sha && ps.GetProperty("context_length").GetInt32() is > 0 and <= 1024, $"ps: {ps.GetRawText()}");
         var chat = await Ask("POST", "/api/chat", new { model = Toy, messages = new[] { new { role = "user", content = "Once upon a time" } }, options = new { num_predict = 12, temperature = 0 } });
         Check(chat.Frames.Length > 2 && chat.Frames[^1].GetProperty("eval_count").GetInt32() == 12 && !chat.Raw.Contains("\\u002B") && chat.Frames[0].GetProperty("created_at").GetRawText().EndsWith("Z\""),
             $"chat, with a time Go can read: {chat.Frames[0].GetProperty("created_at").GetRawText()}");
         var plain = await Ask("POST", "/api/generate", new { model = Toy, prompt = "Once upon a time", stream = false, options = new { num_predict = 8, temperature = 0 } });
         var system = await Ask("POST", "/api/generate", new { model = Toy, system = "You tell stories about ships and nothing else.", prompt = "Once upon a time", stream = false, options = new { num_predict = 8, temperature = 0 } });
         Check(system.Frames[0].GetProperty("prompt_eval_count").GetInt32() > plain.Frames[0].GetProperty("prompt_eval_count").GetInt32(), "generate reads 'system'");
+        // What Claude Code sends: the system prompt as a list of blocks, and a second system message after the question.
+        var claude = await Ask("POST", "/v1/messages", new { model = Toy, max_tokens = 4, system = new[] { new { type = "text", text = "Your name is Zork." }, new { type = "text", text = "Be brief." } },
+            messages = new object[] { new { role = "user", content = new[] { new { type = "text", text = "A note." }, new { type = "text", text = "Who are you?" } } }, new { role = "system", content = new[] { new { type = "text", text = "It is Monday." } } } } });
+        Check(claude.Status == 200 && pass!.Messages is [{ Role: "system", Content: "Your name is Zork.\nBe brief.\n\nIt is Monday." }, { Role: "user", Content: "A note.\nWho are you?" }]
+            && pass.RenderedPrompt.Contains("Zork"), $"Anthropic's system blocks reach the model: {JsonSerializer.Serialize(pass!.Messages)}");
+
+        // Longer than the context (1024 tokens here, so that the processor is done in time)
+        int limit = ps.GetProperty("context_length").GetInt32();
+        List<object> Talk(int turns) => [new { role = "system", content = "SYSTEM: be kind." }, .. Enumerable.Range(1, turns).SelectMany(i => new object[]
+            { new { role = "user", content = $"Question {i}: what did the little dog do?" }, new { role = "assistant", content = $"Answer {i}: it ran to the big tree." } }), new { role = "user", content = $"LAST after {turns}" }];
+        var options = new { num_predict = 4, temperature = 0 };
+        var shortened = await Ask("POST", "/api/chat", new { model = Toy, messages = Talk(40), options });
+        int first = int.Parse(Regex.Match(pass!.RenderedPrompt, @"Question (\d+)").Groups[1].Value);
+        int Tokens() => pass!.PromptTokenIds.Length;
+        Check(shortened.Status == 200 && Tokens() < limit && first > 1 && pass.RenderedPrompt.Contains("SYSTEM: be kind.") && pass.RenderedPrompt.Contains("LAST after 40")
+            && pass.RenderedPrompt.IndexOf("Question", StringComparison.Ordinal) < pass.RenderedPrompt.IndexOf("Answer", StringComparison.Ordinal),
+            $"/api/chat forgets the oldest messages and keeps the system prompt: {Tokens()} of {limit} tokens, from question {first}");
+        var firsts = new List<int>();
+        int reused = 0;
+        for (int turns = 41; turns <= 48; turns++)
+        {
+            await Ask("POST", "/api/chat", new { model = Toy, messages = Talk(turns), options });
+            firsts.Add(int.Parse(Regex.Match(pass!.RenderedPrompt, @"Question (\d+)").Groups[1].Value));
+            if (pass.ReusedPrefixTokens > Tokens() / 2) reused++;
+        }
+        Check(firsts.Distinct().Count() is > 1 and <= 4 && reused >= 4, $"it forgets in steps, so that most turns reuse what is cached: from question {string.Join(", ", firsts)}; {reused} of 8 reused more than half");
+        await Ask("POST", "/api/chat", new { model = Toy, messages = new[] { new { role = "system", content = "SYSTEM" }, new { role = "user", content = string.Concat(Enumerable.Repeat("a long tale ", 400)) + "THE END" } }, options });
+        Check(pass!.RenderedPrompt.Contains("THE END"), "a single message that is too long keeps its end");
+
+        string TooLong((int Status, string Raw, JsonElement[] Frames) a, Func<JsonElement, string?> message) => $"{a.Status} {(a.Frames.Length == 1 ? message(a.Frames[0]) : a.Raw)}";
+        const string Expected = @"^400 prompt is too long: \d+ tokens > \d+ maximum$";
+        var refusal = TooLong(await Ask("POST", "/api/chat", new { model = Toy, messages = Talk(40), options, truncate = false }), e => e.GetProperty("error").GetString());
+        Check(Regex.IsMatch(refusal, Expected), $"/api/chat with truncate false: {refusal}");
+        foreach (bool stream in new[] { false, true })
+        {
+            refusal = TooLong(await Ask("POST", "/v1/messages", new { model = Toy, max_tokens = 32000, messages = Talk(40), stream }), e => e.GetProperty("error").GetProperty("message").GetString());
+            Check(Regex.IsMatch(refusal, Expected), $"/v1/messages, stream {stream}: {refusal}");
+            var openAi = await Ask("POST", "/v1/chat/completions", new { model = Toy, messages = Talk(40), stream });
+            refusal = TooLong(openAi, e => e.GetProperty("error").GetProperty("message").GetString());
+            Check(Regex.IsMatch(refusal, Expected) && openAi.Frames[0].GetProperty("error").GetProperty("code").GetString() == "context_length_exceeded", $"/v1/chat/completions, stream {stream}: {refusal}");
+        }
+
         var unload = await Ask("POST", "/api/chat", new { model = Toy, messages = Array.Empty<object>(), keep_alive = 0 });
         Check(unload.Frames is [var gone] && gone.GetProperty("done_reason").GetString() == "unload" && (await Names("/api/ps")).Length == 0, $"keep_alive 0 unloads: {unload.Raw}");
 

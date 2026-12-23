@@ -26,6 +26,8 @@ public sealed class LoadedModel : IDisposable, IDeviceSized
 
     /// <summary>The label of the LoRA adapter this model generates with (<see cref="ModelRegistry.SetAdapterAsync(string, LoraAdapterSet?, string?, CancellationToken)"/>), or null for the base model.</summary>
     public string? AdapterLabel { get; internal set; }
+    /// <summary>Tokens of prompt and answer together that it runs with: the registry's limit, or the model's own when that is smaller. 0 = not loaded by a registry.</summary>
+    public int ContextLength { get; internal set; }
 
     /// <summary>A LoRA runtime swapped onto the resident batch decoder by the registry (the generator owns the one it was created with).</summary>
     internal LoraRuntime? SwappedLora { get; set; }
@@ -225,6 +227,7 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     {
         var model = await _provider.LoadAsync(canonical, _accelerator, _maxSeqLen, EnableWebGPUDecodeCapture, adapter, ct).ConfigureAwait(false);
         model.AdapterLabel = adapter != null ? label : null;
+        model.ContextLength = ContextFor(model.Info);
         lock (_loadedInfo) _loadedInfo[key] = model.Info;
         ResetTelemetry(key);
         Interlocked.Increment(ref _loadGeneration);
@@ -450,10 +453,12 @@ public sealed partial class ModelRegistry : IAsyncDisposable
             if (!r.Key.StartsWith(KeyPrefix, StringComparison.Ordinal)) continue;
             AiModelInfo? info;
             lock (_loadedInfo) info = _loadedInfo.GetValueOrDefault(r.Key);
-            loaded.Add((r.Key[KeyPrefix.Length..], r.Bytes, info, info is { ContextLength: > 0 } ? (int)Math.Min(info.ContextLength, _maxSeqLen) : _maxSeqLen));
+            loaded.Add((r.Key[KeyPrefix.Length..], r.Bytes, info, ContextFor(info)));
         }
         return loaded;
     }
+
+    private int ContextFor(AiModelInfo? info) => info is { ContextLength: > 0 } ? (int)Math.Min(info.ContextLength, _maxSeqLen) : _maxSeqLen;
 
     /// <summary>True when the models run on the processor, so that what they hold is ordinary memory.</summary>
     public bool OnProcessor => _accelerator.AcceleratorType is AcceleratorType.CPU or AcceleratorType.Velocity;

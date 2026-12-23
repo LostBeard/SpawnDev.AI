@@ -87,6 +87,30 @@ public sealed class AiChatRequest
     /// which a fresh answer drops; a byte-level BPE vocabulary (qwen, Llama 3, smollm2) has no such trim.
     /// </remarks>
     public bool ResumeFinalMessage { get; init; }
+
+    /// <summary>What happens when the conversation does not fit into the model's context.</summary>
+    public AiLongPrompt LongPrompt { get; init; }
+}
+
+/// <summary>What a server does with a conversation that is longer than the model's context.</summary>
+public enum AiLongPrompt
+{
+    /// <summary>
+    /// Forget the oldest messages, whole ones, as Ollama does. System messages and the last message stay. More than necessary goes at once (a quarter of the
+    /// context), so that the next turns begin with the same text and its cached part is used again. A last message that is too long by itself loses its beginning.
+    /// </summary>
+    DropOldest,
+    /// <summary>Refuse with <see cref="AiPromptTooLongException"/>, as OpenAI and Anthropic do: their clients shorten the conversation themselves.</summary>
+    Refuse,
+}
+
+/// <summary>The conversation is longer than the model's context (<see cref="AiLongPrompt.Refuse"/>). The message is Anthropic's, which its clients look for.</summary>
+public sealed class AiPromptTooLongException(int tokens, int maximum) : NotSupportedException($"prompt is too long: {tokens} tokens > {maximum} maximum")
+{
+    /// <summary>The conversation's length.</summary>
+    public int Tokens { get; } = tokens;
+    /// <summary>The longest one that fits with room for an answer.</summary>
+    public int Maximum { get; } = maximum;
 }
 
 /// <summary>A completed (non-streamed or fully-buffered) chat result.</summary>

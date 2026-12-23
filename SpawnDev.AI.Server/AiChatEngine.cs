@@ -321,6 +321,52 @@ public sealed class AiChatEngine : IAiChatService
         return sb.ToString();
     }
 
+    /// <summary>
+    /// Throws <see cref="AiPromptTooLongException"/> now, when <paramref name="request"/> asks for a refusal and does not fit: for a protocol that has to answer with
+    /// a status before it streams. Loads the model, whose tokenizer and context decide.
+    /// </summary>
+    public async Task CheckPromptAsync(AiChatRequest request, CancellationToken ct = default)
+    {
+        if (request.LongPrompt != AiLongPrompt.Refuse) return;
+        await using var lease = await _registry.AcquireAsync(request.Model, RequestAdapter(request), ct).ConfigureAwait(false);
+        FitPrompt(lease.Model, request, request.Messages, request.ToolsJson);
+    }
+
+    // The prompt, as the request wants it when it is too long (AiLongPrompt). What still does not fit after that is cut by the decoder, which keeps the end.
+    private (int[] Ids, int[] Stops) FitPrompt(LoadedModel lm, AiChatRequest request, IReadOnlyList<AiChatMessage> messages, IReadOnlyList<string>? toolsJson)
+    {
+        (int[] Ids, int[] Stops) Build(IReadOnlyList<AiChatMessage> m)
+            => ChatTemplates.BuildChatPrompt(lm.Gguf, lm.Tokenizer, ToTuples(m), thinking: !SuppressThinking, toolsJson: toolsJson);
+        var prompt = Build(messages);
+        // The room the decoder leaves a prompt (SpawnDev.ILGPU.ML GenerationText.FitPrompt: the answer gets at most an eighth of the context when it is tight),
+        // less a few tokens for the closed think block, which is added after this.
+        const int ThinkBlock = 8;
+        int context = lm.ContextLength, answer = Math.Max(1, request.Options.MaxOutputTokens);
+        if (context <= 0 || prompt.Ids.Length + ThinkBlock + answer <= context - 1) return prompt;
+        int room = context - 1 - ThinkBlock - Math.Clamp(answer, 64, Math.Max(64, context / 8));
+        if (prompt.Ids.Length <= room) return prompt;
+        if (request.LongPrompt == AiLongPrompt.Refuse) throw new AiPromptTooLongException(prompt.Ids.Length, Math.Max(0, room));
+
+        // Whole steps: the same messages go, turn after turn, until the conversation has grown by another step.
+        int before = prompt.Ids.Length, step = Math.Max(1, room / 4), target = before - (before - room + step - 1) / step * step;
+        var turns = messages.Where(m => m.Role != "system").ToList();
+        List<AiChatMessage> Without(int oldest) { var gone = turns.Take(oldest).ToHashSet(ReferenceEqualityComparer.Instance); return messages.Where(m => !gone.Contains(m)).ToList(); }
+        // It can go on with something the user said, not with an answer or a tool's result whose question is gone. The last message always stays.
+        var starts = Enumerable.Range(1, Math.Max(0, turns.Count - 1))
+            .Where(i => i == turns.Count - 1 || (turns[i].Role == "user" && !turns[i].Content.StartsWith("<tool_response>", StringComparison.Ordinal))).ToList();
+        if (starts.Count == 0) return prompt;
+        int low = 0, high = starts.Count - 1;
+        while (low < high)   // the fewest that are enough, measured with the real template
+        {
+            int middle = (low + high) / 2;
+            if (Build(Without(starts[middle])).Ids.Length <= target) high = middle; else low = middle + 1;
+        }
+        var left = Without(starts[low]);
+        prompt = Build(left);
+        PerfLog?.Invoke($"conversation too long: {before} tokens, room for {room}; dropped its {messages.Count - left.Count} oldest messages, {prompt.Ids.Length} tokens left");
+        return prompt;
+    }
+
     private async Task<AiChatResult> GenerateOnePassAsync(AiChatRequest request, IReadOnlyList<AiChatMessage> messages,
         IReadOnlyList<string>? toolsJson, Func<string, Task>? onDelta, CancellationToken ct)
     {
@@ -338,8 +384,7 @@ public sealed class AiChatEngine : IAiChatService
         // delta was produced and continues from there. Without the flag a trailing assistant message is a closed turn, as before.
         string? resumedText = ResumedText(request, messages);
         var promptMessages = resumedText != null ? messages.Take(messages.Count - 1).ToList() : messages;
-        var (promptIds, stopIds) = ChatTemplates.BuildChatPrompt(lm.Gguf, lm.Tokenizer, ToTuples(promptMessages),
-            thinking: !SuppressThinking, toolsJson: toolsJson);
+        var (promptIds, stopIds) = FitPrompt(lm, request, promptMessages, toolsJson);
         if (SuppressThinking)
         {
             promptIds = WithThinkingSuppressed(promptIds, lm.Tokenizer, out var how);

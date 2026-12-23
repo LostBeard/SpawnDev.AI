@@ -291,8 +291,8 @@ public sealed class AiApiRouter
     }
 
     // ── Protocol-shaped errors ──
-    private Task OpenAiError(IAiServerTransport t, string msg, int code) =>
-        t.WriteJsonAsync(code, new { error = new { message = msg, type = "invalid_request_error", code = code == 404 ? "model_not_found" : null } });
+    private Task OpenAiError(IAiServerTransport t, string msg, int code, string? errorCode = null) =>
+        t.WriteJsonAsync(code, new { error = new { message = msg, type = "invalid_request_error", code = errorCode ?? (code == 404 ? "model_not_found" : null) } });
     private Task OllamaError(IAiServerTransport t, string msg, int code) =>
         t.WriteJsonAsync(code, new { error = msg });
     private Task AnthropicError(IAiServerTransport t, string msg, int code) =>
@@ -373,7 +373,7 @@ public sealed class AiApiRouter
             {
                 await (protocol switch
                 {
-                    Protocol.OpenAi => OpenAiError(t, ex.Message, 400),
+                    Protocol.OpenAi => OpenAiError(t, ex.Message, 400, ex is AiPromptTooLongException ? "context_length_exceeded" : null),
                     Protocol.Anthropic => AnthropicError(t, ex.Message, 400),
                     _ => OllamaError(t, ex.Message, 400),
                 });
@@ -814,7 +814,7 @@ public sealed class AiApiRouter
         long created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
         var adapter = ReadChatAdapter(req);
-        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req) };
+        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req), LongPrompt = AiLongPrompt.Refuse };
 
         // Tools present → non-streaming (the tool_call only resolves at the end).
         if (tools != null || !stream)
@@ -839,6 +839,7 @@ public sealed class AiApiRouter
             return;
         }
 
+        await _engine.CheckPromptAsync(request, t.Aborted);   // while the answer can still be a 400
         await t.StartEventStreamAsync(AiEventStreamKind.Sse);
         bool first = true;
         var res2 = await _engine.ChatStreamAsync(request, async delta =>
@@ -868,7 +869,9 @@ public sealed class AiApiRouter
         string created = GoTime(DateTime.UtcNow);
         var tools = GetTools(req);
         var adapter = ReadChatAdapter(req);
-        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req) };
+        bool refuse = GetBool(req, "truncate") == false;   // Ollama's field: an error instead of a shortened conversation
+        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req), LongPrompt = refuse ? AiLongPrompt.Refuse : AiLongPrompt.DropOldest };
+        await _engine.CheckPromptAsync(request, t.Aborted);
 
         if (tools != null)
         {
@@ -948,7 +951,7 @@ public sealed class AiApiRouter
     {
         string model = GetString(req, "model") ?? "";
         if (InstalledModelsOnly && await ServedAsync(model, t.Aborted) == null) { await AnthropicError(t, $"model '{model}' not found", 404); return; }
-        var messages = ParseMessages(req, "messages");
+        var messages = AnthropicMessages(req);
         int n = await _engine.CountTokensAsync(model, messages, t.Aborted);
         await t.WriteJsonAsync(200, new { input_tokens = n });
     }
@@ -958,14 +961,14 @@ public sealed class AiApiRouter
         string model = GetString(req, "model") ?? "";
         if (await ServedAsync(model, t.Aborted) == null)
         { await AnthropicError(t, $"model '{model}' not found", 404); return; }
-        var messages = ParseMessages(req, "messages", anthropicSystem: GetString(req, "system"));
+        var messages = AnthropicMessages(req);
         bool stream = GetBool(req, "stream") ?? false;
         var options = ReadAnthropicOptions(req);
         options.Stops = GetStringArray(req, "stop_sequences");
         var tools = GetTools(req);
         string id = "msg_" + Guid.NewGuid().ToString("N")[..24];
         var adapter = ReadChatAdapter(req);
-        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req) };
+        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req), LongPrompt = AiLongPrompt.Refuse };
 
         if (!stream)
         {
@@ -985,6 +988,7 @@ public sealed class AiApiRouter
             return;
         }
 
+        await _engine.CheckPromptAsync(request, t.Aborted);   // while the answer can still be a 400: Claude Code then compacts the conversation
         // Streaming (Claude CLI times out on buffered silence): text deltas stream live - the engine
         // holds back tool markup when tools are present - and tool_use blocks emit at the end.
         // Streaming also makes a client disconnect ABORT generation (the event write throws).
@@ -1042,10 +1046,22 @@ public sealed class AiApiRouter
 
     // messages[] → AiChatMessage list. Anthropic content can be block arrays; assistant tool_calls and
     // role:"tool" results are rendered back into <tool_call>/<tool_response> markup (ChatML round-trip).
-    private static List<AiChatMessage> ParseMessages(JsonElement req, string name, string? anthropicSystem = null)
+    // Anthropic's "system" is a string or a list of text blocks (Claude Code always sends a list), and it may add messages with the role system. Those before the
+    // first answer belong to the same instructions: models know one system message, at the start, and a question they are to answer comes last.
+    private static List<AiChatMessage> AnthropicMessages(JsonElement req)
+    {
+        var messages = ParseMessages(req, "messages");
+        int answer = messages.FindIndex(m => m.Role == "assistant");
+        var early = messages.Take(answer < 0 ? messages.Count : answer).Where(m => m.Role == "system").ToList();
+        messages.RemoveAll(m => early.Any(e => ReferenceEquals(e, m)));
+        var system = string.Join("\n\n", early.Select(m => m.Content).Prepend(req.TryGetProperty("system", out var s) ? ExtractContent(s) : "").Where(text => text.Length > 0));
+        if (system.Length > 0) messages.Insert(0, new AiChatMessage("system", system));
+        return messages;
+    }
+
+    private static List<AiChatMessage> ParseMessages(JsonElement req, string name)
     {
         var list = new List<AiChatMessage>();
-        if (!string.IsNullOrEmpty(anthropicSystem)) list.Add(new AiChatMessage("system", anthropicSystem));
         if (req.TryGetProperty(name, out var msgs) && msgs.ValueKind == JsonValueKind.Array)
         {
             foreach (var m in msgs.EnumerateArray())
@@ -1100,7 +1116,10 @@ public sealed class AiApiRouter
                     sb.Append($"<tool_response>\n{rc}\n</tool_response>");
                 }
                 else if (block.TryGetProperty("text", out var tx) && tx.ValueKind == JsonValueKind.String)
+                {
+                    if (sb.Length > 0 && sb[^1] != '\n') sb.Append('\n');   // blocks are paragraphs: "...</note>" and "Name a planet" are not one word
                     sb.Append(tx.GetString());
+                }
             }
             return sb.ToString();
         }
