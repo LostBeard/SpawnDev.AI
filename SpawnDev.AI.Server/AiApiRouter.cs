@@ -68,14 +68,16 @@ public sealed class AiApiRouter
 
     /// <summary>
     /// Let clients download and delete models (POST /api/pull, DELETE /api/delete). Off by default, because it lets whoever reaches this server fill or clear its
-    /// disk: both answer 403 until the host turns it on.
+    /// disk: both answer 403 until the host turns it on. A web page can reach a server on localhost too, so a host that turns this on should answer only requests
+    /// whose Origin header is missing or one it knows.
     /// </summary>
     public bool AllowModelChanges { get; set; }
 
     /// <summary>
-    /// Serve only models that are on this device already, as Ollama does: the lists leave the others out, and a request for one is a 404 (which makes
+    /// Serve only chat models that are on this device already, as Ollama does: the lists leave the others out, and a request for one is a 404 (which makes
     /// "ollama run" pull it first). Off by default: a request for a configured model that is not here downloads it, whatever its size.
-    /// Needs a provider that implements <see cref="IAiModelProvider.InstalledAsync"/>, as the built-in ones do.
+    /// Needs a provider that implements <see cref="IAiModelProvider.InstalledAsync"/>, as the built-in ones do. The image, speech and voice engines and the hive's
+    /// load directive are not affected: they download what they need.
     /// </summary>
     public bool InstalledModelsOnly { get; set; }
 
@@ -737,7 +739,8 @@ public sealed class AiApiRouter
         await _engine.Registry.EvictAsync(name, t.Aborted);
         bool deleted;
         try { deleted = await _engine.Registry.Provider.DeleteAsync(name, t.Aborted); }
-        catch (InvalidOperationException ex) { await OllamaError(t, ex.Message, 409); return; }
+        // being downloaded, or loaded again by another request since the line above (the file is open)
+        catch (Exception ex) when (ex is InvalidOperationException or IOException) { await OllamaError(t, ex.Message, 409); return; }
         if (deleted) await t.WriteTextAsync(200, "");
         else await OllamaError(t, $"model '{name}' not found", 404);
     }
@@ -1333,6 +1336,8 @@ public sealed class AiApiRouter
                         var model = GetString(body, "model");
                         if (string.IsNullOrWhiteSpace(model))
                             failed.Add(new { kind, error = "warming \"chat\" requires a \"model\" in the body" });
+                        else if (InstalledModelsOnly && await ServedAsync(model, t.Aborted) == null)
+                            failed.Add(new { kind, error = $"model '{model}' not found" });
                         else { await _engine.EnsureReadyAsync(model, t.Aborted); warmed.Add("chat"); }
                         break;
                     }

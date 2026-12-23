@@ -92,6 +92,9 @@ internal static class OllamaClientChecks
             Check(answer.Status == 404 && answer.Raw.Contains("not found") && !Downloaded(), $"{path} for a model that is not here: {answer.Status}");
         }
 
+        var warm = await Ask("POST", "/api/warm", new { kinds = new[] { "chat" }, model = Toy });
+        Check(warm.Frames[0].GetProperty("warmed").GetArrayLength() == 0 && warm.Raw.Contains("not found") && !Downloaded(), $"/api/warm for a model that is not here: {warm.Raw}");
+
         // Pull
         var pull = await Ask("POST", "/api/pull", new { model = "nonsense:1b" });
         Check(pull.Frames[^1].TryGetProperty("error", out var error) && error.GetString()!.Contains(Toy), $"pulling an unknown model says what there is: {pull.Raw.Split('\n')[^2]}");
