@@ -53,6 +53,20 @@ stop, pull and rm. What a host decides for such clients (`AllowModelChanges`, `I
 A chat without messages, or a generate without a prompt, loads the model; with `keep_alive` 0 it unloads it. Other `keep_alive` values change nothing: a
 model stays in memory until another one needs the room.
 
+## Reasoning before the answer
+
+Off unless a request asks for it, also with models that Ollama lets think by default: a small device answers sooner without it. (`AiChatEngine.SuppressThinking` = false turns the default around.)
+
+| Route | Asked for with | Comes as |
+|---|---|---|
+| `/api/chat`, `/api/generate` | `think`: true, false or a level | `message.thinking`, or `thinking` |
+| `/v1/chat/completions` | `reasoning_effort`, or `reasoning.effort` | `reasoning` in the message and the deltas (Ollama's name for it) |
+| `/v1/responses` | `reasoning.effort` | an item of the type `reasoning` with a summary, before the message |
+| `/v1/messages` | `thinking.type`: `enabled` or `adaptive` | a `thinking` block before the text, with an empty signature |
+
+Every level but `none` counts as yes. The reasoning uses up the answer's token limit; when that ends first, there is reasoning and no answer. `/api/show` names the capability
+`thinking`. A model without it just answers, and says nothing of a request it could not follow. Reasoning that a client sends back is not shown to the model again.
+
 ## Conversations longer than the context
 
 | Route | What happens (1.5.6+) |

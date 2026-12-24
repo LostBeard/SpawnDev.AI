@@ -75,8 +75,11 @@ public sealed partial class AiApiRouter
         var request = new AiChatRequest
         {
             Model = model, Messages = messages, Options = options, ToolsJson = given.Count == 0 ? null : given.Select(ChatTool).ToList(),
-            Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, LongPrompt = AiLongPrompt.Refuse,
+            Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, LongPrompt = AiLongPrompt.Refuse, Think = ReadThink(req),
         };
+        string thoughtId = "rs_" + Guid.NewGuid().ToString("N");
+        object SummaryPart(string text) => new { type = "summary_text", text };
+        object Reasoning(string? text) => new { id = thoughtId, type = "reasoning", status = text == null ? "in_progress" : "completed", summary = text == null ? Array.Empty<object>() : [SummaryPart(text)] };
         string id = "resp_" + Guid.NewGuid().ToString("N"), messageId = "msg_" + Guid.NewGuid().ToString("N");
         long created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
@@ -91,7 +94,7 @@ public sealed partial class AiApiRouter
             ["model"] = model, ["previous_response_id"] = null, ["instructions"] = GetString(req, "instructions"), ["output"] = output,
             ["tools"] = given, ["tool_choice"] = req.TryGetProperty("tool_choice", out var choice) ? (object)choice : "auto", ["parallel_tool_calls"] = true, ["truncation"] = "disabled",
             ["text"] = new { format = new { type = "text" } }, ["temperature"] = GetFloat(req, "temperature"), ["top_p"] = GetFloat(req, "top_p"), ["max_output_tokens"] = GetInt(req, "max_output_tokens"),
-            ["reasoning"] = null, ["store"] = false, ["background"] = false, ["service_tier"] = "default", ["metadata"] = new { },
+            ["reasoning"] = new { effort = req.TryGetProperty("reasoning", out var reasoning) && reasoning.ValueKind == JsonValueKind.Object ? GetString(reasoning, "effort") : null, summary = (string?)null }, ["store"] = false, ["background"] = false, ["service_tier"] = "default", ["metadata"] = new { },
             ["usage"] = res == null ? null : new
             {
                 input_tokens = res.PromptTokens, output_tokens = res.GeneratedTokens, total_tokens = res.PromptTokens + res.GeneratedTokens,
@@ -105,6 +108,7 @@ public sealed partial class AiApiRouter
         {
             var res = await _engine.ChatAsync(request, t.Aborted);
             var output = new List<object>();
+            if (res.Thinking != null) output.Add(Reasoning(res.Thinking));
             string text = res.ToolCalls.Count > 0 ? res.TextWithoutToolCalls : res.Text;
             if (text.Length > 0 || res.ToolCalls.Count == 0) output.Add(Message(text, Status(res)));
             foreach (var call in res.ToolCalls) { var ids = Ids(); output.Add(Call(call, ids.Item, ids.Call, true)); }
@@ -116,7 +120,7 @@ public sealed partial class AiApiRouter
         t = alive;
         int number = 0;
         bool started = false, writing = false;
-        var said = new System.Text.StringBuilder();
+        var (said, thought) = (new System.Text.StringBuilder(), new System.Text.StringBuilder());
         var items = new List<object>();
         // Every event has its name twice and a number: clients put them in order by it.
         Task Event(string type, Dictionary<string, object?> with) { with["type"] = type; with["sequence_number"] = number++; return t.WriteEventAsync(type, with); }
@@ -127,11 +131,33 @@ public sealed partial class AiApiRouter
             await Event("response.created", new() { ["response"] = Response("in_progress", [], null) });
             await Event("response.in_progress", new() { ["response"] = Response("in_progress", [], null) });
         });
+        request.OnThinking = async part =>
+        {
+            await start();
+            if (thought.Length == 0)
+            {
+                await Event("response.output_item.added", new() { ["output_index"] = 0, ["item"] = Reasoning(null) });
+                await Event("response.reasoning_summary_part.added", new() { ["item_id"] = thoughtId, ["output_index"] = 0, ["summary_index"] = 0, ["part"] = SummaryPart("") });
+            }
+            thought.Append(part);
+            await Event("response.reasoning_summary_text.delta", new() { ["item_id"] = thoughtId, ["output_index"] = 0, ["summary_index"] = 0, ["delta"] = part });
+        };
+        var thoughtEnds = Once(async () =>
+        {
+            if (thought.Length == 0) return;
+            var whole = thought.ToString();
+            await Event("response.reasoning_summary_text.done", new() { ["item_id"] = thoughtId, ["output_index"] = 0, ["summary_index"] = 0, ["text"] = whole });
+            await Event("response.reasoning_summary_part.done", new() { ["item_id"] = thoughtId, ["output_index"] = 0, ["summary_index"] = 0, ["part"] = SummaryPart(whole) });
+            items.Add(Reasoning(whole));
+            await Event("response.output_item.done", new() { ["output_index"] = 0, ["item"] = items[0] });
+        });
+        int at = 0; // the message's place in the output
         var open = Once(async () =>
         {
-            writing = true;
-            await Event("response.output_item.added", new() { ["output_index"] = 0, ["item"] = Message("", "in_progress") });
-            await Event("response.content_part.added", new() { ["item_id"] = messageId, ["output_index"] = 0, ["content_index"] = 0, ["part"] = Text("") });
+            await thoughtEnds();
+            (writing, at) = (true, items.Count);
+            await Event("response.output_item.added", new() { ["output_index"] = at, ["item"] = Message("", "in_progress") });
+            await Event("response.content_part.added", new() { ["item_id"] = messageId, ["output_index"] = at, ["content_index"] = 0, ["part"] = Text("") });
         });
         try
         {
@@ -140,17 +166,18 @@ public sealed partial class AiApiRouter
                 await start();
                 await open();
                 said.Append(delta);
-                await Event("response.output_text.delta", new() { ["item_id"] = messageId, ["output_index"] = 0, ["content_index"] = 0, ["delta"] = delta, ["logprobs"] = Array.Empty<object>() });
+                await Event("response.output_text.delta", new() { ["item_id"] = messageId, ["output_index"] = at, ["content_index"] = 0, ["delta"] = delta, ["logprobs"] = Array.Empty<object>() });
             }, start, t.Aborted);
             await start();
             if (res.ToolCalls.Count == 0) await open(); // an empty answer is one too
+            else await thoughtEnds();
             if (writing)
             {
                 var whole = said.ToString();
-                await Event("response.output_text.done", new() { ["item_id"] = messageId, ["output_index"] = 0, ["content_index"] = 0, ["text"] = whole, ["logprobs"] = Array.Empty<object>() });
-                await Event("response.content_part.done", new() { ["item_id"] = messageId, ["output_index"] = 0, ["content_index"] = 0, ["part"] = Text(whole) });
+                await Event("response.output_text.done", new() { ["item_id"] = messageId, ["output_index"] = at, ["content_index"] = 0, ["text"] = whole, ["logprobs"] = Array.Empty<object>() });
+                await Event("response.content_part.done", new() { ["item_id"] = messageId, ["output_index"] = at, ["content_index"] = 0, ["part"] = Text(whole) });
                 items.Add(Message(whole, Status(res)));
-                await Event("response.output_item.done", new() { ["output_index"] = 0, ["item"] = items[0] });
+                await Event("response.output_item.done", new() { ["output_index"] = at, ["item"] = items[^1] });
             }
             foreach (var call in res.ToolCalls)
             {

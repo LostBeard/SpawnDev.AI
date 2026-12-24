@@ -86,6 +86,38 @@ public sealed class ThinkingFilterTests
         }
     }
 
+    /// <summary>The reasoning itself, for a request that asked for it: without markup, without space around it, and the same however the deltas are cut.</summary>
+    [AiTest(Timeout = 30_000)]
+    public async Task TheReasoningArrivesApartFromTheAnswerAtEverySplit()
+    {
+        (string Text, bool Inside, string Thinking, string Answer)[] cases =
+        [
+            ("<think>\nFirst this.\n\nThen that.\n</think>\n\nThe answer.", false, "First this.\n\nThen that.", "The answer."),
+            ("First this.\n</think>\n\nThe answer.", true, "First this.", "The answer."), // the prompt opened the block (Qwen4, DeepSeek R1)
+            ("<think>\n\n</think>\n\nThe answer.", false, "", "The answer."),
+            ("<think>one</think>A<think>two</think> B", false, "one\n\ntwo", "A B"),
+            ("<think>a < b and </thin air", false, "a < b and </thin air", ""), // never closed: no answer
+            ("<|channel>thought\nLarge planets.\n<channel|>Jupiter.", false, "Large planets.", "Jupiter."), // gemma4 names the channel first
+            ("<|channel>thought <channel|>Jupiter.", false, "", "Jupiter."),
+            ("<|channel>thoughtful words<channel|>Jupiter.", false, "thoughtful words", "Jupiter."),
+            (" An indented answer.", false, "", " An indented answer."),
+        ];
+        foreach (var (text, inside, thinking, answer) in cases)
+        {
+            for (int cut = 0; cut <= text.Length; cut++) await Assert([text[..cut], text[cut..]], $"split at {cut}");
+            await Assert([.. text.Select(c => c.ToString())], "per character");
+
+            async Task Assert(string[] deltas, string how)
+            {
+                var (thought, said) = ("", "");
+                var filter = new AiChatEngine.ThinkingStreamer(d => { said += d; return Task.CompletedTask; }, t => { thought += t; return Task.CompletedTask; }, inside);
+                foreach (var d in deltas) await filter.PushAsync(d);
+                await filter.FlushTailAsync();
+                if (thought != thinking || said != answer) throw new Exception($"\"{text}\" ({how}): thought \"{thought}\", said \"{said}\"");
+            }
+        }
+    }
+
     private static async Task AssertStream(string text, string[] deltas, string expected, string how)
     {
         var got = "";

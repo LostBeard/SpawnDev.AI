@@ -28,6 +28,9 @@ namespace SpawnDev.AI.Server;
 public sealed record HubModelOption(string Name, string Repo, string File, long ApproxSizeBytes = 0,
     string Description = "", string? OllamaModel = null, string? OllamaTag = null)
 {
+    /// <summary>Whether the model can reason before it answers. Null: not known until its file has been read.</summary>
+    public bool? Thinks { get; init; }
+
     /// <summary>True when this model comes from the ollama registry rather than Hugging Face.</summary>
     public bool IsOllama => !string.IsNullOrEmpty(OllamaModel);
 
@@ -126,7 +129,10 @@ public sealed class HubModelProvider : IAiModelProvider
     public Task<IReadOnlyList<AiModelInfo>> ListAsync(CancellationToken ct = default)
         => Task.FromResult<IReadOnlyList<AiModelInfo>>(
             _models.Select(m => new AiModelInfo(m.Name, m.ApproxSizeBytes, "gguf",
-                OllamaCacheModelProvider.QuantOf(m.File), 0, new[] { "completion", "tools" })).ToList());
+                OllamaCacheModelProvider.QuantOf(m.File), 0, m.Thinks ?? _thinks.GetValueOrDefault(m.Name) ? [.. GgufFiles.Capabilities, "thinking"] : GgufFiles.Capabilities)).ToList());
+
+    // What the files said that were loaded so far.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _thinks = new(StringComparer.OrdinalIgnoreCase);
 
     public async Task<AiModelInfo?> ShowAsync(string name, CancellationToken ct = default)
     {
@@ -325,12 +331,14 @@ public sealed class HubModelProvider : IAiModelProvider
                 engine: Engine, ownsStream: true, ct: ct, lora: lora).ConfigureAwait(false);
             gen.EnableWebGPUDecodeCapture = enableWebGPUDecodeCapture;
             Console.WriteLine($"[SpawnDev.AI] {opt.Name}: decoding with {gen.Engine}{(gen.EngineReason.Length > 0 ? " (" + gen.EngineReason + ")" : "")}");
+            var can = GgufFiles.With(GgufFiles.Capabilities, gguf);
+            _thinks[opt.Name] = can.Contains("thinking");
             return new LoadedModel
             {
                 Info = new AiModelInfo(opt.Name, opt.ApproxSizeBytes > 0 ? opt.ApproxSizeBytes : stream.Length,
                     string.IsNullOrEmpty(gguf.Architecture) ? "gguf" : gguf.Architecture,
                     OllamaCacheModelProvider.QuantOf(opt.File), gguf.ContextLength,
-                    new[] { "completion", "tools" }),
+                    can),
                 Gguf = gguf,
                 Session = gen.Engine == GgufEngine.Generator ? gen.Session : null,
                 Generator = gen,       // owns the delivery stream now (ownsStream): it lives and dies with the loaded model

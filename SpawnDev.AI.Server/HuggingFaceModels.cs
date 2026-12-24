@@ -13,7 +13,8 @@ namespace SpawnDev.AI.Server;
 /// <param name="Parameters">How many numbers the model has; 0 when unknown.</param>
 /// <param name="Gated">Only for people who are signed in and have accepted its terms: it cannot be downloaded from here.</param>
 /// <param name="Task">What Hugging Face files it under ("text-generation").</param>
-public sealed record HubRepo(string Id, long Downloads, long Likes, string? Architecture, long ContextLength, long Parameters, bool Gated, string? Task, DateTime? Updated);
+/// <param name="Thinks">Whether it can reason before it answers, by its chat template.</param>
+public sealed record HubRepo(string Id, long Downloads, long Likes, string? Architecture, long ContextLength, long Parameters, bool Gated, string? Task, DateTime? Updated, bool Thinks = false);
 
 /// <summary>One model file of a repository.</summary>
 /// <param name="Name">What clients ask for, as with Ollama: <c>hf.co/owner/repo:Q4_K_M</c>.</param>
@@ -42,7 +43,8 @@ public sealed class HuggingFaceModels(HttpClient http)
             var gguf = m.TryGetProperty("gguf", out var g) && g.ValueKind == JsonValueKind.Object ? g : default;
             return new HubRepo(Text(m, "id") ?? "", Number(m, "downloads"), Number(m, "likes"), Text(gguf, "architecture"), Number(gguf, "context_length"), Number(gguf, "total"),
                 m.TryGetProperty("gated", out var gated) && gated.ValueKind is not (JsonValueKind.False or JsonValueKind.Null), // false, "auto" or "manual"
-                Text(m, "pipeline_tag"), Text(m, "lastModified") is { } date && DateTime.TryParse(date, null, System.Globalization.DateTimeStyles.AdjustToUniversal, out var updated) ? updated : null);
+                Text(m, "pipeline_tag"), Text(m, "lastModified") is { } date && DateTime.TryParse(date, null, System.Globalization.DateTimeStyles.AdjustToUniversal, out var updated) ? updated : null,
+                GgufFiles.CanThink(Text(gguf, "chat_template")));
         }).Where(r => r.Id.Length > 0)];
     }
 

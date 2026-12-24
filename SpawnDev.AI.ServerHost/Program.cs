@@ -74,6 +74,13 @@ if (args.Length > 0 && args[0] == "ollama-client-test")
     return;
 }
 
+// Gate: `thinking-test [cpu|cuda|opencl] [models folder]` - reasoning on request, on every chat route, with Qwen3 0.6B (ThinkingChecks.cs).
+if (args.Length > 0 && args[0] == "thinking-test")
+{
+    Environment.ExitCode = await ThinkingChecks.RunAsync(args);
+    return;
+}
+
 // Gate: `hugging-face-test` - search, files, names and pulls of GGUF models on Hugging Face (HuggingFaceChecks.cs). Network, about 3 MB, no GPU.
 if (args.Length > 0 && args[0] == "hugging-face-test")
 {

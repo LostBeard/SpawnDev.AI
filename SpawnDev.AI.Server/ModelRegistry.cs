@@ -321,6 +321,9 @@ public sealed partial class ModelRegistry : IAsyncDisposable
         lock (_recentEvictions) return _recentEvictions.ToArray();
     }
 
+    /// <summary>Whether a model can reason before it answers (<see cref="AiChatRequest.Think"/>), by its chat template.</summary>
+    public static bool CanThink(GGUFModel header) => GgufFiles.CanThink(header.GetMetadataString("tokenizer.chat_template"));
+
     /// <summary>
     /// The size estimate of a GGUF's KV cache at <paramref name="maxSeqLen"/> (capped by the model's own context length, as the loaders cap it): every layer's
     /// K and V rows at 16 bits (both engines' default precision). For <see cref="IAiModelProvider.EstimateDeviceBytesAsync"/> before a model's first load;

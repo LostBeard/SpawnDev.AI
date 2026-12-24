@@ -339,10 +339,10 @@ public sealed class AiChatEngine : IAiChatService
     }
 
     // The prompt, as the request wants it when it is too long (AiLongPrompt). What still does not fit after that is cut by the decoder, which keeps the end.
-    private (int[] Ids, int[] Stops) FitPrompt(LoadedModel lm, AiGenerationOptions options, IReadOnlyList<AiChatMessage> messages, IReadOnlyList<string>? toolsJson, AiLongPrompt longPrompt)
+    private (int[] Ids, int[] Stops) FitPrompt(LoadedModel lm, AiGenerationOptions options, IReadOnlyList<AiChatMessage> messages, IReadOnlyList<string>? toolsJson, AiLongPrompt longPrompt, bool think)
     {
         (int[] Ids, int[] Stops) Build(IReadOnlyList<AiChatMessage> m)
-            => ChatTemplates.BuildChatPrompt(lm.Gguf, lm.Tokenizer, ToTuples(m), thinking: !SuppressThinking, toolsJson: toolsJson);
+            => ChatTemplates.BuildChatPrompt(lm.Gguf, lm.Tokenizer, ToTuples(m), thinking: think, toolsJson: toolsJson);
         var prompt = Build(messages);
         // The room the decoder leaves a prompt (SpawnDev.ILGPU.ML GenerationText.FitPrompt: the answer gets at most an eighth of the context when it is tight),
         // less a few tokens for the closed think block, which is added after this.
@@ -396,9 +396,13 @@ public sealed class AiChatEngine : IAiChatService
         // delta was produced and continues from there. Without the flag a trailing assistant message is a closed turn, as before.
         string? resumedText = ResumedText(request, messages);
         var promptMessages = resumedText != null ? messages.Take(messages.Count - 1).ToList() : messages;
-        var (promptIds, stopIds) = FitPrompt(lm, request.Options, promptMessages, toolsJson, longPrompt);
+        // A resumed answer had its reasoning before the text it goes on with.
+        bool think = resumedText == null && (request.Think ?? !SuppressThinking);
+        var (promptIds, stopIds) = FitPrompt(lm, request.Options, promptMessages, toolsJson, longPrompt, think);
         if (onStart != null) await onStart().ConfigureAwait(false);
-        if (SuppressThinking)
+        // Some templates open the block themselves (Qwen4, DeepSeek R1): then the model's first token is a thought already, and only the end of the block is in its text.
+        bool inside = think && EndsInsideThinking(promptIds, lm.Tokenizer);
+        if (!think)
         {
             promptIds = WithThinkingSuppressed(promptIds, lm.Tokenizer, out var how);
             // ⚠️ ANNOUNCE IT. "The model reasoned anyway" and "my prefill never applied" produce the
@@ -455,7 +459,8 @@ public sealed class AiChatEngine : IAiChatService
             // something that was said out loud, and hands-free READS IT ALOUD. Filtering in the STREAM
             // rather than at the end matters - a final-only strip would let the whole monologue type itself
             // across the screen and then vanish.
-            thinking = new ThinkingStreamer(sink);
+            // When the request asked for it, it gets the reasoning too, but never as text of the answer.
+            thinking = new ThinkingStreamer(sink, think ? request.OnThinking : null, inside);
             wrapped = async d =>
             {
                 if (firstMs < 0) { firstMs = sw.ElapsedMilliseconds; firstDeltaMs = sw.Elapsed.TotalMilliseconds; }
@@ -482,7 +487,7 @@ public sealed class AiChatEngine : IAiChatService
         // ⚠️ Parse tool calls from the VISIBLE text, not the raw. A model that reasons about calling a
         // tool writes the call inside its think block ("maybe I should <tool_call>…"); parsing the raw
         // text would EXECUTE a call the model was only considering.
-        var visible = StripThinking(res.Text);
+        var (thought, visible) = ThinkingParser.Split(res.Text, inside);
         var calls = toolsJson != null
             ? ChatTemplates.ParseToolCalls(visible).Select(tc => new AiToolCall(tc.Name, tc.ArgumentsJson)).ToList()
             : new List<AiToolCall>();
@@ -495,7 +500,7 @@ public sealed class AiChatEngine : IAiChatService
 
         // Thinking that never closed means the budget ran out mid-monologue: there IS no answer, and the
         // caller would otherwise get a silent empty reply with no idea why.
-        if (visible.Trim().Length == 0 && res.Text.Contains("<think>", StringComparison.OrdinalIgnoreCase))
+        if (visible.Trim().Length == 0 && thought.Length > 0)
             PerfLog?.Invoke($"THINKING NEVER CLOSED on {request.Model}: the whole {res.GeneratedTokens}-token "
                 + "budget went into reasoning, so the reply is empty. Raise MaxOutputTokens.");
 
@@ -532,6 +537,7 @@ public sealed class AiChatEngine : IAiChatService
         return new AiChatResult(visible, res.PromptTokens - resumedTokens, res.GeneratedTokens + resumedTokens, ToStopKind(res.Stop), calls)
         {
             Timings = timings,
+            Thinking = think && thought.Length > 0 ? thought : null,
             // A reply that was nothing but Llama's pythonic calls has no words left to show or speak.
             TextWithoutToolCalls = calls.Count == 0 ? visible
                 : ChatTemplates.IsOnlyPythonicCalls(visible) ? ""
@@ -843,6 +849,11 @@ public sealed class AiChatEngine : IAiChatService
         return result.ToArray();
     }
 
+    /// <summary>Whether the prompt ends in an open think block.</summary>
+    private static bool EndsInsideThinking(int[] promptIds, SentencePieceTokenizer tokenizer)
+        => tokenizer.TryGetId("<think>", out var open) && Array.LastIndexOf(promptIds, open) is var at && at >= Math.Max(0, promptIds.Length - 8)
+            && !(tokenizer.TryGetId("</think>", out var close) && Array.IndexOf(promptIds, close, at) >= 0);
+
     // ── Streaming thinking-markup suppression ──
     // A hybrid reasoning model emits <think>…</think> before its answer. That is private deliberation, not
     // a reply: it must never be rendered, never enter a group transcript as something a character said, and
@@ -851,100 +862,26 @@ public sealed class AiChatEngine : IAiChatService
     /// <summary>Public so the delta-boundary behaviour can be tested at every possible split.</summary>
     public sealed class ThinkingStreamer
     {
-        /// <summary>
-        /// The open/close pairs that wrap a model's private reasoning rather than its answer.
-        /// </summary>
-        /// <remarks>
-        /// ⚠️ ONE FILTER, SEVERAL FAMILIES. Qwen3 wraps reasoning in <c>&lt;think&gt;…&lt;/think&gt;</c>;
-        /// gemma4 uses its own channel markup, <c>&lt;|channel&gt;thought … &lt;channel|&gt;</c>. Both are
-        /// private deliberation that must never render or be spoken, and a filter that knew only the first
-        /// let gemma4's straight through - MEASURED: "&lt;|channel&gt;thought &lt;channel|&gt;Jupiter is the
-        /// largest planet...". A new model family means checking what ITS reasoning looks like, not
-        /// assuming this list covers it.
-        /// </remarks>
-        private static readonly (string Open, string Close)[] Pairs =
-        {
-            ("<think>", "</think>"),
-            ("<|channel>", "<channel|>"),
-        };
-
         private readonly Func<string, Task> _onDelta;
-        private readonly StringBuilder _sb = new();
-        private int _cursor;      // everything before this is decided: emitted, or discarded as thinking
-        private int _insidePair = -1;   // index into Pairs while inside a block, else -1
+        private readonly Func<string, Task>? _onThinking;
+        private readonly ThinkingParser _parser;
 
-        public ThinkingStreamer(Func<string, Task> onDelta) => _onDelta = onDelta;
+        /// <param name="onDelta">Gets the answer.</param>
+        /// <param name="onThinking">Gets the reasoning, without its markup. Null: it is dropped.</param>
+        /// <param name="inside">The prompt has opened the block already.</param>
+        public ThinkingStreamer(Func<string, Task> onDelta, Func<string, Task>? onThinking = null, bool inside = false)
+            => (_onDelta, _onThinking, _parser) = (onDelta, onThinking, new ThinkingParser(inside));
 
-        public Task PushAsync(string delta)
-        {
-            _sb.Append(delta);
-            return PumpAsync(final: false);
-        }
+        public Task PushAsync(string delta) => PassAsync(_parser.Push(delta));
 
         /// <summary>Release anything held back that turned out not to be a tag.</summary>
-        public Task FlushTailAsync() => PumpAsync(final: true);
+        public Task FlushTailAsync() => PassAsync(_parser.Push("", final: true));
 
-        private async Task PumpAsync(bool final)
+        private async Task PassAsync(List<(bool Thinking, string Text)> parts)
         {
-            while (true)
-            {
-                var s = _sb.ToString();
-                if (_insidePair >= 0)
-                {
-                    var close = Pairs[_insidePair].Close;
-                    int c = s.IndexOf(close, _cursor, StringComparison.Ordinal);
-                    if (c < 0)
-                    {
-                        // Not closed yet. Advance the SEARCH position only as far as is safe for a closer
-                        // that straddles this boundary - a closing tag needs close.Length chars, so one
-                        // that is still incomplete must begin within the last close.Length-1.
-                        _cursor = Math.Max(_cursor, s.Length - (close.Length - 1));
-                        return;
-                    }
-                    _cursor = c + close.Length;
-                    _insidePair = -1;
-                    continue;
-                }
-
-                // The EARLIEST opener of any family wins, so one family's tag cannot hide inside another's.
-                int bestAt = -1, bestPair = -1;
-                for (int i = 0; i < Pairs.Length; i++)
-                {
-                    int at = s.IndexOf(Pairs[i].Open, _cursor, StringComparison.Ordinal);
-                    if (at >= 0 && (bestAt < 0 || at < bestAt)) { bestAt = at; bestPair = i; }
-                }
-                if (bestAt >= 0)
-                {
-                    if (bestAt > _cursor) await Emit(s, _cursor, bestAt).ConfigureAwait(false);
-                    _cursor = bestAt + Pairs[bestPair].Open.Length;
-                    _insidePair = bestPair;
-                    continue;
-                }
-
-                // No opener in sight: hold back the longest trailing run that could still BECOME one of
-                // ANY family's openers, or a tag split across deltas leaks the block that follows it.
-                int hold = 0;
-                if (!final)
-                    foreach (var (open, _) in Pairs)
-                    {
-                        int h = PartialSuffixLength(s, open);
-                        if (h > hold) hold = h;
-                    }
-                int upTo = s.Length - hold;
-                if (upTo > _cursor) { await Emit(s, _cursor, upTo).ConfigureAwait(false); _cursor = upTo; }
-                return;
-            }
-        }
-
-        private Task Emit(string s, int from, int to) => _onDelta(s[from..to]);
-
-        /// <summary>Length of the longest proper prefix of <paramref name="tag"/> that ends the string.</summary>
-        private static int PartialSuffixLength(string s, string tag)
-        {
-            int max = Math.Min(tag.Length - 1, s.Length);
-            for (int h = max; h > 0; h--)
-                if (s.AsSpan(s.Length - h).SequenceEqual(tag.AsSpan(0, h))) return h;
-            return 0;
+            foreach (var (thinking, text) in parts)
+                if (!thinking) await _onDelta(text).ConfigureAwait(false);
+                else if (_onThinking != null) await _onThinking(text).ConfigureAwait(false);
         }
     }
 
@@ -956,34 +893,7 @@ public sealed class AiChatEngine : IAiChatService
     /// still reasoning, so what follows is a severed half-thought, not an answer - showing it would put
     /// the model's private deliberation on screen, which is the whole thing this prevents.
     /// </remarks>
-    public static string StripThinking(string text)
-    {
-        if (string.IsNullOrEmpty(text)) return text;
-
-        // Same pairs the streaming filter knows: Qwen3's <think> and gemma4's channel markup.
-        (string Open, string Close)[] pairs = { ("<think>", "</think>"), ("<|channel>", "<channel|>") };
-        if (!pairs.Any(p => text.Contains(p.Open, StringComparison.OrdinalIgnoreCase))) return text;
-
-        var sb = new StringBuilder();
-        int i = 0;
-        while (i < text.Length)
-        {
-            int bestAt = -1, bestPair = -1;
-            for (int p = 0; p < pairs.Length; p++)
-            {
-                int at = text.IndexOf(pairs[p].Open, i, StringComparison.OrdinalIgnoreCase);
-                if (at >= 0 && (bestAt < 0 || at < bestAt)) { bestAt = at; bestPair = p; }
-            }
-            if (bestAt < 0) { sb.Append(text, i, text.Length - i); break; }
-
-            sb.Append(text, i, bestAt - i);
-            var (open, close) = pairs[bestPair];
-            int c = text.IndexOf(close, bestAt + open.Length, StringComparison.OrdinalIgnoreCase);
-            if (c < 0) break;                       // never closed - nothing after it is an answer
-            i = c + close.Length;
-        }
-        return sb.ToString().TrimStart();
-    }
+    public static string StripThinking(string text) => string.IsNullOrEmpty(text) ? text : ThinkingParser.Split(text).Answer;
 
     // ── Mapping helpers ──
     private GenerationConfig ToConfig(AiGenerationOptions o, GgufEngine engine)
