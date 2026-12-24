@@ -67,6 +67,13 @@ if (args.Length > 0 && args[0] == "voice-pull-test")
     return;
 }
 
+// Gate: `video-test [none|ltx-video] [cuda|opencl|cpu] [folder]` - AiVideoEngine makes videos from words and pictures (VideoChecks.cs). `none` needs no download.
+if (args.Length > 0 && args[0] == "video-test")
+{
+    Environment.ExitCode = await VideoChecks.RunAsync(args);
+    return;
+}
+
 // Gate: `picture-test [toy|sd-turbo|flux2-klein|files] [cuda|opencl|cpu] [folder]` - AiImageEngine draws, tells how far it is, can be stopped and dropped (PictureChecks.cs). `toy` needs no download.
 if (args.Length > 0 && args[0] == "picture-test")
 {

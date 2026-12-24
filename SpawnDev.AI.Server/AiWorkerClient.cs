@@ -219,6 +219,30 @@ public sealed class AiWorkerClient : IAiFrameChannel
         return (pixels, made.GetProperty("width").GetInt32(), made.GetProperty("height").GetInt32(), made.GetProperty("seed").GetInt32(), made.GetProperty("model").GetString()!, made.GetProperty("inferenceMs").GetDouble());
     }
 
+    /// <summary>Makes a video. Its file stays in JavaScript's memory (<see cref="AiVideoFile.Outside"/>).</summary>
+    /// <param name="request">What it should show. Only the sizes of its pictures count here.</param>
+    /// <param name="pictures">The pixels of the pictures it begins and ends with, one after the other. They are moved to the worker. Null without any.</param>
+    /// <param name="ct">Stops it.</param>
+    public async Task<AiGeneratedVideo> MakeVideoAsync(AiVideoRequest request, ArrayBuffer? pictures = null, CancellationToken ct = default)
+    {
+        if (_worker == null) await InitAsync();
+        using var none = new Uint8Array(0);
+        using var sent = pictures ?? none.Buffer;
+        var body = JsonSerializer.Serialize(request with { First = request.First is { } first ? first with { Rgba = [] } : null, Last = request.Last is { } last ? last with { Rgba = [] } : null }, AiWorkerServer.Pictures);
+        var made = default(JsonElement);
+        Action<string> hear = told =>
+        {
+            var said = JsonDocument.Parse(told).RootElement;
+            if (said.TryGetProperty("stage", out _)) request.Progress?.Invoke(said.Deserialize<AiVideoProgress>(AiWorkerServer.Pictures));
+            else made = said;
+        };
+        ArrayBuffer file;
+        try { file = await _worker!.Run<IAiWorkerApi, ArrayBuffer>(s => s.MakeVideoAsync(sent, body, hear, ct)); }
+        catch (Exception) when (ct.IsCancellationRequested) { throw new OperationCanceledException(ct); }
+        return new(new(made.GetProperty("mediaType").GetString()!, [], file), made.GetProperty("width").GetInt32(), made.GetProperty("height").GetInt32(), made.GetProperty("frames").GetInt32(), made.GetProperty("frameRate").GetInt32(),
+            made.GetProperty("seed").GetInt32(), made.GetProperty("model").GetString()!, made.GetProperty("inferenceMs").GetDouble());
+    }
+
     /// <summary>List the worker's image models: (defaultName, [(name, note)]).</summary>
     public async Task<(string Default, List<(string Name, string Note)> Models)> ListImageModelsAsync()
     {
