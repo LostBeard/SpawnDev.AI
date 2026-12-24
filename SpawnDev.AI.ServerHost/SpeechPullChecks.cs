@@ -54,7 +54,7 @@ internal static class SpeechPullChecks
             {
                 var (samples, rate) = SpeechMergedChecks.ReadWav16(SpeechMergedChecks.FindFixture());
                 var heard = await engine.TranscribeAsync(samples, rate);
-                Check(heard.Text.Contains("public domain") && engine.UsesMergedDecoder, $"the engine hears without a network ('{heard.Text}')");
+                Check(heard.Text.Contains("public domain") && engine.UsesMergedDecoder && none.Asked == 0, $"the engine hears without a network ('{heard.Text}', {none.Asked} requests)");
                 // A chat that needs the room drops the speech model, at any moment. What is being heard then has to be finished, or begun anew.
                 var wrong = new List<string>();
                 foreach (var wait in new[] { 0, 1, 50, 400, 1500 })
@@ -68,10 +68,21 @@ internal static class SpeechPullChecks
                     }
                     catch (Exception ex) { wrong.Add($"after {wait} ms: {ex.GetType().Name} {ex.Message}"); }
                 Check(wrong.Count == 0, $"a model that is dropped while it hears still answers ({string.Join("; ", wrong)})");
+                // Another model takes its place: the host is asked for room when the first one is gone, or it would count the kind as loaded and make none. The other
+                // one is not there (no network), so its load fails after that, and the first one has to come back.
+                var there = new List<bool>();
+                await engine.TranscribeAsync(samples, rate);
+                engine.EvictOtherKind = () => { there.Add(engine.IsLoaded); return Task.CompletedTask; };
+                engine.ModelRepo = "nobody/whisper-larger";
+                var failed = false;
+                try { await engine.TranscribeAsync(samples, rate); } catch (Exception) { failed = true; }
+                engine.ModelRepo = ModelHub.KnownModels.WhisperTiny;
+                Check(failed && there.Count > 0 && !there.Contains(true) && (await engine.TranscribeAsync(samples, rate)).Text == heard.Text, $"room for another model is asked for once the first one is gone ({string.Join(", ", there)})");
             }
+            var before = none.Asked; // the larger model above was asked for in vain
             var again = new HubModelProvider(source, offline, [model]);
             await again.PullAsync(model.Name, _ => Task.CompletedTask);
-            Check(none.Asked == 0, $"nor does a second pull need one ({none.Asked} requests)");
+            Check(none.Asked == before, $"nor does a second pull need one ({none.Asked - before} requests)");
             Check(await again.DeleteAsync(model.Name) && Directory.GetFiles(folder).Length == 0, $"a delete leaves nothing behind ({string.Join(", ", Directory.GetFiles(folder).Select(Path.GetFileName))})");
             Check(!await again.DeleteAsync(model.Name), "and there is nothing to delete after that");
         }

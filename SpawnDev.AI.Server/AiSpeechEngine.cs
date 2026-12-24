@@ -448,8 +448,9 @@ public sealed class AiSpeechEngine : IDisposable
         try
         {
             if (IsLoaded && _residentModel == ModelRepo) return;
-            if (EvictOtherKind != null) await EvictOtherKind().ConfigureAwait(false);
+            // The one before goes first: while it is there, the kind counts as loaded, and no room would be made for a larger one
             await EngineGates.ReplaceAsync(_inferGate, DisposeSessions, ct).ConfigureAwait(false);
+            if (EvictOtherKind != null) await EvictOtherKind().ConfigureAwait(false);
 
             if (EffectiveFamily == SpeechModelFamily.ParakeetTdt)
             {

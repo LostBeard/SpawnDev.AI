@@ -924,8 +924,9 @@ public sealed partial class AiVoiceEngine : IDisposable
         try
         {
             if (_pipeline != null && _residentModel == ModelRepo) return;
-            if (EvictOtherKind != null) await EvictOtherKind().ConfigureAwait(false);
+            // The one before goes first: while it is there, the kind counts as loaded, and no room would be made for a larger one
             await EngineGates.ReplaceAsync(_inferGate, DisposeSessions, ct).ConfigureAwait(false);
+            if (EvictOtherKind != null) await EvictOtherKind().ConfigureAwait(false);
 
             OnLoadProgress?.Invoke("text-encoder", 10);
             var encoder = await LoadSessionAsync("zipvoice_distill/text_encoder_int8.onnx", ct)

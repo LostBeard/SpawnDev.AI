@@ -28,6 +28,8 @@ Notable changes per release. Stable from 1.1.0.
   Gated by `speech-long-test`.
 - Fixed: a speech model that was dropped for another one while it was hearing broke the engine (on CUDA an illegal memory access, and nothing worked after it). The drop waits
   now, and a model that is gone when its turn comes is loaded again. Gated by `speech-pull-test`.
+- Fixed: a larger speech or voice model that took the place of a smaller one got no room made for it: the host was asked while the smaller one still counted as loaded.
+  Gated by `speech-pull-test`. (Found by Worf)
 - Fixed: room was made for 200 MB when a speech model was loaded. Whisper tiny takes 490 MB, Parakeet 3 GB: `AiSpeechEngine.NeededBytes`.
 - `HubModelOption.MoreFiles`: a model of several files is one download with one progress, and one deletion. `Hears` marks a speech model, which no list offers to be asked;
   `AiSpeechEngine.WhisperTiny` is one. Gated by `speech-pull-test`.

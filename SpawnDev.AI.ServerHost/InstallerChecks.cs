@@ -9,6 +9,44 @@ internal static class InstallerChecks
     const string Model = "all-minilm:22m";
 
     /// <summary>
+    /// 20 MB a second at most. The installer tells its progress every 250 ms, and a machine in a data centre has the whole model before the first time: then nothing is left to cancel
+    /// or to resume.
+    /// </summary>
+    private sealed class SlowNetwork() : DelegatingHandler(new HttpClientHandler())
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var response = await base.SendAsync(request, ct);
+            var slow = new StreamContent(new SlowStream(await response.Content.ReadAsStreamAsync(ct)));
+            foreach (var h in response.Content.Headers) slow.Headers.TryAddWithoutValidation(h.Key, h.Value);
+            response.Content = slow;
+            return response;
+        }
+
+        private sealed class SlowStream(Stream inner) : Stream
+        {
+            private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
+            private long _read;
+
+            public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+            {
+                var early = _read / 20_000 - _clock.ElapsedMilliseconds; // 20 MB a second = 20,000 bytes a millisecond
+                if (early > 0) await Task.Delay((int)early, ct);
+                var n = await inner.ReadAsync(buffer, ct);
+                _read += n;
+                return n;
+            }
+            public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct) => ReadAsync(buffer.AsMemory(offset, count), ct).AsTask();
+            public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+            protected override void Dispose(bool disposing) { if (disposing) inner.Dispose(); base.Dispose(disposing); }
+            public override bool CanRead => true; public override bool CanSeek => false; public override bool CanWrite => false;
+            public override long Length => throw new NotSupportedException(); public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+            public override void Flush() { } public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+            public override void SetLength(long value) => throw new NotSupportedException(); public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        }
+    }
+
+    /// <summary>
     /// `install-live [model] [root]`: the full install of a HOSTED model from models.spawndev.com ONLY (no registry fallback that could hide a hosting fault): it is
     /// listed by ListInstallableAsync with its size, every blob comes from the host and matches its digest, and the cache resolves it. Default llama3.1:8b (4.9 GB).
     /// </summary>
@@ -49,6 +87,7 @@ internal static class InstallerChecks
         if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         Directory.CreateDirectory(root);
         using var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        using var slow = new HttpClient(new SlowNetwork()) { Timeout = Timeout.InfiniteTimeSpan };
         int failures = 0;
         void Check(bool ok, string what) { Console.WriteLine($"TEST: {what}|{(ok ? "PASS" : "FAIL")}"); if (!ok) failures++; }
         var store = new OllamaModelStore(root);
@@ -67,7 +106,7 @@ internal static class InstallerChecks
         long firstRunBytes = 0;
         {
             using var cts = new CancellationTokenSource();
-            var inst = new OllamaModelInstaller(http, root)
+            var inst = new OllamaModelInstaller(slow, root)
             {
                 Progress = p => { if (p.Stage == "layer") { firstRunBytes = p.LayerBytes; if (p.LayerBytes > 15_000_000) cts.Cancel(); } },
             };
@@ -86,7 +125,7 @@ internal static class InstallerChecks
         // 3. Resume: the second run downloads only the rest, from models.spawndev.com's 404 through to registry.ollama.ai, and verifies.
         {
             long resumedFrom = -1; string? source = null;
-            var inst = new OllamaModelInstaller(http, root)
+            var inst = new OllamaModelInstaller(slow, root)
             {
                 Progress = p => { if (p.Stage == "layer" && resumedFrom < 0) { resumedFrom = p.LayerBytes; source = p.Source; } },
             };
