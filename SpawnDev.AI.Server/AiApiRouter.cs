@@ -932,26 +932,20 @@ public sealed partial class AiApiRouter
         bool refuse = GetBool(req, "truncate") == false;   // Ollama's field: an error instead of a shortened conversation
         var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req), LongPrompt = refuse ? AiLongPrompt.Refuse : AiLongPrompt.DropOldest, Think = ReadThink(req) };
 
-        if (tools != null)
-        {
-            var res = await _engine.ChatAsync(request, t.Aborted);
-            // A tool call empties content (Ollama shape): the raw markup must not leak as visible text.
-            var toolMsg = OllamaMessage(res.ToolCalls.Count > 0 ? "" : res.Text, res.Thinking);
-            if (res.ToolCalls.Count > 0) toolMsg["tool_calls"] = res.ToolCalls.Select(tc => new { function = new { name = tc.Name, arguments = ParseJsonOrEmpty(tc.ArgumentsJson) } }).ToArray();
-            string doneReason = res.ToolCalls.Count > 0 ? "stop" : OllamaDone(res);
-            if (!stream) { await t.WriteJsonAsync(200, OllamaDoneFrame(model, created, "message", toolMsg, res, doneReason)); return; }
-            await t.StartEventStreamAsync(AiEventStreamKind.Ndjson);
-            await t.WriteEventAsync(null, new { model, created_at = created, message = toolMsg, done = false });
-            await t.WriteEventAsync(null, OllamaDoneFrame(model, created, "message", new { role = "assistant", content = "" }, res, doneReason));
-            return;
-        }
+        static string DoneReason(AiChatResult r) => r.ToolCalls.Count > 0 ? "stop" : OllamaDone(r);
+        static object[] Calls(AiChatResult r) => r.ToolCalls.Select(tc => (object)new { function = new { name = tc.Name, arguments = ParseJsonOrEmpty(tc.ArgumentsJson) } }).ToArray();
 
         if (!stream)
         {
             var res = await _engine.ChatAsync(request, t.Aborted);
-            await t.WriteJsonAsync(200, OllamaDoneFrame(model, created, "message", OllamaMessage(res.Text, res.Thinking), res, OllamaDone(res)));
+            // A tool call empties content (Ollama shape): the raw markup must not leak as visible text.
+            var message = OllamaMessage(res.ToolCalls.Count > 0 ? "" : res.Text, res.Thinking);
+            if (res.ToolCalls.Count > 0) message["tool_calls"] = Calls(res);
+            await t.WriteJsonAsync(200, OllamaDoneFrame(model, created, "message", message, res, DoneReason(res)));
             return;
         }
+
+        // With tools too, word by word: the engine holds the markup of a tool call back from the text, and the calls come in a message of their own before the last one.
 
         var start = Once(() => t.StartEventStreamAsync(AiEventStreamKind.Ndjson));
         request.OnThinking = async thought =>
@@ -966,7 +960,8 @@ public sealed partial class AiApiRouter
             await t.WriteEventAsync(null, new { model, created_at = created, message = new { role = "assistant", content = delta }, done = false });
         }, start, t.Aborted);
         await start();
-        await t.WriteEventAsync(null, OllamaDoneFrame(model, created, "message", new { role = "assistant", content = "" }, res2, OllamaDone(res2)));
+        if (res2.ToolCalls.Count > 0) await t.WriteEventAsync(null, new { model, created_at = created, message = new { role = "assistant", content = "", tool_calls = Calls(res2) }, done = false });
+        await t.WriteEventAsync(null, OllamaDoneFrame(model, created, "message", new { role = "assistant", content = "" }, res2, DoneReason(res2)));
     }
 
     // "thinking" only where there is some, as Ollama sends it: older clients do not know the field.

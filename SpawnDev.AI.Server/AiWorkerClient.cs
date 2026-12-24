@@ -500,20 +500,19 @@ public sealed class AiWorkerClient : IAiFrameChannel
     /// <param name="onUsage">Receives the turn's token counts and the server's timing split (<see cref="AiChatUsage"/>) from the final
     /// frame. Null when the caller does not need them.</param>
     /// <remarks>
-    /// ⚠️ PASSING TOOLS TURNS OFF TOKEN STREAMING, and that is the server's design rather than an
-    /// oversight: a tool call only resolves once the whole message has been generated, so the router runs
-    /// the turn non-streaming and the engine executes the tools and continues. <paramref name="onDelta"/>
-    /// still fires - once, with the finished text - so a caller that renders deltas keeps working, but the
-    /// reply arrives in one piece and a UI should say it is working rather than look stalled.
+    /// Tools passed here are the CALLER's: the model's calls arrive at <paramref name="onToolCall"/> when the message is complete, after its text, and nothing is
+    /// executed. The caller runs them and asks again with the results, as an assistant message with the call's &lt;tool_call&gt; markup and a user message with
+    /// &lt;tool_response&gt;. The text streams as without tools; the markup is not in it. (Until 1.5.6 a turn with tools came in one piece, and its calls were lost.)
     /// </remarks>
+    /// <param name="onToolCall">Receives each tool call the model made.</param>
     public async Task<string> ChatStreamAsync(string model, IReadOnlyList<AiChatMessage> messages,
         AiGenerationOptions? options = null, Action<string>? onDelta = null,
-        IReadOnlyList<string>? toolsJson = null, CancellationToken ct = default, Action<AiChatUsage>? onUsage = null, bool? think = null, Action<string>? onThinking = null)
+        IReadOnlyList<string>? toolsJson = null, CancellationToken ct = default, Action<AiChatUsage>? onUsage = null, bool? think = null, Action<string>? onThinking = null, Action<AiToolCall>? onToolCall = null)
     {
         options ??= new AiGenerationOptions();
         // The body and the frame reading are AiChatWire's, shared with HiveAiClient.
         var body = JsonSerializer.Serialize(AiChatWire.ChatRequest(model, messages, options, toolsJson, think: think), J);
-        var reader = new AiChatStreamReader(onDelta, onUsage, onThinking);
+        var reader = new AiChatStreamReader(onDelta, onUsage, onThinking, onToolCall);
         await SendAsync("POST", "/api/chat", body, ct: ct, onFrame: reader.OnFrame);
         if (reader.Error != null) throw new HttpRequestException($"/api/chat: {reader.Error}");
         return reader.DoneReason;

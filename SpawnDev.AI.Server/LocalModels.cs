@@ -172,6 +172,9 @@ internal static class GgufFiles
     public static bool CanThink(string? chatTemplate) => chatTemplate != null
         && (ChatTemplates.HasThinkingSwitch(chatTemplate) || chatTemplate.Contains("<think>", StringComparison.Ordinal) || chatTemplate.Contains("<|think|>", StringComparison.Ordinal));
 
+    /// <summary>A model that was trained to call tools has a place for them in its chat template: that is also how Ollama tells.</summary>
+    public static bool KnowsTools(string? chatTemplate) => chatTemplate?.Contains("tools", StringComparison.Ordinal) == true;
+
     public static async Task<GGUFModel> HeaderAsync(string path, CancellationToken ct)
     {
         await using var file = File.OpenRead(path);

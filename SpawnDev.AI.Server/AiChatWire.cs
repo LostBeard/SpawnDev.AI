@@ -52,9 +52,17 @@ internal static class AiChatWire
     }
 }
 
-/// <summary>Reads one /api/chat response's frames in order: deltas to <c>onDelta</c>, the done reason, usage, and a protocol error.</summary>
-internal sealed class AiChatStreamReader(Action<string>? onDelta, Action<AiChatUsage>? onUsage, Action<string>? onThinking = null)
+/// <summary>Reads one /api/chat response's frames in order: deltas to <c>onDelta</c>, tool calls, the done reason, usage, and a protocol error.</summary>
+internal sealed class AiChatStreamReader(Action<string>? onDelta, Action<AiChatUsage>? onUsage, Action<string>? onThinking = null, Action<AiToolCall>? onToolCall = null)
 {
+    private void Call(JsonElement message)
+    {
+        if (onToolCall == null || !message.TryGetProperty("tool_calls", out var calls) || calls.ValueKind != JsonValueKind.Array) return;
+        foreach (var call in calls.EnumerateArray())
+            if (call.TryGetProperty("function", out var f) && f.TryGetProperty("name", out var name) && name.GetString() is { Length: > 0 } tool)
+                onToolCall(new AiToolCall(tool, f.TryGetProperty("arguments", out var arguments) ? arguments.GetRawText() : "{}"));
+    }
+
     private void Think(JsonElement message)
     {
         if (onThinking != null && message.TryGetProperty("thinking", out var t) && t.ValueKind == JsonValueKind.String && t.GetString() is { Length: > 0 } thought) onThinking(thought);
@@ -92,7 +100,7 @@ internal sealed class AiChatStreamReader(Action<string>? onDelta, Action<AiChatU
                         };
                         break;
                     }
-                    if (root.TryGetProperty("message", out var msg)) Think(msg);
+                    if (root.TryGetProperty("message", out var msg)) { Think(msg); Call(msg); }
                     if (msg.ValueKind == JsonValueKind.Object
                         && msg.TryGetProperty("content", out var c)
                         && c.GetString() is { Length: > 0 } delta)
@@ -105,14 +113,14 @@ internal sealed class AiChatStreamReader(Action<string>? onDelta, Action<AiChatU
                     }
                 }
                 break;
-            // A TOOL-ENABLED turn comes back as ONE non-streamed message, not as events. Without
+            // An older server answers a turn with tools as ONE non-streamed message, not as events. Without
             // this the call would succeed, deliver nothing to onDelta, and report "stop" - a reply
             // that silently vanished.
             case "json" when f.Status is >= 200 and < 300 && f.Data != null:
                 using (var doc = JsonDocument.Parse(f.Data))
                 {
                     var root = doc.RootElement;
-                    if (root.TryGetProperty("message", out var m)) Think(m);
+                    if (root.TryGetProperty("message", out var m)) { Think(m); Call(m); }
                     if (m.ValueKind == JsonValueKind.Object
                         && m.TryGetProperty("content", out var mc)
                         && mc.GetString() is { Length: > 0 } whole)

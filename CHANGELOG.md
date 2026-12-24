@@ -18,6 +18,9 @@ Notable changes per release. Stable from 1.1.0.
 - `/v1/responses` and `/v1/completions`, whole or as a stream. The Responses route keeps nothing: `input` brings the conversation, functions are its tools, and what is not
   there (earlier responses by id, pictures, a JSON schema, background work) is a 400 and not left out in silence. Checked with OpenAI's own `ResponsesClient` (2.15.0) and
   Qwen3 0.6B: a function call, its result, and the answer from it. In `ollama-client-test`.
+- `ModelRegistry.KnowsTools` and `HubRepo.Tools`: whether a model was trained to call tools.
+- Fixed: `/api/chat` with tools and `stream` came in one piece. It comes word by word now, and a tool call in a message of its own before the last one, as Ollama sends it. Gated by
+  `thinking-test`. `AiWorkerClient.ChatStreamAsync` hands the calls to its caller (`onToolCall`); they were lost.
 - Fixed: a whole number written as `8.0`, or one beyond an int (`max_tokens` 1e12 for "no limit"), was an error on every route. In `ollama-client-test`.
 - `LocalModelProvider.Fresh` 0 looks every time, also within one tick of the clock.
 

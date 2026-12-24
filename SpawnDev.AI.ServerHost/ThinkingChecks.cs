@@ -8,7 +8,7 @@ using SpawnDev.ILGPU.ML.Hub;
 
 /// <summary>
 /// `thinking-test [cpu|cuda|opencl] [models folder]` - a model that reasons before it answers, when it is asked to: over HTTP with Ollama's, OpenAI's and Anthropic's names for it, whole
-/// and as a stream. Real: Kestrel, Qwen3 0.6B (639 MB, kept in the folder, or the usual one when none is named) and the 1 MB toy, which cannot reason.
+/// and as a stream. The same model with tools on Ollama's route, whole and as a stream. Real: Kestrel, Qwen3 0.6B (639 MB, kept in the folder, or the usual one when none is named) and the 1 MB toy, which cannot reason.
 /// </summary>
 internal static class ThinkingChecks
 {
@@ -111,6 +111,22 @@ internal static class ThinkingChecks
         var stops = blocks.Where(b => Field(b, "type") == "content_block_stop").Select(b => b.GetProperty("index").GetInt32()).ToArray();
         Check(starts.SequenceEqual(["0 thinking", "1 text"]) && stops.SequenceEqual([0, 1]) && Join(blocks.Select(b => Field(b, "delta", "thinking"))) == thought && Join(blocks.Select(b => Field(b, "delta", "text"))) == said,
             $"/v1/messages as a stream: blocks {string.Join(", ", starts)}");
+
+        // Tools on Ollama's route. A stream says the same as the whole answer, word by word, and the call comes in a message of its own before the last one.
+        object[] tools = [new { type = "function", function = new { name = "get_weather", description = "Gets the weather in a city.", parameters = new { type = "object", properties = new { city = new { type = "string" } }, required = new[] { "city" } } } }];
+        object WithTools(bool stream, params object[] messages) => new { model = Qwen, messages, tools, stream, think = false, options = new { temperature = 0, num_predict = 200 } };
+        static (string Name, string? City)[] Calls(IEnumerable<JsonElement> frames) => [.. frames.SelectMany(f => f.GetProperty("message").TryGetProperty("tool_calls", out var calls) ? calls.EnumerateArray().Select(c => (Field(c, "function", "name")!, Field(c, "function", "arguments", "city"))) : [])];
+        object ask = new { role = "user", content = "What is the weather in Paris?" }, talk = new { role = "user", content = "Write three sentences about the sea." };
+        var called = await Ask("/api/chat", WithTools(false, ask));
+        Check(Calls(called) is [("get_weather", "Paris")] && Field(called[0], "message", "content") == "" && Field(called[0], "done_reason") == "stop", $"/api/chat calls a tool: {called[0].GetProperty("message").GetRawText()}");
+        frames = await Ask("/api/chat", WithTools(true, ask));
+        Check(Calls(frames) is [("get_weather", "Paris")] && Calls([frames[^2]]).Length == 1 && !frames[^2].GetProperty("done").GetBoolean() && frames[^1].GetProperty("done").GetBoolean() && !Join(frames.Select(f => Field(f, "message", "content"))).Contains('<'),
+            $"/api/chat calls it in a stream too: {frames.Length} frames, {Calls(frames).Length} calls, text \"{Join(frames.Select(f => Field(f, "message", "content")))}\"");
+        said = Field((await Ask("/api/chat", WithTools(false, talk)))[0], "message", "content");
+        frames = await Ask("/api/chat", WithTools(true, talk));
+        Check(frames.Length > 20 && Calls(frames).Length == 0 && Join(frames.Select(f => Field(f, "message", "content"))) == said, $"/api/chat with a tool nobody needs: word by word, {frames.Length} frames, \"{Short(said)}\"");
+        frames = await Ask("/api/chat", WithTools(true, ask, new { role = "assistant", content = "", tool_calls = new[] { new { function = new { name = "get_weather", arguments = new { city = "Paris" } } } } }, new { role = "tool", content = "Heavy snow, minus 3 degrees" }));
+        Check(Calls(frames).Length == 0 && Join(frames.Select(f => Field(f, "message", "content"))).Contains("snow"), $"/api/chat answers from the tool's result: \"{Join(frames.Select(f => Field(f, "message", "content")))}\"");
 
         Console.WriteLine(failures == 0 ? "thinking-test: all passed" : $"thinking-test: {failures} FAILED");
         return failures == 0 ? 0 : 1;
