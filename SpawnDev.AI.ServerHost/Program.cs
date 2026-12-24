@@ -222,8 +222,9 @@ if (args.Length > 0 && args[0] == "probe-github-tool")
 }
 
 // Accelerator: CUDA > OpenCL > CPU (desktop host; the browser host uses WebGPU).
-// CUDA kernels compiled in an earlier start are read from disk (SpawnDev.ILGPU's docs: precompiled-shaders.md, "Desktop CUDA").
+// Kernels compiled in an earlier start are read from disk (SpawnDev.ILGPU's docs: precompiled-shaders.md, "Desktop CUDA").
 SpawnDev.ILGPU.CudaKernelStore.Enabled = true;
+SpawnDev.ILGPU.OpenCLKernelStore.Enabled = true;
 var context = SpawnDev.ILGPU.ML.MLContext.Create().ToContext();
 Accelerator accelerator =
     context.Devices.FirstOrDefault(d => d.AcceleratorType == AcceleratorType.Cuda)?.CreateAccelerator(context)

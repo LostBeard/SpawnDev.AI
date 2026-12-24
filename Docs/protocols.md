@@ -65,8 +65,6 @@ chat models, and gives way when it is idle.
 - `dimensions` takes the first so many numbers and brings them to length 1 again.
 - Only texts: lists of token numbers, which some OpenAI clients send, belong to OpenAI's models and get 400. (LangChain: `check_embedding_ctx_length=False`.)
 - A chat model asked for embeddings gets 400, and so does this one asked to chat.
-- On OpenCL, embeddings made while another model answers come out wrong, and so does the answer: two threads that launch the same kernel mix up their arguments (ILGPU 5.4.96 and before;
-  seen on an Intel HD 620). CUDA and the processor are not affected.
 
 ## Reasoning before the answer
 
