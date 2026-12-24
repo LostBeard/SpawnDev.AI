@@ -203,9 +203,13 @@ public sealed partial class AiApiRouter
         if (edit)
         {
             if (req.TryGetProperty("mask", out var mask) && mask.ValueKind != JsonValueKind.Null) { await OpenAiError(t, "'mask' is not supported: say in the prompt what should change", 400); return; }
-            try { pictures = PicturesOf(req); }
-            catch (ArgumentException ex) { await OpenAiError(t, ex.Message, 400); return; }
             model ??= Images!.Models.FirstOrDefault(m => m.MaxReferences > 0)?.Name;
+            var given = GivenPictures(req);
+            if (given.Length == 0) { await OpenAiError(t, "'images' is required: the pictures to change", 400); return; }
+            if (Images!.Resolve(model) is not { } option) { await OpenAiError(t, $"Image model '{model}' is not in the image model list.", 404); return; }
+            if (option.TooMany(given.Length) is { } many) { await OpenAiError(t, many, 400); return; } // before any is decoded
+            try { pictures = [.. given.Select(ReadPicture)]; }
+            catch (ArgumentException ex) { await OpenAiError(t, ex.Message, 400); return; }
         }
 
         var data = new List<object>();
@@ -221,19 +225,20 @@ public sealed partial class AiApiRouter
         await t.WriteJsonAsync(200, new { created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), data });
     }
 
-    /// <summary>The pictures of a request to change some, decoded.</summary>
-    private static List<AiImageInput> PicturesOf(JsonElement req)
+    /// <summary>The pictures of a request to change some, as they were sent.</summary>
+    private static JsonElement[] GivenPictures(JsonElement req)
     {
         var given = req.TryGetProperty("images", out var many) ? many : req.TryGetProperty("image", out var one) ? one : default;
-        var pictures = (given.ValueKind == JsonValueKind.Array ? given.EnumerateArray().ToArray() : given.ValueKind == JsonValueKind.Undefined ? [] : [given]).Select(p =>
-        {
-            var text = p.ValueKind == JsonValueKind.Object ? GetString(p, "image_url") ?? GetString(p, "b64_json") : p.ValueKind == JsonValueKind.String ? p.GetString() : null;
-            if (text is null) throw new ArgumentException("a picture has to be a data URL or base64: { \"image_url\": \"data:image/png;base64,...\" }");
-            if (text.StartsWith("http", StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("pictures are not fetched from an address: send them as data URLs");
-            try { return AiImageInput.FromPng(Convert.FromBase64String(text.StartsWith("data:", StringComparison.Ordinal) ? text[(text.IndexOf(',') + 1)..] : text)); }
-            catch (FormatException) { throw new ArgumentException("a picture is no valid base64"); }
-        }).ToList();
-        return pictures.Count > 0 ? pictures : throw new ArgumentException("'images' is required: the pictures to change");
+        return given.ValueKind switch { JsonValueKind.Array => [.. given.EnumerateArray()], JsonValueKind.Undefined or JsonValueKind.Null => [], _ => [given] };
+    }
+
+    private static AiImageInput ReadPicture(JsonElement picture)
+    {
+        var text = picture.ValueKind == JsonValueKind.Object ? GetString(picture, "image_url") ?? GetString(picture, "b64_json") : picture.ValueKind == JsonValueKind.String ? picture.GetString() : null;
+        if (text is null) throw new ArgumentException("a picture has to be a data URL or base64: { \"image_url\": \"data:image/png;base64,...\" }");
+        if (text.StartsWith("http", StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("pictures are not fetched from an address: send them as data URLs");
+        try { return AiImageInput.FromPng(Convert.FromBase64String(text.StartsWith("data:", StringComparison.Ordinal) ? text[(text.IndexOf(',') + 1)..] : text)); }
+        catch (FormatException) { throw new ArgumentException("a picture is no valid base64"); }
     }
 
     // ── GET /ai/artifacts/{id}: base64 fetch of a stored tool artifact (generated image). ──

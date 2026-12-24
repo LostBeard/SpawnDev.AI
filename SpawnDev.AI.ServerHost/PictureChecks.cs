@@ -190,7 +190,9 @@ internal static class PictureChecks
             }
             check((await provider.ListAsync()).Count == 0, "no list offers it to be asked");
 
-            // Changing pictures through the API: only FLUX.2 can, but what is wrong is said by every model.
+            // Changing pictures through the API. What is wrong with a request is said before a model is loaded, so any name will do for one that can.
+            var changer = option.MaxReferences > 0 ? option : option with { Name = "changer", Family = AiImageFamily.Flux2 };
+            if (changer != option) engine.Models.Add(changer);
             var drawn = PngEncoder.EncodeRgba(first.Rgba, first.Width, first.Height);
             var read = AiImageInput.FromPng(drawn);
             check((read.Width, read.Height) == (512, 512) && read.Rgba.AsSpan().SequenceEqual(first.Rgba), "a PNG file is read as it was written");
@@ -199,15 +201,17 @@ internal static class PictureChecks
             (huge[16], huge[20]) = (0x7F, 0x7F);
             foreach (var (body, words) in new (object, string)[]
             {
-                (new { prompt = Words, model = what }, "'images' is required"), (new { prompt = Words, model = what, images = new[] { new { image_url = "https://example.com/a.png" } } }, "not fetched"),
-                (new { prompt = Words, model = what, image = "no base64!" }, "base64"), (new { prompt = Words, model = what, image = Convert.ToBase64String("GIF89a, or something else that is no PNG"u8) }, "PNG"),
-                (new { prompt = Words, model = what, image = Convert.ToBase64String(drawn.AsSpan(0, drawn.Length / 2)) }, "PNG file"), (new { prompt = Words, model = what, image = Convert.ToBase64String(huge) }, "too large"),
-                (new { prompt = Words, model = what, image = url, mask = url }, "'mask'"), (new { prompt = Words, model = what, image = Enumerable.Repeat(url, option.MaxReferences + 1) }, option.MaxReferences == 0 ? "cannot change" : "up to"),
+                (new { prompt = Words, model = changer.Name }, "'images' is required"), (new { prompt = Words, model = changer.Name, images = new[] { new { image_url = "https://example.com/a.png" } } }, "not fetched"),
+                (new { prompt = Words, model = changer.Name, image = "no base64!" }, "base64"), (new { prompt = Words, model = changer.Name, image = Convert.ToBase64String("GIF89a, or something else that is no PNG"u8) }, "PNG"),
+                (new { prompt = Words, model = changer.Name, image = Convert.ToBase64String(drawn.AsSpan(0, drawn.Length / 2)) }, "PNG file"), (new { prompt = Words, model = changer.Name, image = Convert.ToBase64String(huge) }, "too large"),
+                (new { prompt = Words, model = changer.Name, image = url, mask = url }, "'mask'"), (new { prompt = Words, model = changer.Name, image = Enumerable.Repeat(url, changer.MaxReferences).Append("no PNG") }, $"up to {changer.MaxReferences} pictures"), // counted before any is decoded
             })
             {
                 var answer = await Ask(body, "/v1/images/edits");
                 check(answer.Status == 400 && answer.Error.Contains(words), $"/v1/images/edits: {answer.Status} {answer.Error}");
             }
+            if (option.MaxReferences == 0) check((await Ask(new { prompt = Words, model = what, image = url }, "/v1/images/edits")) is { Status: 400 } cannot && cannot.Error.Contains("cannot change"), "a model that cannot change pictures says so");
+            check((await Ask(new { prompt = Words, model = "nobody", image = url }, "/v1/images/edits")).Status == 404, "a model that is not there");
             if (option.MaxReferences > 0)
             {
                 var edited = await Ask(new { prompt = "make the fox blue", seed = 7, images = new[] { new { image_url = url } } }, "/v1/images/edits");
@@ -222,12 +226,12 @@ internal static class PictureChecks
             await using var app = web.Build();
             app.Run(async c => { var answer = new Answer(); await router.TryHandleAsync(c.Request.Method, c.Request.Path.Value!, await ImageForm.ToJsonAsync(c.Request), answer); c.Response.StatusCode = answer.Status; await c.Response.WriteAsync(answer.Error); });
             await app.StartAsync();
-            using (var form = new MultipartFormDataContent { { new StringContent("make it blue"), "prompt" }, { new StringContent(what), "model" }, { new StringContent("2"), "n" } })
+            using (var form = new MultipartFormDataContent { { new StringContent("make it blue"), "prompt" }, { new StringContent(changer.Name), "model" }, { new StringContent("2"), "n" } })
             {
-                for (var i = 0; i <= option.MaxReferences; i++) form.Add(new ByteArrayContent(drawn) { Headers = { ContentType = new("image/png") } }, "image[]", $"{i}.png");
+                for (var i = 0; i <= changer.MaxReferences; i++) form.Add(new ByteArrayContent(drawn) { Headers = { ContentType = new("image/png") } }, "image[]", $"{i}.png");
                 using var response = await http.PostAsync(app.Urls.First() + "/v1/images/edits", form);
                 var said = await response.Content.ReadAsStringAsync();
-                check((int)response.StatusCode == 400 && said.Contains(option.MaxReferences == 0 ? "cannot change" : "up to"), $"a form with {option.MaxReferences + 1} files is understood ({(int)response.StatusCode} {said})"); // it got as far as counting them
+                check((int)response.StatusCode == 400 && said.Contains("up to"), $"a form with {changer.MaxReferences + 1} files is understood ({(int)response.StatusCode} {said})"); // it got as far as counting them
             }
         }
         finally { if (temporary != null) Directory.Delete(temporary, true); }

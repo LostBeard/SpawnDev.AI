@@ -36,6 +36,9 @@ public sealed record ImageModelOption(string Name, string RepoId, string Note = 
     /// <summary>How many pictures it can be given to change or to combine. 0: it only draws from words.</summary>
     public int MaxReferences => Family == AiImageFamily.Flux2 ? Flux2Pipeline.MaxReferences : 0;
 
+    /// <summary>What is wrong with this number of pictures, or null when the model takes so many. To be asked before they are decoded: a small file can hold a very large picture.</summary>
+    public string? TooMany(int references) => references <= MaxReferences ? null : MaxReferences == 0 ? $"{Name} cannot change pictures." : $"{Name} takes up to {MaxReferences} pictures.";
+
     /// <summary>What is wrong with this size, or null when the model can draw it.</summary>
     public string? WrongSize(int width, int height) => Family == AiImageFamily.Flux2
         ? width % 16 != 0 || height % 16 != 0 || Math.Min(width, height) < 256 || Math.Max(width, height) > 1024 ? "both sides have to be multiples of 16 from 256 to 1024" : null
@@ -203,8 +206,7 @@ public sealed class AiImageEngine : IDisposable
     public async Task<AiGeneratedImage> GenerateAsync(AiImageRequest request, CancellationToken ct = default)
     {
         var option = Resolve(request.Model) ?? throw new FileNotFoundException($"Image model '{request.Model}' is not in the image model list.");
-        if (request.References.Count > option.MaxReferences)
-            throw new ArgumentException(option.MaxReferences == 0 ? $"{option.Name} cannot change pictures." : $"{option.Name} takes up to {option.MaxReferences} pictures.");
+        if (option.TooMany(request.References.Count) is { } many) throw new ArgumentException(many);
         // With pictures and no size, the pipeline takes the shape of the first one.
         var (width, height) = request.References.Count > 0 && request is { Width: null, Height: null } ? (0, 0) : (request.Width ?? request.Height ?? 512, request.Height ?? request.Width ?? 512);
         if (width > 0 && option.WrongSize(width, height) is { } wrong) throw new ArgumentException($"{option.Name} cannot draw {width}x{height}: {wrong}.");
