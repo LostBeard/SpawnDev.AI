@@ -49,6 +49,17 @@ Notable changes per release. Stable from 1.1.0.
 - On SpawnDev.ILGPU 5.4.97. Fixed with it, on OpenCL: embeddings made while another model answered came out wrong, and so did the answer. And the server keeps the kernels that an OpenCL
   driver has built (`OpenCLKernelStore`): on an Intel HD 620 Qwen3 0.6B read its first prompt in 2.3 s from the second start on, instead of 25 s in every start.
 
+- Pictures with FLUX.2 klein 4B (`flux2-klein`, Apache 2.0) beside SD-Turbo, which stays the default: up to 1024x1024, and it changes or combines pictures it is given.
+  `AiImageEngine.GenerateAsync(AiImageRequest)` takes size, steps, pictures and a callback that is told how far it is; the older call is the same as before.
+  `AiWorkerClient.DrawAsync` does the same for a page, and hands the pixels over without a lap through JSON.
+  `AiImageEngine.SdTurbo` and `Flux2Klein` are their downloads (`HubModelOption.Draws`), `ImageModelOption.License` their licences. Gated by `picture-test`.
+- `/v1/images/edits`: pictures changed or combined by a model that can (`flux2-klein`), as OpenAI's API has it. PNG files, as data URLs in the JSON body; `SpawnDev.AI.ServerHost`
+  also takes the form that OpenAI's clients send. No masks. `AiImageInput.FromPng` reads such a file, and `AiWorkerClient.DrawAsync` takes pixels the page has outside .NET.
+- In a browser, the pixels of `flux2-klein` go from the page to the chip and back, and never into .NET. `AiImageInput.Put` and `AiImageRequest.Take` do it for any host: the engine calls them
+  while the model is its own, and `NeededBytes` counts the pictures while room is made for the model. Together they have 4096x4096 pixels at most. `sd-turbo` still hands out bytes: its pipeline has nothing else. Gated by `picture-test`.
+- `/v1/images/generations` heeds `size`. It was ignored; a size the model cannot draw is a 400 now.
+- Room is made for what the picture model takes (`AiImageEngine.NeededBytes`), not for 2.6 GB whichever it is.
+
 ## SpawnDev.AI.Server 1.5.6 + SpawnDev.AI 1.5.2 - 2026-12-23 - Ollama's own clients, Claude Code, the models of other programs
 
 What the browser hive member needed from the server (SpawnDev.AI.Hive itself is not packaged). Gated by `hive-browser-unit` 27/27,

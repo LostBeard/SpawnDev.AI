@@ -67,6 +67,13 @@ if (args.Length > 0 && args[0] == "voice-pull-test")
     return;
 }
 
+// Gate: `picture-test [toy|sd-turbo|flux2-klein|files] [cuda|opencl|cpu] [folder]` - AiImageEngine draws, tells how far it is, can be stopped and dropped (PictureChecks.cs). `toy` needs no download.
+if (args.Length > 0 && args[0] == "picture-test")
+{
+    Environment.ExitCode = await PictureChecks.RunAsync(args);
+    return;
+}
+
 // Gate: `speech-pull-test [cuda|opencl|cpu]` - one pull brings all files of whisper-tiny, and a delete removes them (SpeechPullChecks.cs).
 if (args.Length > 0 && args[0] == "speech-pull-test")
 {
@@ -337,7 +344,7 @@ else
     residency.BudgetBytes = 4L * 1024 * 1024 * 1024;
     Console.WriteLine($"[SpawnDev.AI] GPU residency budget: {residency.BudgetBytes / 1048576} MB (no free-memory number on this backend)");
 }
-residency.Register("image", () => images.IsLoaded, () => 2_600L * 1024 * 1024,
+residency.Register("image", () => images.IsLoaded, () => images.NeededBytes,
     async () => { await images.EvictAsync(); return true; });
 residency.Register("speech", () => speech.IsLoaded, () => speech.NeededBytes,
     async () => { await speech.EvictAsync(); return true; });
@@ -353,7 +360,7 @@ voice.EvictOtherKind = () => residency.EnsureRoomForAsync("voice");
 // The same progress channel the browser serves, so GET /ai/progress answers here too and a desktop
 // client watching a cold multi-GB pull sees the same bytes-and-stage the demo page does.
 var progress = new AiProgressTracker(modelSource);
-images.OnLoadProgress = Chain(images.OnLoadProgress, (stage, pct) => progress.ReportStage("sd-turbo", stage, pct));
+images.OnLoadProgress = Chain(images.OnLoadProgress, (stage, pct) => progress.ReportStage(images.LoadingModel, stage, pct));
 speech.OnLoadProgress = Chain(speech.OnLoadProgress, (stage, pct) => progress.ReportStage("speech recognition", stage, pct));
 voice.OnLoadProgress = Chain(voice.OnLoadProgress, (stage, pct) => progress.ReportStage("the voice", stage, pct));
 
@@ -375,7 +382,13 @@ var app = builder.Build();
 app.Run(async ctx =>
 {
     JsonElement? body = null;
-    if (ctx.Request.ContentLength is > 0 || ctx.Request.Headers.TransferEncoding.Count > 0)
+    if (ctx.Request.HasFormContentType)
+    {
+        // OpenAI's clients send the pictures to change as files in a form.
+        try { body = await ImageForm.ToJsonAsync(ctx.Request); }
+        catch (Exception ex) when (ex is InvalidDataException or BadHttpRequestException) { /* no form after all - routes treat it as empty */ }
+    }
+    else if (ctx.Request.ContentLength is > 0 || ctx.Request.Headers.TransferEncoding.Count > 0)
     {
         try
         {

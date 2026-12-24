@@ -64,6 +64,16 @@ public interface IAiWorkerApi
     Task<ArrayBuffer> SpeakPcmAsync(string bodyJson, Action<string> onMeta, CancellationToken ct = default);
 
     /// <summary>
+    /// Draws a picture (<see cref="AiImageEngine"/>) and hands its pixels over, four bytes for each: the browser itself packs them into a file, with a canvas.
+    /// </summary>
+    /// <param name="pictures">The pixels of the pictures to change, one after the other. Empty without any.</param>
+    /// <param name="bodyJson">An <see cref="AiImageRequest"/> as JSON: prompt, model, width, height, seed, steps, and the sizes of the pictures to change.</param>
+    /// <param name="onTell">An <see cref="AiImageProgress"/> as JSON for each point it reaches, and at the end what was drawn: width, height, seed, model, inferenceMs.</param>
+    /// <param name="ct">Stops it.</param>
+    [return: WorkerTransfer(true)]
+    Task<ArrayBuffer> DrawAsync([WorkerTransfer] ArrayBuffer pictures, string bodyJson, Action<string> onTell, CancellationToken ct = default);
+
+    /// <summary>
     /// Feed VAD with transferable float32 PCM. Meta JSON: <c>{ reset?, flush? }</c>.
     /// Returns the same JSON shape as <c>POST /api/vad</c>.
     /// </summary>
@@ -210,6 +220,57 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     /// <summary>Runs <see cref="ManagedBenchmark.Interop"/> in the worker. See IAiWorkerApi for why.</summary>
     public Task<double> BenchmarkInteropAsync(int iterations) =>
         Task.FromResult(ManagedBenchmark.Interop(iterations));
+
+    /// <inheritdoc/>
+    [return: WorkerTransfer(true)]
+    public async Task<ArrayBuffer> DrawAsync([WorkerTransfer] ArrayBuffer pictures, string bodyJson, Action<string> onTell, CancellationToken ct = default)
+    {
+        await EnsureInitializedAsync().ConfigureAwait(false);
+        var wish = JsonSerializer.Deserialize<AiImageRequest>(bodyJson, Pictures) ?? throw new ArgumentException("There is nothing to draw.");
+        // The pixels go from the page to the chip and back, and never into .NET.
+        using var given = pictures;
+        if (wish.References.Any(p => p.Width < 1 || p.Height < 1)) throw new ArgumentException("A picture has no size.");
+        var bytes = wish.References.Sum(p => 4L * p.Width * p.Height);
+        if (given.ByteLength != bytes) throw new ArgumentException($"The pictures should be {bytes} bytes in all, and {given.ByteLength} came.");
+        using var all = new Uint8Array(given);
+        var at = 0L;
+        var references = new List<AiImageInput>();
+        foreach (var p in wish.References)
+        {
+            var from = at;
+            at += 4L * p.Width * p.Height;
+            var to = at;
+            references.Add(p with { Put = there => { using var one = all.SubArray(from, to); SpawnDev.ILGPU.ML.Preprocessing.MediaInterop.UploadToDevice(one, there); } });
+        }
+        ArrayBuffer? drawn = null;
+        try
+        {
+            var made = await _images!.GenerateAsync(wish with
+            {
+                References = references,
+                Progress = p => onTell(JsonSerializer.Serialize(p, Pictures)),
+                Take = async there =>
+                {
+                    using var pixels = await ((SpawnDev.ILGPU.IBrowserMemoryBuffer)there.Buffer).CopyToHostUint8ArrayAsync(0, 4 * there.Length).ConfigureAwait(false);
+                    drawn = pixels.Buffer;
+                },
+            }, ct).ConfigureAwait(false);
+            if (drawn == null) // a pipeline that only hands out bytes
+            {
+                using var pixels = new Uint8Array(made.Rgba);
+                drawn = pixels.Buffer;
+            }
+            onTell(JsonSerializer.Serialize(new { made.Width, made.Height, made.Seed, made.Model, made.InferenceMs }, Pictures));
+            return drawn;
+        }
+        catch
+        {
+            drawn?.Dispose();
+            throw;
+        }
+    }
+
+    internal static readonly JsonSerializerOptions Pictures = new(JsonSerializerDefaults.Web);
 
     /// <inheritdoc/>
     [return: WorkerTransfer(true)]
@@ -496,7 +557,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
                 BudgetBytes = BrowserVramBudgetBytes,
                 Log = msg => Console.WriteLine(msg),   // its own lines, evictions included ("dropped ...")
             };
-            _residency.Register("image", () => _images!.IsLoaded, () => 2_600L * 1024 * 1024,
+            _residency.Register("image", () => _images!.IsLoaded, () => _images!.NeededBytes,
                 async () => { await _images!.EvictAsync().ConfigureAwait(false); return true; });
             _residency.Register("chat", () => _registry!.IsLoaded, () => 1_400L * 1024 * 1024,
                 async () => { await _registry!.EvictAsync().ConfigureAwait(false); return true; });
@@ -533,7 +594,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             };
             _images.OnLoadProgress = (stage, pct) =>
             {
-                _progress.ReportStage(_images.DefaultModel, stage, pct);
+                _progress.ReportStage(_images.LoadingModel, stage, pct);
                 Console.WriteLine($"[AiImageEngine] {stage} {pct}%");
             };
 

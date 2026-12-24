@@ -135,7 +135,8 @@ public sealed partial class AiApiRouter
                 return true;
             case ("GET", "/ai/hive/canfit"): await HiveCanFit(query, t); return true;
             case ("POST", _) when path.StartsWith("/ai/hive/", StringComparison.Ordinal): return await HiveRoute(path["/ai/hive/".Length..], Body(body), t);
-            case ("POST", "/v1/images/generations") when Images != null: await V1ImagesGenerations(Body(body), t); return true;
+            case ("POST", "/v1/images/generations") when Images != null: await V1Images(Body(body), t); return true;
+            case ("POST", "/v1/images/edits") when Images != null: await V1Images(Body(body), t, edit: true); return true;
             case ("POST", "/mcp") when Tools != null: await Mcp(Body(body), t); return true;
             case ("POST", "/api/transcribe") when Speech != null: await ApiTranscribe(Body(body), t); return true;
             case ("POST", "/api/vad") when Vad != null: await ApiVad(Body(body), t); return true;
@@ -181,25 +182,63 @@ public sealed partial class AiApiRouter
         }
     }
 
-    // ── OpenAI: POST /v1/images/generations (DALL-E-compatible; b64_json response) ──
-    private async Task V1ImagesGenerations(JsonElement req, IAiServerTransport t)
+    // ── OpenAI: POST /v1/images/generations (DALL-E-compatible; b64_json response), and /v1/images/edits with
+    // the pictures in the JSON body, as "images": [{ "image_url": "data:image/png;base64,..." }] or "image". A
+    // form with files, as OpenAI's own clients send it, is for the HTTP host to turn into that. ──
+    private async Task V1Images(JsonElement req, IAiServerTransport t, bool edit = false)
     {
         string prompt = GetString(req, "prompt") ?? "";
         if (string.IsNullOrWhiteSpace(prompt)) { await OpenAiError(t, "'prompt' is required", 400); return; }
         string? model = GetString(req, "model");
         int n = Math.Clamp(GetInt(req, "n") ?? 1, 1, 4);
         int? seed = GetInt(req, "seed");
+        var size = GetString(req, "size");
+        int? width = null, height = null;
+        if (size is { Length: > 0 } and not "auto")
+        {
+            if (size.Split('x') is not [var w, var h] || !int.TryParse(w, out var wide) || !int.TryParse(h, out var high)) { await OpenAiError(t, $"'size' has to be like 512x512, or auto, and is '{size}'", 400); return; }
+            (width, height) = (wide, high);
+        }
+        List<AiImageInput> pictures = [];
+        if (edit)
+        {
+            if (req.TryGetProperty("mask", out var mask) && mask.ValueKind != JsonValueKind.Null) { await OpenAiError(t, "'mask' is not supported: say in the prompt what should change", 400); return; }
+            model ??= Images!.Models.FirstOrDefault(m => m.MaxReferences > 0)?.Name;
+            var given = GivenPictures(req);
+            if (given.Length == 0) { await OpenAiError(t, "'images' is required: the pictures to change", 400); return; }
+            if (Images!.Resolve(model) is not { } option) { await OpenAiError(t, $"Image model '{model}' is not in the image model list.", 404); return; }
+            if (option.TooMany(given.Length) is { } many) { await OpenAiError(t, many, 400); return; } // before any is decoded
+            try { pictures = [.. given.Select(ReadPicture)]; }
+            catch (ArgumentException ex) { await OpenAiError(t, ex.Message, 400); return; }
+        }
 
         var data = new List<object>();
         for (int i = 0; i < n; i++)
         {
             AiGeneratedImage img;
-            try { img = await Images!.GenerateAsync(prompt, model, seed is int s ? s + i : null, ct: t.Aborted); }
+            try { img = await Images!.GenerateAsync(new AiImageRequest(prompt) { Model = model, Seed = seed is int s ? s + i : null, Width = width, Height = height, References = pictures }, t.Aborted); }
             catch (FileNotFoundException ex) { await OpenAiError(t, ex.Message, 404); return; }
+            catch (ArgumentException ex) { await OpenAiError(t, ex.Message, 400); return; }
             var png = PngEncoder.EncodeRgba(img.Rgba, img.Width, img.Height);
             data.Add(new { b64_json = Convert.ToBase64String(png), revised_prompt = prompt, seed = img.Seed });
         }
         await t.WriteJsonAsync(200, new { created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), data });
+    }
+
+    /// <summary>The pictures of a request to change some, as they were sent.</summary>
+    private static JsonElement[] GivenPictures(JsonElement req)
+    {
+        var given = req.TryGetProperty("images", out var many) ? many : req.TryGetProperty("image", out var one) ? one : default;
+        return given.ValueKind switch { JsonValueKind.Array => [.. given.EnumerateArray()], JsonValueKind.Undefined or JsonValueKind.Null => [], _ => [given] };
+    }
+
+    private static AiImageInput ReadPicture(JsonElement picture)
+    {
+        var text = picture.ValueKind == JsonValueKind.Object ? GetString(picture, "image_url") ?? GetString(picture, "b64_json") : picture.ValueKind == JsonValueKind.String ? picture.GetString() : null;
+        if (text is null) throw new ArgumentException("a picture has to be a data URL or base64: { \"image_url\": \"data:image/png;base64,...\" }");
+        if (text.StartsWith("http", StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("pictures are not fetched from an address: send them as data URLs");
+        try { return AiImageInput.FromPng(Convert.FromBase64String(text.StartsWith("data:", StringComparison.Ordinal) ? text[(text.IndexOf(',') + 1)..] : text)); }
+        catch (FormatException) { throw new ArgumentException("a picture is no valid base64"); }
     }
 
     // ── GET /ai/artifacts/{id}: base64 fetch of a stored tool artifact (generated image). ──

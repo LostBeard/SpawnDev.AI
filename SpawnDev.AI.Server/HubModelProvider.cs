@@ -40,6 +40,9 @@ public sealed record HubModelOption(string Name, string Repo, string File, long 
     /// <summary>It reads aloud and answers no chat: <see cref="AiVoiceEngine"/> loads it.</summary>
     public bool Speaks { get; init; }
 
+    /// <summary>It draws pictures and answers no chat: <see cref="AiImageEngine"/> loads it.</summary>
+    public bool Draws { get; init; }
+
     /// <summary>
     /// More files of the repository that belong to it. A pull fetches them before <see cref="File"/>, so that the model is complete when that one is, and
     /// <see cref="ApproxSizeBytes"/> counts them all.
@@ -145,7 +148,7 @@ public sealed class HubModelProvider : IAiModelProvider
 
     public Task<IReadOnlyList<AiModelInfo>> ListAsync(CancellationToken ct = default)
         => Task.FromResult<IReadOnlyList<AiModelInfo>>(
-            _models.Where(m => m is { Hears: false, Speaks: false }).Select(m => m.Embedding is { } made ? new AiModelInfo(m.Name, m.ApproxSizeBytes, "bert", "F32", made.MaxTokens, ["embedding"]) : new AiModelInfo(m.Name, m.ApproxSizeBytes, "gguf",
+            _models.Where(m => m is { Hears: false, Speaks: false, Draws: false }).Select(m => m.Embedding is { } made ? new AiModelInfo(m.Name, m.ApproxSizeBytes, "bert", "F32", made.MaxTokens, ["embedding"]) : new AiModelInfo(m.Name, m.ApproxSizeBytes, "gguf",
                 OllamaCacheModelProvider.QuantOf(m.File), 0, m.Thinks ?? _thinks.GetValueOrDefault(m.Name) ? [.. GgufFiles.Capabilities, "thinking"] : GgufFiles.Capabilities)).ToList());
 
     // What the files said that were loaded so far.
@@ -335,7 +338,7 @@ public sealed class HubModelProvider : IAiModelProvider
     {
         var opt = Find(name)
             ?? throw new FileNotFoundException($"Model '{name}' is not in the hub model list.");
-        if (opt.Embedding != null || opt.Hears || opt.Speaks) throw new NotSupportedException($"\"{opt.Name}\" does not support chat");
+        if (opt.Embedding != null || opt.Hears || opt.Speaks || opt.Draws) throw new NotSupportedException($"\"{opt.Name}\" does not support chat");
         LoadingModel = opt.Name;
         try
         {

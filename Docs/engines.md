@@ -77,7 +77,23 @@ nowhere, and the registry can forget one person or everyone.
 
 ## Images (`AiImageEngine`)
 
-SD-Turbo text-to-image in its own residency slot. Serves `/v1/images/generations`, the `generate_image` tool and MCP.
+Text to picture in its own residency slot. Serves `/v1/images/generations`, the `generate_image` tool and MCP.
+
+| Name | Model | What it draws | Download | Licence |
+|---|---|---|---|---|
+| `sd-turbo` (default) | SD-Turbo | 512x512 or 256x256 in one step | 2.5 GB | Stability AI Non-Commercial Research Community License |
+| `flux2-klein` | FLUX.2 klein 4B, 4-bit | 256 to 1024 on each side in four steps; changes and combines up to 10 pictures | 4.7 GB | Apache License 2.0 |
+
+```csharp
+var made = await images.GenerateAsync(new AiImageRequest("a photo of a red fox in the snow")
+{
+    Model = "flux2-klein", Width = 1024, Height = 768, Seed = 7,
+    Progress = p => Console.WriteLine($"{p.Stage} {p.Step}/{p.Steps}"),   // Reading, Loading, Drawing 1/4 ..., Finishing
+}, cancel);
+```
+
+The weights come with the first picture. An app that downloads them ahead gives `AiImageEngine.SdTurbo` or `AiImageEngine.Flux2Klein` to its `HubModelProvider`: one pull, one deletion.
+`Models` takes others of the same two kinds (`ImageModelOption.Family`). `NeededBytes` is what the model residency has to make room for.
 
 ## Installing models (`OllamaModelInstaller`)
 
