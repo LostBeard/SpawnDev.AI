@@ -382,7 +382,13 @@ var app = builder.Build();
 app.Run(async ctx =>
 {
     JsonElement? body = null;
-    if (ctx.Request.ContentLength is > 0 || ctx.Request.Headers.TransferEncoding.Count > 0)
+    if (ctx.Request.HasFormContentType)
+    {
+        // OpenAI's clients send the pictures to change as files in a form.
+        try { body = await ImageForm.ToJsonAsync(ctx.Request); }
+        catch (Exception ex) when (ex is InvalidDataException or BadHttpRequestException) { /* no form after all - routes treat it as empty */ }
+    }
+    else if (ctx.Request.ContentLength is > 0 || ctx.Request.Headers.TransferEncoding.Count > 0)
     {
         try
         {

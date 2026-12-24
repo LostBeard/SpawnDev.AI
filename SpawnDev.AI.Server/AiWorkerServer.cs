@@ -66,11 +66,12 @@ public interface IAiWorkerApi
     /// <summary>
     /// Draws a picture (<see cref="AiImageEngine"/>) and hands its pixels over, four bytes for each: the browser itself packs them into a file, with a canvas.
     /// </summary>
-    /// <param name="bodyJson">An <see cref="AiImageRequest"/> as JSON: prompt, model, width, height, seed, steps.</param>
+    /// <param name="pictures">The pixels of the pictures to change, one after the other. Empty without any.</param>
+    /// <param name="bodyJson">An <see cref="AiImageRequest"/> as JSON: prompt, model, width, height, seed, steps, and the sizes of the pictures to change.</param>
     /// <param name="onTell">An <see cref="AiImageProgress"/> as JSON for each point it reaches, and at the end what was drawn: width, height, seed, model, inferenceMs.</param>
     /// <param name="ct">Stops it.</param>
     [return: WorkerTransfer(true)]
-    Task<ArrayBuffer> DrawAsync(string bodyJson, Action<string> onTell, CancellationToken ct = default);
+    Task<ArrayBuffer> DrawAsync([WorkerTransfer] ArrayBuffer pictures, string bodyJson, Action<string> onTell, CancellationToken ct = default);
 
     /// <summary>
     /// Feed VAD with transferable float32 PCM. Meta JSON: <c>{ reset?, flush? }</c>.
@@ -222,10 +223,23 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
 
     /// <inheritdoc/>
     [return: WorkerTransfer(true)]
-    public async Task<ArrayBuffer> DrawAsync(string bodyJson, Action<string> onTell, CancellationToken ct = default)
+    public async Task<ArrayBuffer> DrawAsync([WorkerTransfer] ArrayBuffer pictures, string bodyJson, Action<string> onTell, CancellationToken ct = default)
     {
         await EnsureInitializedAsync().ConfigureAwait(false);
         var wish = JsonSerializer.Deserialize<AiImageRequest>(bodyJson, Pictures) ?? throw new ArgumentException("There is nothing to draw.");
+        using (var all = new Uint8Array(pictures))
+        {
+            var at = 0L;
+            wish = wish with
+            {
+                References = [.. wish.References.Select(p =>
+                {
+                    using var one = all.SubArray(at, at += 4L * p.Width * p.Height);
+                    return p with { Rgba = one.ReadBytes() };
+                })],
+            };
+        }
+        pictures.Dispose();
         var made = await _images!.GenerateAsync(wish with { Progress = p => onTell(JsonSerializer.Serialize(p, Pictures)) }, ct).ConfigureAwait(false);
         onTell(JsonSerializer.Serialize(new { made.Width, made.Height, made.Seed, made.Model, made.InferenceMs }, Pictures));
         using var pixels = new Uint8Array(made.Rgba);

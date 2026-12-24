@@ -1,4 +1,5 @@
 using ILGPU.Runtime;
+using SpawnDev.ILGPU.ML.Preprocessing;
 using SpawnDev.ILGPU.ML.Flux2;
 using SpawnDev.ILGPU.ML.Hub;
 using SpawnDev.ILGPU.ML.Pipelines;
@@ -45,7 +46,24 @@ public sealed record ImageModelOption(string Name, string RepoId, string Note = 
 public sealed record AiGeneratedImage(byte[] Rgba, int Width, int Height, int Seed, string Model, double InferenceMs);
 
 /// <summary>A picture to change or to combine: four bytes for each pixel, row by row.</summary>
-public sealed record AiImageInput(int Width, int Height, byte[] Rgba);
+public sealed record AiImageInput(int Width, int Height, byte[] Rgba)
+{
+    /// <summary>The most pixels <see cref="FromPng"/> takes. A model shrinks larger ones than about a million anyway.</summary>
+    public const int MaxPixels = 4096 * 4096;
+
+    /// <summary>Reads a PNG file with 8 bits for each colour, not interlaced.</summary>
+    /// <exception cref="ArgumentException">It is something else. The message says what.</exception>
+    public static AiImageInput FromPng(byte[] file)
+    {
+        if (file.Length < 33 || !file.AsSpan(0, 8).SequenceEqual((ReadOnlySpan<byte>)[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])) throw new ArgumentException("a picture has to be a PNG file");
+        var (width, height) = PngDecoder.GetDimensions(file);
+        if (width < 1 || height < 1 || (long)width * height > MaxPixels) throw new ArgumentException($"a picture of {width}x{height} is too large: 4096x4096 at most");
+        byte[]? pixels;
+        try { pixels = PngDecoder.DecodePixels(file); }
+        catch (Exception ex) when (ex is InvalidDataException or ArgumentException or IndexOutOfRangeException or OverflowException) { throw new ArgumentException("the PNG file is damaged", ex); }
+        return new(width, height, pixels ?? throw new ArgumentException("this PNG file cannot be read: it is cut short, or not of the kind with 8 bits for each colour, no palette and no interlacing"));
+    }
+}
 
 /// <summary>What <see cref="AiImageEngine"/> is doing for a picture.</summary>
 public enum AiImageStage

@@ -2,6 +2,7 @@ using System.Text.Json;
 using SpawnDev.SpawnJS.WebWorkers;
 using ArrayBuffer = SpawnDev.SpawnJS.JSObjects.ArrayBuffer;
 using Float32Array = SpawnDev.SpawnJS.JSObjects.Float32Array;
+using Uint8Array = SpawnDev.SpawnJS.JSObjects.Uint8Array;
 
 namespace SpawnDev.AI.Server;
 
@@ -192,11 +193,19 @@ public sealed class AiWorkerClient : IAiFrameChannel
     /// <summary>
     /// Draws a picture in the worker. The pixels come as they are, four bytes for each, and never enter .NET on this side; the caller disposes them.
     /// </summary>
+    /// <param name="request">What to draw.</param>
+    /// <param name="pictures">
+    /// The pixels of <see cref="AiImageRequest.References"/>, one after the other, for a page that has them outside .NET: their <see cref="AiImageInput.Rgba"/> is then left empty.
+    /// The buffer is handed over: nothing is left in it afterwards.
+    /// </param>
+    /// <param name="ct">Stops it.</param>
     /// <exception cref="OperationCanceledException">It was stopped with <paramref name="ct"/>.</exception>
-    public async Task<(ArrayBuffer Rgba, int Width, int Height, int Seed, string Model, double InferenceMs)> DrawAsync(AiImageRequest request, CancellationToken ct = default)
+    public async Task<(ArrayBuffer Rgba, int Width, int Height, int Seed, string Model, double InferenceMs)> DrawAsync(AiImageRequest request, ArrayBuffer? pictures = null, CancellationToken ct = default)
     {
         if (_worker == null) await InitAsync();
-        var body = JsonSerializer.Serialize(request, AiWorkerServer.Pictures);
+        using var given = new Uint8Array(pictures is null ? [.. request.References.SelectMany(p => p.Rgba)] : []);
+        using var sent = pictures ?? given.Buffer;
+        var body = JsonSerializer.Serialize(request with { References = [.. request.References.Select(p => p with { Rgba = [] })] }, AiWorkerServer.Pictures);
         var made = default(JsonElement);
         Action<string> hear = told =>
         {
@@ -205,7 +214,7 @@ public sealed class AiWorkerClient : IAiFrameChannel
             else made = said;
         };
         ArrayBuffer pixels;
-        try { pixels = await _worker!.Run<IAiWorkerApi, ArrayBuffer>(s => s.DrawAsync(body, hear, ct)); }
+        try { pixels = await _worker!.Run<IAiWorkerApi, ArrayBuffer>(s => s.DrawAsync(sent, body, hear, ct)); }
         catch (Exception) when (ct.IsCancellationRequested) { throw new OperationCanceledException(ct); }
         return (pixels, made.GetProperty("width").GetInt32(), made.GetProperty("height").GetInt32(), made.GetProperty("seed").GetInt32(), made.GetProperty("model").GetString()!, made.GetProperty("inferenceMs").GetDouble());
     }

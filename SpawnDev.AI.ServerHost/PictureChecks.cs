@@ -176,7 +176,7 @@ internal static class PictureChecks
             var provider = new HubModelProvider(source, http, [AiImageEngine.SdTurbo, AiImageEngine.Flux2Klein]);
             await using var registry = new ModelRegistry(provider, acc, 512);
             var router = new AiApiRouter(new AiChatEngine(registry)) { Images = engine };
-            async Task<Answer> Ask(object body) { var answer = new Answer(); await router.TryHandleAsync("POST", "/v1/images/generations", JsonSerializer.SerializeToElement(body), answer); return answer; }
+            async Task<Answer> Ask(object body, string route = "/v1/images/generations") { var answer = new Answer(); await router.TryHandleAsync("POST", route, JsonSerializer.SerializeToElement(body), answer); return answer; }
             var asked = await Ask(new { prompt = Words, seed = 7, size = "512x512" });
             var png = asked.Status == 200 ? asked.Body.GetProperty("data")[0].GetProperty("b64_json").GetBytesFromBase64() : [];
             check(png.AsSpan().SequenceEqual(PngEncoder.EncodeRgba(first.Rgba, first.Width, first.Height)), $"POST /v1/images/generations answers with the same picture ({asked.Status} {asked.Error})");
@@ -189,6 +189,46 @@ internal static class PictureChecks
                 check(answer.Status == status && answer.Error.Contains(words), $"{JsonSerializer.Serialize(body)}: {answer.Status} {answer.Error}");
             }
             check((await provider.ListAsync()).Count == 0, "no list offers it to be asked");
+
+            // Changing pictures through the API: only FLUX.2 can, but what is wrong is said by every model.
+            var drawn = PngEncoder.EncodeRgba(first.Rgba, first.Width, first.Height);
+            var read = AiImageInput.FromPng(drawn);
+            check((read.Width, read.Height) == (512, 512) && read.Rgba.AsSpan().SequenceEqual(first.Rgba), "a PNG file is read as it was written");
+            var url = "data:image/png;base64," + Convert.ToBase64String(drawn);
+            var huge = drawn.ToArray();
+            (huge[16], huge[20]) = (0x7F, 0x7F);
+            foreach (var (body, words) in new (object, string)[]
+            {
+                (new { prompt = Words, model = what }, "'images' is required"), (new { prompt = Words, model = what, images = new[] { new { image_url = "https://example.com/a.png" } } }, "not fetched"),
+                (new { prompt = Words, model = what, image = "no base64!" }, "base64"), (new { prompt = Words, model = what, image = Convert.ToBase64String("GIF89a, or something else that is no PNG"u8) }, "PNG"),
+                (new { prompt = Words, model = what, image = Convert.ToBase64String(drawn.AsSpan(0, drawn.Length / 2)) }, "PNG file"), (new { prompt = Words, model = what, image = Convert.ToBase64String(huge) }, "too large"),
+                (new { prompt = Words, model = what, image = url, mask = url }, "'mask'"), (new { prompt = Words, model = what, image = Enumerable.Repeat(url, option.MaxReferences + 1) }, option.MaxReferences == 0 ? "cannot change" : "up to"),
+            })
+            {
+                var answer = await Ask(body, "/v1/images/edits");
+                check(answer.Status == 400 && answer.Error.Contains(words), $"/v1/images/edits: {answer.Status} {answer.Error}");
+            }
+            if (option.MaxReferences > 0)
+            {
+                var edited = await Ask(new { prompt = "make the fox blue", seed = 7, images = new[] { new { image_url = url } } }, "/v1/images/edits");
+                var blue = await engine.GenerateAsync(new AiImageRequest("make the fox blue") { Seed = 7, References = [new(first.Width, first.Height, first.Rgba)] });
+                check(edited.Status == 200 && edited.Body.GetProperty("data")[0].GetProperty("b64_json").GetBytesFromBase64().AsSpan().SequenceEqual(PngEncoder.EncodeRgba(blue.Rgba, blue.Width, blue.Height)), $"/v1/images/edits changes the picture as the engine does ({edited.Status} {edited.Error})");
+            }
+
+            // The form that OpenAI's clients send, through a real server.
+            var web = WebApplication.CreateSlimBuilder();
+            web.WebHost.UseUrls("http://127.0.0.1:0");
+            web.Logging.ClearProviders();
+            await using var app = web.Build();
+            app.Run(async c => { var answer = new Answer(); await router.TryHandleAsync(c.Request.Method, c.Request.Path.Value!, await ImageForm.ToJsonAsync(c.Request), answer); c.Response.StatusCode = answer.Status; await c.Response.WriteAsync(answer.Error); });
+            await app.StartAsync();
+            using (var form = new MultipartFormDataContent { { new StringContent("make it blue"), "prompt" }, { new StringContent(what), "model" }, { new StringContent("2"), "n" } })
+            {
+                for (var i = 0; i <= option.MaxReferences; i++) form.Add(new ByteArrayContent(drawn) { Headers = { ContentType = new("image/png") } }, "image[]", $"{i}.png");
+                using var response = await http.PostAsync(app.Urls.First() + "/v1/images/edits", form);
+                var said = await response.Content.ReadAsStringAsync();
+                check((int)response.StatusCode == 400 && said.Contains(option.MaxReferences == 0 ? "cannot change" : "up to"), $"a form with {option.MaxReferences + 1} files is understood ({(int)response.StatusCode} {said})"); // it got as far as counting them
+            }
         }
         finally { if (temporary != null) Directory.Delete(temporary, true); }
     }

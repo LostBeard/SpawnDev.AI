@@ -28,6 +28,7 @@ when the router has that engine: *(tools)* `Tools` (`AiToolRegistry`), *(images)
 | `POST /v1/messages` | Anthropic Messages | SSE stream (works with Claude CLI); `tool_use` blocks. |
 | `POST /v1/messages/count_tokens` | Anthropic | Prompt token count, with system prompt and tools. |
 | `POST /v1/images/generations` *(images)* | OpenAI Images | DALL-E-compatible: `prompt`, `model`, `size` (`512x512`, or `auto`), `n` (1 to 4) and `seed`. The answer is always `b64_json`, a PNG. A size the model cannot draw is a 400. |
+| `POST /v1/images/edits` *(images)* | OpenAI Images | Changes or combines pictures: as above, and `images`: `[{ "image_url": "data:image/png;base64,..." }]`. PNG only, no `mask`. SpawnDev.AI.ServerHost also takes the form with files that OpenAI's clients send. |
 | `POST /mcp` *(tools)* | MCP (JSON-RPC 2.0) | `initialize` / `ping` / `tools/list` / `tools/call`. |
 | `GET /ai/artifacts/{id}` *(tools)* | SpawnDev | Base64 fetch of a tool's binary output (generated image). |
 | `GET /ai/image-models` *(images)* | SpawnDev | Default + available image models. |
