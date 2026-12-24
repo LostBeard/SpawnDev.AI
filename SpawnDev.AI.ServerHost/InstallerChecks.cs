@@ -25,13 +25,19 @@ internal static class InstallerChecks
 
         private sealed class SlowStream(Stream inner) : Stream
         {
+            private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
+            private long _read;
+
             public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
             {
-                await Task.Delay(25, ct);
-                return await inner.ReadAsync(buffer[..Math.Min(buffer.Length, 500_000)], ct);
+                var early = _read / 20_000 - _clock.ElapsedMilliseconds; // 20 MB a second = 20,000 bytes a millisecond
+                if (early > 0) await Task.Delay((int)early, ct);
+                var n = await inner.ReadAsync(buffer, ct);
+                _read += n;
+                return n;
             }
             public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct) => ReadAsync(buffer.AsMemory(offset, count), ct).AsTask();
-            public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, Math.Min(count, 500_000));
+            public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
             protected override void Dispose(bool disposing) { if (disposing) inner.Dispose(); base.Dispose(disposing); }
             public override bool CanRead => true; public override bool CanSeek => false; public override bool CanWrite => false;
             public override long Length => throw new NotSupportedException(); public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
