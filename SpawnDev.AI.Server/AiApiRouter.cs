@@ -1337,7 +1337,7 @@ public sealed partial class AiApiRouter
     }
 
     /// <summary>
-    /// POST /api/transcribe - speech to text. Body: <c>{ samples: number[], sample_rate: int }</c>, mono
+    /// POST /api/transcribe - speech to text. Body: <c>{ samples: number[], sample_rate: int, language?: "en" }</c>, mono
     /// PCM in [-1, 1]. Responds <c>{ text, model, inference_ms }</c>.
     /// </summary>
     /// <remarks>
@@ -1370,7 +1370,8 @@ public sealed partial class AiApiRouter
 
         try
         {
-            var result = await Speech!.TranscribeAsync(samples, sampleRate).ConfigureAwait(false);
+            var language = body.TryGetProperty("language", out var spoken) && spoken.ValueKind == JsonValueKind.String ? spoken.GetString() : null;
+            var result = await Speech!.TranscribeAsync(samples, sampleRate, t.Aborted, language).ConfigureAwait(false);
             await t.WriteJsonAsync(200, new
             {
                 text = result.Text,

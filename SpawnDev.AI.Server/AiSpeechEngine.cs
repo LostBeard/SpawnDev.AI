@@ -20,6 +20,9 @@ public sealed record AiTranscription(string Text, string Model, double Inference
     /// instrumentation.
     /// </remarks>
     public AiInferenceSplit? Split { get; init; }
+
+    /// <summary>The language the model was told to expect, as a short code ("en"). Null when it finds out by itself (Parakeet).</summary>
+    public string? Language { get; init; }
 }
 
 /// <summary>Executor-internal attribution for one logical inference (which may be many graph runs).</summary>
@@ -134,6 +137,12 @@ public sealed class AiSpeechEngine : IDisposable
     /// <summary>HuggingFace repo of the speech model. Whisper tiny is the interactive-speed default.</summary>
     public string ModelRepo { get; set; } = ModelHub.KnownModels.WhisperTiny;
 
+    /// <summary>
+    /// The language Whisper is told to expect when a call names none, as a short code ("en", "de", ...). It does not find out by itself: with the wrong one it
+    /// writes nonsense or a translation. Parakeet needs none.
+    /// </summary>
+    public string Language { get; set; } = "en";
+
     /// <summary>Friendly name reported back to callers.</summary>
     public string ModelName { get; set; } = "whisper-tiny";
 
@@ -191,14 +200,15 @@ public sealed class AiSpeechEngine : IDisposable
     /// <param name="samples">Mono PCM in [-1, 1].</param>
     /// <param name="sampleRate">Sample rate of <paramref name="samples"/>; resampled to 16 kHz internally.</param>
     /// <param name="ct">Cancellation token.</param>
-    /// <returns>The transcript.</returns>
+    /// <param name="language">What is spoken, as a short code. Null: <see cref="Language"/>.</param>
+    /// <returns>The transcript. Whisper hears 30 s at a time, so longer audio is cut in pauses and put together again.</returns>
     /// <remarks>
     /// ⚠️ IN A BROWSER, prefer <see cref="TranscribeAsync(Float32Array, int, CancellationToken)"/> when
     /// samples arrive as a transferable typed array — that path uploads JS→GPU with no managed-heap
     /// crossing for the waveform (at 16 kHz).
     /// </remarks>
     public Task<AiTranscription> TranscribeAsync(float[] samples, int sampleRate,
-        CancellationToken ct = default)
+        CancellationToken ct = default, string? language = null)
     {
         ArgumentNullException.ThrowIfNull(samples);
         if (samples.Length == 0)
@@ -207,7 +217,9 @@ public sealed class AiSpeechEngine : IDisposable
             throw new ArgumentOutOfRangeException(nameof(sampleRate), sampleRate, "sample rate must be positive");
 
         return TranscribeCoreAsync(sampleRate, samples.Length,
-            () => _parakeet != null ? _parakeet.TranscribeAsync(samples, sampleRate) : _pipeline!.TranscribeAsync(samples, sampleRate), ct);
+            () => _parakeet != null ? _parakeet.TranscribeAsync(samples, sampleRate)
+                : InWindowsAsync(samples.Length, sampleRate, (start, count) => samples[start..(start + count)],
+                    (start, count) => _pipeline!.TranscribeAsync(count == samples.Length ? samples : samples[start..(start + count)], sampleRate), ct), language, ct);
     }
 
     /// <summary>
@@ -218,7 +230,7 @@ public sealed class AiSpeechEngine : IDisposable
     /// Prefer this over JSON-encoding the utterance on the wire, and over converting to <c>float[]</c> first.
     /// </remarks>
     public Task<AiTranscription> TranscribeAsync(Float32Array samples, int sampleRate,
-        CancellationToken ct = default)
+        CancellationToken ct = default, string? language = null)
     {
         ArgumentNullException.ThrowIfNull(samples);
         if (samples.Length == 0)
@@ -226,14 +238,74 @@ public sealed class AiSpeechEngine : IDisposable
         if (sampleRate <= 0)
             throw new ArgumentOutOfRangeException(nameof(sampleRate), sampleRate, "sample rate must be positive");
 
-        return TranscribeCoreAsync(sampleRate, (int)samples.Length,
-            () => _parakeet != null ? _parakeet.TranscribeAsync(samples, sampleRate) : _pipeline!.TranscribeAsync(samples, sampleRate), ct);
+        var length = (int)samples.Length;
+        return TranscribeCoreAsync(sampleRate, length,
+            () => _parakeet != null ? _parakeet.TranscribeAsync(samples, sampleRate)
+                : InWindowsAsync(length, sampleRate, (start, count) => { using var few = samples.Slice(start, start + count); return few.ToArray(); }, async (start, count) =>
+                {
+                    if (count == length) return await _pipeline!.TranscribeAsync(samples, sampleRate).ConfigureAwait(false);
+                    using var window = samples.Slice(start, start + count);
+                    return await _pipeline!.TranscribeAsync(window, sampleRate).ConfigureAwait(false);
+                }, ct), language, ct);
+    }
+
+    /// <summary>What Whisper hears at a time. Its preprocessing pads shorter audio to this, and DROPS what comes after it without a word.</summary>
+    private const int WindowSeconds = 30;
+
+    /// <summary>
+    /// Where to cut audio that is longer than one window: in the quietest quarter of a second of the window's last ten seconds, most often a pause between words.
+    /// </summary>
+    /// <param name="read">Copies (start, count) samples. It is asked for 10 ms out of every 50, so that a waveform that lives in JS stays there.</param>
+    internal static List<(int Start, int Count)> Windows(int length, int sampleRate, Func<int, int, float[]> read)
+    {
+        const int Together = 5; // 10 ms may be quiet in the middle of a word, a quarter of a second hardly ever is
+        int window = WindowSeconds * sampleRate, probe = Math.Max(1, sampleRate / 100), step = probe * 5;
+        var windows = new List<(int, int)>();
+        var start = 0;
+        while (length - start > window)
+        {
+            // At least a second is left for the last window: a model makes words up when it gets next to nothing.
+            var (from, to) = (start + window - 10 * sampleRate, Math.Min(start + window, length - sampleRate));
+            var loud = new List<double>();
+            for (var at = from; at + probe <= to; at += step) loud.Add(read(at, probe).Sum(s => (double)s * s));
+            var (best, quietest) = (0, double.MaxValue);
+            for (var i = 0; i + Together <= loud.Count; i++)
+                if (loud.Skip(i).Take(Together).Sum() is var sum && sum <= quietest) (best, quietest) = (i, sum); // of equal ones the last, for as few windows as possible
+            var cut = from + (best * step) + (Together * step / 2);
+            windows.Add((start, cut - start));
+            start = cut;
+        }
+        windows.Add((start, length - start));
+        return windows;
+    }
+
+    private static async Task<SpawnDev.ILGPU.ML.Preprocessing.TranscriptionResult> InWindowsAsync(int length, int sampleRate, Func<int, int, float[]> read,
+        Func<int, int, Task<SpawnDev.ILGPU.ML.Preprocessing.TranscriptionResult>> transcribe, CancellationToken ct)
+    {
+        var windows = Windows(length, sampleRate, read);
+        if (windows.Count == 1) return await transcribe(0, length).ConfigureAwait(false);
+        var heard = new List<SpawnDev.ILGPU.ML.Preprocessing.TranscriptionResult>();
+        foreach (var (start, count) in windows)
+        {
+            ct.ThrowIfCancellationRequested();
+            heard.Add(await transcribe(start, count).ConfigureAwait(false));
+        }
+        return new()
+        {
+            Text = string.Join(' ', heard.Select(h => h.Text?.Trim()).Where(t => t is { Length: > 0 })),
+            Language = heard[0].Language, EncoderCaptureStatus = heard[^1].EncoderCaptureStatus,
+            EncoderNodeCount = heard[^1].EncoderNodeCount, DecoderNodeCount = heard[^1].DecoderNodeCount,
+            InferenceTimeMs = heard.Sum(h => h.InferenceTimeMs), MelTimeMs = heard.Sum(h => h.MelTimeMs), EncoderMs = heard.Sum(h => h.EncoderMs), PrefillMs = heard.Sum(h => h.PrefillMs),
+            DecodeStepsMs = heard.Sum(h => h.DecodeStepsMs), DecodeSteps = heard.Sum(h => h.DecodeSteps), DecodeSetupMs = heard.Sum(h => h.DecodeSetupMs),
+            DecodeGraphMs = heard.Sum(h => h.DecodeGraphMs), DecodeArgmaxMs = heard.Sum(h => h.DecodeArgmaxMs),
+        };
     }
 
     private async Task<AiTranscription> TranscribeCoreAsync(
         int sampleRate,
         int sampleCount,
         Func<Task<SpawnDev.ILGPU.ML.Preprocessing.TranscriptionResult>> runPipeline,
+        string? language,
         CancellationToken ct)
     {
         await EnsureLoadedAsync(ct).ConfigureAwait(false);
@@ -252,6 +324,7 @@ public sealed class AiSpeechEngine : IDisposable
         {
             SpawnDev.ILGPU.ML.Graph.GraphExecutor.CumulativeReset();
             var started = DateTime.UtcNow;
+            if (_pipeline != null) _pipeline.Language = string.IsNullOrWhiteSpace(language) ? Language : language; // inside the gate: the pipeline is shared
             result = await runPipeline().ConfigureAwait(false);
             inferenceMs = (DateTime.UtcNow - started).TotalMilliseconds;
         }
@@ -298,7 +371,7 @@ public sealed class AiSpeechEngine : IDisposable
         }
         catch { /* a diagnostic must never fail a request */ }
 
-        return new AiTranscription(result.Text ?? "", ModelName, inferenceMs) { Split = split };
+        return new AiTranscription(result.Text ?? "", ModelName, inferenceMs) { Split = split, Language = result.Language };
     }
 
     /// <summary>

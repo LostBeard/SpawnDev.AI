@@ -75,7 +75,7 @@ public interface IAiWorkerApi
         CancellationToken ct = default);
 
     /// <summary>
-    /// Transcribe transferable float32 PCM. Meta JSON: <c>{ sample_rate: int }</c>.
+    /// Transcribe transferable float32 PCM. Meta JSON: <c>{ sample_rate: int, language?: "en" }</c>.
     /// Returns the same JSON shape as <c>POST /api/transcribe</c>.
     /// </summary>
     Task<string> TranscribePcmAsync([WorkerTransfer] ArrayBuffer samples, string metaJson,
@@ -361,7 +361,8 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
 
         try
         {
-            var result = await _speech.TranscribeAsync(view, sampleRate, ct).ConfigureAwait(false);
+            var language = body.TryGetProperty("language", out var spoken) && spoken.ValueKind == JsonValueKind.String ? spoken.GetString() : null;
+            var result = await _speech.TranscribeAsync(view, sampleRate, ct, language).ConfigureAwait(false);
             return JsonSerializer.Serialize(new
             {
                 text = result.Text,

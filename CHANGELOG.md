@@ -23,6 +23,9 @@ Notable changes per release. Stable from 1.1.0.
   `thinking-test`. `AiWorkerClient.ChatStreamAsync` hands the calls to its caller (`onToolCall`); they were lost.
 - Fixed: a whole number written as `8.0`, or one beyond an int (`max_tokens` 1e12 for "no limit"), was an error on every route. In `ollama-client-test`.
 - `LocalModelProvider.Fresh` 0 looks every time, also within one tick of the clock.
+- Speech recognition with Whisper: audio of more than 30 s is cut in pauses and heard to its end (what came after 30 s was dropped without a word), and the language can be
+  named: `AiSpeechEngine.Language`, `language` of `TranscribeAsync`, of `AiWorkerClient.TranscribeAsync` and of `/api/transcribe`. Without it, English as before.
+  Gated by `speech-long-test`.
 
 ## SpawnDev.AI.Server 1.5.6 + SpawnDev.AI 1.5.2 - 2026-12-23 - Ollama's own clients, Claude Code, the models of other programs
 

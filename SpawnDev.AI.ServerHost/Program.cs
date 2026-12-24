@@ -60,6 +60,12 @@ if (args.Length > 0 && args[0] == "voice-test")
     Environment.ExitCode = await VoiceChecks.RunAsync(args);
     return;
 }
+// Gate: `speech-long-test [cuda|opencl|cpu]` - more than 30 s of speech is heard to its end, and the language is passed on (SpeechLongChecks.cs).
+if (args.Length > 0 && args[0] == "speech-long-test")
+{
+    Environment.ExitCode = await SpeechLongChecks.RunAsync(args);
+    return;
+}
 if (args.Length > 0 && args[0] == "speech-merged-test")
 {
     Environment.ExitCode = await SpeechMergedChecks.RunAsync(args);

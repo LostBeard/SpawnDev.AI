@@ -210,24 +210,26 @@ public sealed class AiWorkerClient : IAiFrameChannel
     /// </remarks>
     /// <param name="samples">Mono PCM in [-1, 1].</param>
     /// <param name="sampleRate">Sample rate of <paramref name="samples"/>.</param>
+    /// <param name="language">What is spoken, as a short code ("en"). Null: English.</param>
     /// <returns>The transcript, the model that produced it, and inference milliseconds.</returns>
     public async Task<(string Text, string Model, double InferenceMs)> TranscribeAsync(
-        float[] samples, int sampleRate)
+        float[] samples, int sampleRate, string? language = null)
     {
         using var typed = new Float32Array(samples);
-        return await TranscribeAsync(typed, sampleRate).ConfigureAwait(false);
+        return await TranscribeAsync(typed, sampleRate, language).ConfigureAwait(false);
     }
 
     /// <summary>
     /// Transcribe transferable float32 PCM — samples cross as an <see cref="ArrayBuffer"/>, not JSON.
     /// At 16 kHz the worker uploads JS→GPU with no managed-heap crossing for the waveform.
     /// </summary>
+    /// <param name="language">What is spoken, as a short code ("en"). Null: English.</param>
     public async Task<(string Text, string Model, double InferenceMs)> TranscribeAsync(
-        Float32Array samples, int sampleRate)
+        Float32Array samples, int sampleRate, string? language = null)
     {
         if (_worker == null) await InitAsync();
         ArgumentNullException.ThrowIfNull(samples);
-        var meta = JsonSerializer.Serialize(new { sample_rate = sampleRate }, J);
+        var meta = JsonSerializer.Serialize(new { sample_rate = sampleRate, language }, J);
         // Transfer neuters the buffer; wrap ownership for the call.
         var buffer = samples.Buffer;
         var json = await _worker!.Run<IAiWorkerApi, string>(
