@@ -76,13 +76,15 @@ static class LocalModelChecks
         if (ollama.Count == 1)
         {
             // Ollama writes to manifests-v2 (0.40.25) or to manifests (0.34.4): the other one is where a computer that has seen both keeps some too.
-            // The same manifest there, under Hugging Face's host, and as a list: named by its digest (Ollama keeps every manifest as a blob too), after one for Macs
+            // The same manifest there, under Hugging Face's host, and as a list: named by its digest (a current Ollama keeps every manifest as a blob too), after one for Macs
             bool current = Directory.Exists(Path.Combine(folder, "ollama", "manifests-v2"));
             var written = Directory.EnumerateFiles(Path.Combine(folder, "ollama", current ? "manifests-v2" : "manifests"), "latest", SearchOption.AllDirectories).Single();
             string Manifest(string root, params string[] name) { var to = Path.Combine([folder, "ollama", root, .. name]); Directory.CreateDirectory(Path.GetDirectoryName(to)!); return to; }
             File.Copy(written, Manifest(current ? "manifests" : "manifests-v2", "registry.ollama.ai", "library", "my-toy", "latest")); // in both: one model
             File.Copy(written, Manifest("manifests", "registry.ollama.ai", "library", "old-toy", "1b"));
             File.Copy(written, Manifest("manifests-v2", "hf.co", "bartowski", "Toy-GGUF", "Q8_0"));
+            var asBlob = Path.Combine(folder, "ollama", "blobs", "sha256-" + ollama[0].Digest);
+            if (!current && !File.Exists(asBlob)) File.Copy(written, asBlob);
             File.WriteAllText(Manifest("manifests-v2", "ollama.com", "someone", "listed", "latest"), $$"""
                 {"schemaVersion":2,"mediaType":"application/vnd.ollama.manifest.list.v2+json","manifests":[
                 {"mediaType":"application/vnd.docker.distribution.manifest.v2+json","runner":"mlx","format":"safetensors","digest":"sha256:{{new string('0', 64)}}"},
