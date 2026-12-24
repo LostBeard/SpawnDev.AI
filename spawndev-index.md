@@ -40,7 +40,6 @@ file, call github_lookup with its repo name (and optional path).
 - **SpawnDev.BlazorJS.WebTorrents** (LostBeard/SpawnDev.BlazorJS.WebTorrents) - WebTorrent peer to peer file sharing for Blazor WebAssembly
 - **SpawnDev.BlazorJS.WebWorkers** (LostBeard/SpawnDev.BlazorJS.WebWorkers) - Easily call Services in separate threads with WebWorkers and SharedWebWorkers. Run Blazor WASM in the ServiceWorker.
 - **SpawnDev.Codecs** (LostBeard/SpawnDev.Codecs) - Pure-.NET, ILGPU-accelerated, patent-clean audio, video, image and data codecs (Opus, VP8/9, AV1, FLAC, Vorbis). Runs on every ILGPU backend - CUDA, OpenCL, CPU, WebGPU, WebGL, Wasm. Desktop and Blazor WebAssembly.
-- **SpawnDev.com** (LostBeard/SpawnDev.com) - Issues repo for SpawnDev.com
 
 ## Apps and projects built with SpawnDev
 Real applications that use the SpawnDev libraries (and show off what they can do).
@@ -71,6 +70,7 @@ Real applications that use the SpawnDev libraries (and show off what they can do
 - **mono-wasm-aot-gsharedvt-recursion** (LostBeard/mono-wasm-aot-gsharedvt-recursion) - Repro: polymorphic recursion over struct type args makes Mono browser-wasm AOT (aot-instances / gsharedvt wrappers) take hours
 - **NanoFrameTest1** (LostBeard/NanoFrameTest1) - Blazor WebAssembly and nanoFramework fun with Freenove ESP32-S3-WROOM Camera Dev Board
 - **NugetWatch** (LostBeard/NugetWatch) - Tracks Nuget package stats over time using Nuget Web APIs.
+- **onnxruntime-web-conv-channels** (LostBeard/onnxruntime-web-conv-channels) - Minimal page: Conv on WebGPU reads the wrong input channels in onnxruntime-web 1.31.1 and earlier (6, 9, 15, ... channels)
 - **rendusa** (LostBeard/rendusa) - A WebGL based 3D image and video media player supporting 2D+Z input with on the fly conversion to anaglyph, stereo, 9 view lenticular, and more.
 - **SharedWebWorkerExample** (LostBeard/SharedWebWorkerExample) - Minimal SharedWebWorker exemple
 - **SimpleWebWorkersExample** (LostBeard/SimpleWebWorkersExample) - Simple Blazor WASM WebWorker example using SpawnDev.BlazorJS.WebWorkers 
@@ -184,7 +184,7 @@ Repo: https://github.com/LostBeard/BlockBenchSkinFixer - full README + CHANGELOG
 ## BrainSpawn
 Run, serve, train and share AI models on your own devices. One app, in a browser tab or on the desktop. C#, no Python.
 
-Run, serve, train and share AI models on your own devices. One app, in a browser tab or on the desktop.  > **Status: just started.** There is no chat yet. What exists is the app itself, in the browser and on the Windows desktop, and a > [device check](https://brain.spawndev.com/#/device) that shows what a phone, tablet, headset or PC can do for it. The plan is in [Plans/PLAN-BrainSpawn.md](Plans/PLAN-BrainSpawn.md).   - **In a browser:** [brain.spawndev.com](https://brain.spawndev.com). Nothing to install. - **Windows 10 and 11:** download [the installer](https://github.com/LostBeard/BrainSpaw...
+Run, serve, train and share AI models on your own devices. One app, in a browser tab or on the desktop.  > **Status: early preview.** You can chat with a few small models, in the browser or on the Windows desktop, and other programs can use the desktop's models. Assistants, the hive, > pictures and training are not there yet. The plan is in [Plans/PLAN-BrainSpawn.md](Plans/PLAN-BrainSpawn.md).   - **In a browser:** [brain.spawndev.com](https://brain.spawndev.com). Nothing to install. - **Windows 10 and 11:** download [the installer](https://github.com/LostBeard/BrainSpawn/releases/latest/downl...
 
 Repo: https://github.com/LostBeard/BrainSpawn - full README + CHANGELOG available via github_lookup.
 
@@ -257,6 +257,13 @@ Tracks Nuget package stats over time using Nuget Web APIs.
 - Blazor WASM web app that uses Nuget service Web APIs to occasionally query package stats for specified "Owners". - Data is saved to an IndexedDB so stats over time can be displayed to allow a better indication of interest. - Shows package downloads-per-day and version releases on an events-calendar similar to GitHub's [contributions in the last year](https://github.com/LostBeard#js-contribution-activity-description) table. - Add Nuget package owners to track their packages. (Defaults to mine: LostBeard)  - All data is stored in the browser. The only servers used are official `nuget.org` publ...
 
 Repo: https://github.com/LostBeard/NugetWatch - full README + CHANGELOG available via github_lookup.
+
+## onnxruntime-web-conv-channels
+Minimal page: Conv on WebGPU reads the wrong input channels in onnxruntime-web 1.31.1 and earlier (6, 9, 15, ... channels)
+
+`Conv` gives wrong results on WebGPU in `onnxruntime-web` 1.31.1 and earlier, without an error, when  - the number of input channels is a multiple of 3, but not of 4, and more than 3 (6, 9, 15, ... 99), and - the number of output channels is a multiple of 4, and - the kernel is larger than 1x1.  The same models are right on `wasm`. Only plain JavaScript and `onnxruntime-web` run on the page.  Live page: https://lostbeard.github.io/onnxruntime-web-conv-channels/ (needs WebGPU)  A real model with this problem is `Xenova/modnet`, background removal in Transformers.js, which has a `Conv` with 99 i...
+
+Repo: https://github.com/LostBeard/onnxruntime-web-conv-channels - full README + CHANGELOG available via github_lookup.
 
 ## rendusa
 A WebGL based 3D image and video media player supporting 2D+Z input with on the fly conversion to anaglyph, stereo, 9 view lenticular, and more.
@@ -521,11 +528,4 @@ Pure-.NET, ILGPU-accelerated, patent-clean audio, video, image and data codecs (
 **Image, video and audio codecs in C#, running on any GPU, in the browser or on the desktop.**  Every encoder and decoder is a chain of C# kernels that [SpawnDev.ILGPU](https://github.com/LostBeard/SpawnDev.ILGPU) compiles to WGSL, GLSL, WebAssembly, PTX, OpenCL C or SIMD CPU code. No native binaries. No server. Patent-clean formats only.   [Docs](Docs/README.md) | [What is verified](Docs/status.md) | [Changelog](CHANGELOG.md) | [Plans](Plans/)     SpawnDev.Codecs is a codec library for .NET where the codec work itself, from colour conversion to the entropy coder, runs on the accelerator you h...
 
 Repo: https://github.com/LostBeard/SpawnDev.Codecs - full README + CHANGELOG available via github_lookup.
-
-## SpawnDev.com
-Issues repo for SpawnDev.com
-
-Issues repo for [SpawnDev.com](https://www.spawndev.com/)  SpawnDev.com is a Blazor WebAssembly web desktop built to test and demonstrate web browser APIs.
-
-Repo: https://github.com/LostBeard/SpawnDev.com - full README + CHANGELOG available via github_lookup.
 
