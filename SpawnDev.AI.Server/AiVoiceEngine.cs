@@ -101,9 +101,9 @@ public sealed record AiSpeech(float[] Samples, int SampleRate, string Model, dou
 /// ⚠️ The vocoder is NOT on HuggingFace as a standalone file. The repo that looks right
 /// (<c>wetdog/vocos-mel-24khz-onnx</c>) holds the mel EXTRACTOR - the inverse direction - and the two files
 /// are 431 bytes apart in size, which is how the wrong one passes for the right one. The real vocoder ships
-/// only inside a sherpa-onnx release tarball, so it comes through the hub's source proxy, which can serve a
-/// single member out of a remote archive. A wrong vocoder does not throw; it renders noise. Hence the
-/// explicit size check.
+/// only inside a sherpa-onnx release tarball; the models host has it as a plain file
+/// (<see cref="ModelsHost.GetArchiveMemberUrl"/>). A wrong vocoder does not throw; it renders noise. Hence
+/// the explicit size check.
 /// </para>
 /// </remarks>
 public sealed partial class AiVoiceEngine : IDisposable
@@ -149,7 +149,8 @@ public sealed partial class AiVoiceEngine : IDisposable
     /// <summary>Friendly name reported back to callers.</summary>
     public string ModelName { get; set; } = "zipvoice-distill-int8";
 
-    /// <summary>Hub base URL, used for the source proxy that reaches inside the vocoder's archive.</summary>
+    /// <summary>Not used any more: the hub serves no files since 2026-12-15. The vocoder comes from <see cref="ModelsHost.BaseUrl"/>.</summary>
+    [Obsolete("The hub serves no files any more. The vocoder comes from ModelsHost.BaseUrl.")]
     public string HubBaseUrl { get; set; } = "https://hub.spawndev.com:44365";
 
     /// <summary>The sherpa-onnx release archive that contains the vocoder.</summary>
@@ -960,38 +961,18 @@ public sealed partial class AiVoiceEngine : IDisposable
                 .ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Load the vocoder out of the sherpa-onnx archive, via the hub's source proxy.
-    /// </summary>
-    /// <remarks>
-    /// ⚠️ Warmed first. A <c>.tar.bz2</c> cannot be seeked into, so the hub has to fetch the whole 634 MB
-    /// archive and decompress it from the start - minutes on first contact - and a request left waiting on
-    /// that is killed by the gateway in front of the hub, which reads as a broken server and is not one.
-    /// <c>/src/warm</c> returns immediately and reports progress, so the waiting happens BETWEEN requests
-    /// instead of inside one. Once warm, the member request is milliseconds.
-    /// </remarks>
+    /// <summary>Load the vocoder, a file of the sherpa-onnx archive, from the models host.</summary>
     private async Task<InferenceSession> LoadVocoderAsync(CancellationToken ct)
     {
-        var archive = Uri.EscapeDataString(VocoderArchiveUrl);
-        var member = Uri.EscapeDataString(VocoderMember);
-        var warmUrl = $"{HubBaseUrl}/src/warm?url={archive}&member={member}";
-
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        while (clock.Elapsed < TimeSpan.FromMinutes(30))
+        var url = ModelsHost.GetArchiveMemberUrl(VocoderArchiveUrl, VocoderMember);
+        if (_source is HubModelSource browser)
         {
-            using var res = await _http.GetAsync(warmUrl, ct).ConfigureAwait(false);
-            if (res.StatusCode == System.Net.HttpStatusCode.NotFound)
-                throw new Exception(
-                    "the hub has no /src/warm endpoint - it needs a build with SourceProxy deployed");
-            if (res.IsSuccessStatusCode && res.StatusCode != System.Net.HttpStatusCode.Accepted) break;
-            if (res.StatusCode != System.Net.HttpStatusCode.Accepted)
-                throw new Exception($"the hub could not cache the vocoder archive: {(int)res.StatusCode}");
-            OnLoadProgress?.Invoke("vocoder (hub caching archive)", 75);
-            await Task.Delay(TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
+            // Kept in the browser's storage like the other two graphs, and its bytes never enter the .NET heap.
+            var stream = await browser.OpenUrlAsync(url, "archive_" + VocoderMember.Replace('/', '_'), VocoderBytes, cancellationToken: ct).ConfigureAwait(false);
+            await using (stream)
+                return await InferenceSession.CreateFromOnnxStreamAsync(_accelerator, stream, ct: ct).ConfigureAwait(false);
         }
-
-        var memberUrl = $"{HubBaseUrl}/src?url={archive}&member={member}";
-        var bytes = await InferenceSession.DownloadBytesChunkedAsync(_http, memberUrl).ConfigureAwait(false);
+        var bytes = await InferenceSession.DownloadBytesChunkedAsync(_http, url).ConfigureAwait(false);
         if (bytes.Length != VocoderBytes)
             throw new Exception($"the vocoder is {bytes.Length} bytes, expected {VocoderBytes:N0}. A "
                               + "different file here does not fail loudly - it renders noise.");

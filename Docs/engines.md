@@ -3,7 +3,7 @@
 Everything in `SpawnDev.AI.Server` runs on one shared SpawnDev.ILGPU accelerator (CUDA, OpenCL or Velocity on the
 desktop, WebGPU in the browser). Each engine follows the same shape: one resident model of its kind, a load gate,
 `EnsureReadyAsync()` to load ahead of the first call, and `EvictAsync()` to free the GPU. Models stream through
-`IModelSource` (HTTP into OPFS in the browser, the hub on the desktop) unless noted.
+`IModelSource` (from models.spawndev.com: into OPFS in the browser, into the model folder on the desktop) unless noted.
 
 ## GPU residency
 

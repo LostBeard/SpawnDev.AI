@@ -13,7 +13,7 @@ using SpawnDev.ILGPU.ML;
 internal static class SpeechMergedChecks
 {
     private const string Fixture = "SpawnDev.AI.Demo/wwwroot/test-audio/librivox-public-domain.wav";
-    private const string KnownText = "All LibriVox recordings are in the public domain.";
+    internal const string KnownText = "All LibriVox recordings are in the public domain.";
 
     public static async Task<int> RunAsync(string[] args)
     {
@@ -69,7 +69,7 @@ internal static class SpeechMergedChecks
     }
 
     /// <summary>Word-level edit distance over the reference length (0 = perfect).</summary>
-    private static double WordErrorRate(string[] reference, string[] hypothesis)
+    internal static double WordErrorRate(string[] reference, string[] hypothesis)
     {
         var d = new int[reference.Length + 1, hypothesis.Length + 1];
         for (int i = 0; i <= reference.Length; i++) d[i, 0] = i;
@@ -80,9 +80,9 @@ internal static class SpeechMergedChecks
         return reference.Length == 0 ? 0 : (double)d[reference.Length, hypothesis.Length] / reference.Length;
     }
 
-    private static string Normalize(string s) => new string(s.ToLowerInvariant().Where(c => char.IsLetterOrDigit(c) || c == ' ').ToArray()).Trim();
+    internal static string Normalize(string s) => new string(s.ToLowerInvariant().Where(c => char.IsLetterOrDigit(c) || c == ' ').ToArray()).Trim();
 
-    private static string FindFixture()
+    internal static string FindFixture()
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {
@@ -93,7 +93,7 @@ internal static class SpeechMergedChecks
     }
 
     /// <summary>A 16-bit PCM mono WAV as floats in [-1, 1].</summary>
-    private static (float[] Samples, int Rate) ReadWav16(string path)
+    internal static (float[] Samples, int Rate) ReadWav16(string path)
     {
         var b = File.ReadAllBytes(path);
         if (b.Length < 44 || b[0] != (byte)'R' || b[8] != (byte)'W') throw new InvalidDataException("not a RIFF/WAVE file");

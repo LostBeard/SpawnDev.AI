@@ -9,6 +9,10 @@ What the browser hive member needed from the server (SpawnDev.AI.Hive itself is 
 
 Release gate: GATE
 
+- **Fixed: speaking in a cloned voice failed** ("the hub could not cache the vocoder archive: 410"), in every version since 2026-12-15: the vocoder came through a file proxy of our hub,
+  which was retired that day. It comes from models.spawndev.com now, and a browser keeps it in its storage like the other parts of the model (it was downloaded again at each load).
+  `AiVoiceEngine.HubBaseUrl` is obsolete and has no effect. The built-in voices were not affected. New `voice-test [cuda|opencl|cpu]`: a cloned voice says a sentence, and Whisper
+  must understand it.
 - `AiWorkerServerOptions.ServerTools` (default true). False leaves out `generate_image` and `github_lookup`, for apps that ask before they download:
   with them, "draw me a cat" loads the image model whatever model the user agreed to. Test: `ToolPlumbingTests.ServerToolsCanBeLeftOut`.
 - Ollama's own clients, checked with `ollama` 0.40.25 itself (`ollama-client-test [cpu|cuda|opencl] [path of ollama.exe]`): list, run, ps, show, stop, pull, rm.
