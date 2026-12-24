@@ -64,6 +64,15 @@ public interface IAiWorkerApi
     Task<ArrayBuffer> SpeakPcmAsync(string bodyJson, Action<string> onMeta, CancellationToken ct = default);
 
     /// <summary>
+    /// Draws a picture (<see cref="AiImageEngine"/>) and hands its pixels over, four bytes for each: the browser itself packs them into a file, with a canvas.
+    /// </summary>
+    /// <param name="bodyJson">An <see cref="AiImageRequest"/> as JSON: prompt, model, width, height, seed, steps.</param>
+    /// <param name="onTell">An <see cref="AiImageProgress"/> as JSON for each point it reaches, and at the end what was drawn: width, height, seed, model, inferenceMs.</param>
+    /// <param name="ct">Stops it.</param>
+    [return: WorkerTransfer(true)]
+    Task<ArrayBuffer> DrawAsync(string bodyJson, Action<string> onTell, CancellationToken ct = default);
+
+    /// <summary>
     /// Feed VAD with transferable float32 PCM. Meta JSON: <c>{ reset?, flush? }</c>.
     /// Returns the same JSON shape as <c>POST /api/vad</c>.
     /// </summary>
@@ -210,6 +219,20 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     /// <summary>Runs <see cref="ManagedBenchmark.Interop"/> in the worker. See IAiWorkerApi for why.</summary>
     public Task<double> BenchmarkInteropAsync(int iterations) =>
         Task.FromResult(ManagedBenchmark.Interop(iterations));
+
+    /// <inheritdoc/>
+    [return: WorkerTransfer(true)]
+    public async Task<ArrayBuffer> DrawAsync(string bodyJson, Action<string> onTell, CancellationToken ct = default)
+    {
+        await EnsureInitializedAsync().ConfigureAwait(false);
+        var wish = JsonSerializer.Deserialize<AiImageRequest>(bodyJson, Pictures) ?? throw new ArgumentException("There is nothing to draw.");
+        var made = await _images!.GenerateAsync(wish with { Progress = p => onTell(JsonSerializer.Serialize(p, Pictures)) }, ct).ConfigureAwait(false);
+        onTell(JsonSerializer.Serialize(new { made.Width, made.Height, made.Seed, made.Model, made.InferenceMs }, Pictures));
+        using var pixels = new Uint8Array(made.Rgba);
+        return pixels.Buffer;
+    }
+
+    internal static readonly JsonSerializerOptions Pictures = new(JsonSerializerDefaults.Web);
 
     /// <inheritdoc/>
     [return: WorkerTransfer(true)]
@@ -496,7 +519,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
                 BudgetBytes = BrowserVramBudgetBytes,
                 Log = msg => Console.WriteLine(msg),   // its own lines, evictions included ("dropped ...")
             };
-            _residency.Register("image", () => _images!.IsLoaded, () => 2_600L * 1024 * 1024,
+            _residency.Register("image", () => _images!.IsLoaded, () => _images!.NeededBytes,
                 async () => { await _images!.EvictAsync().ConfigureAwait(false); return true; });
             _residency.Register("chat", () => _registry!.IsLoaded, () => 1_400L * 1024 * 1024,
                 async () => { await _registry!.EvictAsync().ConfigureAwait(false); return true; });
@@ -533,7 +556,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             };
             _images.OnLoadProgress = (stage, pct) =>
             {
-                _progress.ReportStage(_images.DefaultModel, stage, pct);
+                _progress.ReportStage(_images.LoadingModel, stage, pct);
                 Console.WriteLine($"[AiImageEngine] {stage} {pct}%");
             };
 

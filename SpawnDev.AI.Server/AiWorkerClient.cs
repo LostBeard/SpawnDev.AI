@@ -189,6 +189,27 @@ public sealed class AiWorkerClient : IAiFrameChannel
                 doc.RootElement.TryGetProperty("label", out var l) ? l.GetString() : null);
     }
 
+    /// <summary>
+    /// Draws a picture in the worker. The pixels come as they are, four bytes for each, and never enter .NET on this side; the caller disposes them.
+    /// </summary>
+    /// <exception cref="OperationCanceledException">It was stopped with <paramref name="ct"/>.</exception>
+    public async Task<(ArrayBuffer Rgba, int Width, int Height, int Seed, string Model, double InferenceMs)> DrawAsync(AiImageRequest request, CancellationToken ct = default)
+    {
+        if (_worker == null) await InitAsync();
+        var body = JsonSerializer.Serialize(request, AiWorkerServer.Pictures);
+        var made = default(JsonElement);
+        Action<string> hear = told =>
+        {
+            var said = JsonDocument.Parse(told).RootElement;
+            if (said.TryGetProperty("stage", out _)) request.Progress?.Invoke(said.Deserialize<AiImageProgress>(AiWorkerServer.Pictures));
+            else made = said;
+        };
+        ArrayBuffer pixels;
+        try { pixels = await _worker!.Run<IAiWorkerApi, ArrayBuffer>(s => s.DrawAsync(body, hear, ct)); }
+        catch (Exception) when (ct.IsCancellationRequested) { throw new OperationCanceledException(ct); }
+        return (pixels, made.GetProperty("width").GetInt32(), made.GetProperty("height").GetInt32(), made.GetProperty("seed").GetInt32(), made.GetProperty("model").GetString()!, made.GetProperty("inferenceMs").GetDouble());
+    }
+
     /// <summary>List the worker's image models: (defaultName, [(name, note)]).</summary>
     public async Task<(string Default, List<(string Name, string Note)> Models)> ListImageModelsAsync()
     {

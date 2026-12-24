@@ -189,13 +189,21 @@ public sealed partial class AiApiRouter
         string? model = GetString(req, "model");
         int n = Math.Clamp(GetInt(req, "n") ?? 1, 1, 4);
         int? seed = GetInt(req, "seed");
+        var size = GetString(req, "size");
+        int? width = null, height = null;
+        if (size is { Length: > 0 } and not "auto")
+        {
+            if (size.Split('x') is not [var w, var h] || !int.TryParse(w, out var wide) || !int.TryParse(h, out var high)) { await OpenAiError(t, $"'size' has to be like 512x512, or auto, and is '{size}'", 400); return; }
+            (width, height) = (wide, high);
+        }
 
         var data = new List<object>();
         for (int i = 0; i < n; i++)
         {
             AiGeneratedImage img;
-            try { img = await Images!.GenerateAsync(prompt, model, seed is int s ? s + i : null, ct: t.Aborted); }
+            try { img = await Images!.GenerateAsync(new AiImageRequest(prompt) { Model = model, Seed = seed is int s ? s + i : null, Width = width, Height = height }, t.Aborted); }
             catch (FileNotFoundException ex) { await OpenAiError(t, ex.Message, 404); return; }
+            catch (ArgumentException ex) { await OpenAiError(t, ex.Message, 400); return; }
             var png = PngEncoder.EncodeRgba(img.Rgba, img.Width, img.Height);
             data.Add(new { b64_json = Convert.ToBase64String(png), revised_prompt = prompt, seed = img.Seed });
         }
