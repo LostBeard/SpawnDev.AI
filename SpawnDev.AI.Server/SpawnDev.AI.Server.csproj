@@ -43,7 +43,7 @@
 		     SpawnDev.ILGPU >= 5.3.5), so an ILGPU fix released after the ML package reaches the server and the
 		     demo only through this line. Keep it at the newest ILGPU. -->
 		<PackageReference Include="SpawnDev.ILGPU" Version="5.4.96" />
-		<PackageReference Include="SpawnDev.SpawnJS.WebWorkers" Version="2.2.9" />
+		<PackageReference Include="SpawnDev.SpawnJS.WebWorkers" Version="2.2.10" />
 	</ItemGroup>
 
 </Project>

@@ -210,15 +210,16 @@ internal static class HiveFailoverChecks
 
         // ---- (f) the TRUE crash: peer A in its own process, killed by PID mid-stream
         if (process)
-            failures += await ProcessCrashAsync(crypto, peerB, model, which, port, count, countOptions, crashAfter, refBody, reference, Check);
+            await ProcessCrashAsync(crypto, peerB, model, which, port, count, countOptions, crashAfter, refBody, reference, Check);
         else Console.WriteLine("  (f) skipped (--no-process): the true-crash check did not run");
 
         Console.WriteLine($"RESULTS: Failed: {failures} in {clock.Elapsed.TotalSeconds:F0} s");
         return failures;
     }
 
-    /// <summary>(f): A in its own process over a loopback tracker, killed by PID mid-stream; B in this process. Returns 0 (failures go through Check).</summary>
-    private static async Task<int> ProcessCrashAsync(IPortableCrypto crypto, ServingPeer peerB, string model, string which, int port,
+    /// <summary>(f): A in its own process over a loopback tracker, killed by PID mid-stream; B in this process. Failures go through Check: until 2026-12-23 they were lost
+    /// (<c>failures += await</c> reads the count before the await and writes it back after).</summary>
+    private static async Task ProcessCrashAsync(IPortableCrypto crypto, ServingPeer peerB, string model, string which, int port,
         AiChatMessage[] messages, AiGenerationOptions options, int crashAfter, string? refBody, (string Text, string Done, int Eval) reference, Action<bool, string> Check)
     {
         string trackerUrl = $"ws://localhost:{port}/announce";
@@ -322,7 +323,6 @@ internal static class HiveFailoverChecks
             await app.DisposeAsync();
             try { Directory.Delete(dir, recursive: true); } catch { }
         }
-        return 0;
     }
 
     /// <summary>`hive-failover-peer tracker dir hiveHex rootHex model which parentPid`: the serving peer of (f), in its own process, waiting to be killed.</summary>
