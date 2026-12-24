@@ -35,6 +35,8 @@ Notable changes per release. Stable from 1.1.0.
   first, and a request that comes at that moment loads the model again, as for hearing. The same for `AiVadEngine`, `AiFaceEngine`, `AiSpeakerEngine` and `AiTurnEngine`, which only an
   application evicts, and for a load that replaces a model. Gated by `voice-test` and `voice-pull-test`. (Found by Worf)
 - New package: `SpawnDev.AI.Hive`, SpawnDev.AI as a peer of a SpawnDev.Hive (Docs/hive.md), with the version of SpawnDev.AI.Server. On Hive 0.3.10, Swarm 0.3.16 and RTC 2.5.20.
+- `BrowserHiveMember.SaveEnrollmentAsync` with a trust state, for a browser that a co-owner let in: without it, its first start was refused. Fixed: a browser that had been in another hive did not start in the
+  new one, because the old hive's trust state was still there. (Found by Seven)
 - `AiVoiceEngine.Kokoro`: the Kokoro voice model with its 28 English voices as one download (340 MB) and one deletion. `HubModelOption.Speaks` marks a model that speaks, which no list
   offers to be asked. Gated by `voice-pull-test`.
 - Fixed: a model of several files counted as installed when its main file was there: one of the others that was missing was never fetched again, and the size was that of the main file.

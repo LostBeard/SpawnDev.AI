@@ -120,14 +120,29 @@ public sealed class BrowserHiveMember : IAsyncDisposable
 
     /// <summary>
     /// Keeps what the owner handed this device when it was enrolled (the hive's root key and id, the signed registry, the tracker), for every tab and later
-    /// start. A newer registry the member adopts later replaces the kept one (<see cref="HiveMemberOptions.KeepRegistry"/>).
+    /// start. A newer registry the member adopts later replaces the kept one (<see cref="HiveMemberOptions.KeepRegistry"/>). For a registry that the hive's root
+    /// itself signed: what a co-owner signed can only be verified with the trust state (the other overload). A trust state kept from an earlier enrollment is
+    /// removed: it may belong to another hive, and the member would refuse to start with it. Dispose a running member before: it keeps saving what it knows.
     /// </summary>
-    public async Task SaveEnrollmentAsync(byte[] rootPublicKey, byte[] hiveId, byte[] registry, string trackerUrl)
+    public Task SaveEnrollmentAsync(byte[] rootPublicKey, byte[] hiveId, byte[] registry, string trackerUrl)
+        => SaveAsync(rootPublicKey, hiveId, registry, trackerUrl, null);
+
+    /// <summary>
+    /// Keeps what a device got that was let in with a pairing, also by a co-owner: <paramref name="trustState"/> is <c>ExportTrustState()</c> of the verifier that
+    /// Swarm's <c>PairingGuest.JoinAsync</c> returned. Without it the first start would refuse a co-owner's registry, which the root key alone does not verify.
+    /// </summary>
+    public Task SaveEnrollmentAsync(byte[] rootPublicKey, byte[] hiveId, byte[] registry, string trackerUrl, byte[] trustState)
+        => SaveAsync(rootPublicKey, hiveId, registry, trackerUrl, trustState ?? throw new ArgumentNullException(nameof(trustState)));
+
+    private async Task SaveAsync(byte[] rootPublicKey, byte[] hiveId, byte[] registry, string trackerUrl, byte[]? trustState)
     {
+        // First, so that an enrollment that ends in the middle never leaves another hive's
+        await _store.DeleteAsync(TrustName).ConfigureAwait(false);
         await _store.PutAsync(RootName, rootPublicKey).ConfigureAwait(false);
         await _store.PutAsync(HiveIdName, hiveId).ConfigureAwait(false);
         await _store.PutAsync(RegistryName, registry).ConfigureAwait(false);
         await _store.PutAsync(TrackerName, System.Text.Encoding.UTF8.GetBytes(trackerUrl)).ConfigureAwait(false);
+        if (trustState != null) await _store.PutAsync(TrustName, trustState).ConfigureAwait(false);
     }
 
     /// <summary>Joins the leader election (once). The membership starts in this tab when it gets the lock.</summary>

@@ -63,6 +63,8 @@ public static class HiveTabAgent
             {
                 // The first tab of this origin enrolls the device: the owner (the gate) signs a registry with it, and every tab after finds it kept.
                 var e = await PostJsonAsync(http, "/hive-gate/b/enroll", new { devicePublicKey = keyB64, tab });
+                // What a browser has that was in another hive before: enrolling has to remove it, or the member does not start
+                await member.Store.PutAsync(BrowserHiveMember.TrustName, new byte[] { 1, 2, 3 });
                 await member.SaveEnrollmentAsync(Convert.FromBase64String(e["root"]!.GetValue<string>()), Convert.FromBase64String(e["hiveId"]!.GetValue<string>()),
                     Convert.FromBase64String(e["registry"]!.GetValue<string>()), e["trackerUrl"]!.GetValue<string>());
                 Log("enrolled; membership kept in IndexedDB");
