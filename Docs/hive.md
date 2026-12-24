@@ -12,8 +12,8 @@ Design history and every finding: [`Plans/hive-m1-managed-residency.md`](../Plan
 | Piece | Where | Packaged |
 |---|---|---|
 | Managed residency: `ModelRegistry` on SpawnDev.ILGPU.ML's `ModelResidency`, the Load / Pin / Unload / Drain directives, a per-device budget, assignment state, planner telemetry | SpawnDev.AI.Server | yes (1.5.5) |
-| The `/ai/hive/*` routes: GET `state` (`?cached=0`), `canfit`; POST `load`, `pin`, `unpin`, `unload`, `drain`, `resume`, `budget`, `expect` | SpawnDev.AI.Server (`AiApiRouter`) | yes (`expect`, `{ "id" }` bodies and `cached=0` are after 1.5.5, unreleased) |
-| The peer wire: `HiveAiClient`, `HiveAiServerTransport`, `HiveAiServerHost`, `AiFrameRelay`, `IAiFrameChannel` | SpawnDev.AI.Server | yes (relay and channel unreleased) |
+| The `/ai/hive/*` routes: GET `state` (`?cached=0`), `canfit`; POST `load`, `pin`, `unpin`, `unload`, `drain`, `resume`, `budget`, `expect` | SpawnDev.AI.Server (`AiApiRouter`) | yes (`expect`, `{ "id" }` bodies and `cached=0`: 1.5.6+) |
+| The peer wire: `HiveAiClient`, `HiveAiServerTransport`, `HiveAiServerHost`, `AiFrameRelay`, `IAiFrameChannel` | SpawnDev.AI.Server | yes (relay and channel: 1.5.6+) |
 | The protocol types: `HiveAiWire`, `AiWireFrame` headers, `resume_final_message`, `AiChat.Adapter` | SpawnDev.AI | yes (1.5.1) |
 | The hive peer itself: `SpawnDevAiHiveHost` (desktop), `SpawnDevAiWorkerHiveHost` + `BrowserHiveMember` (browser), `HiveSwarmBinding`, `HiveChatRouter`, `HiveLoopback`, `HiveHostMapping`, `HiveBrowserStore` | SpawnDev.AI.Hive | **no**: the only project that references SpawnDev.Hive / Swarm, so the packages carry no hive dependency |
 | Every hive gate | SpawnDev.AI.Hive.Gate | no |

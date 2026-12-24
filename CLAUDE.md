@@ -93,6 +93,7 @@ does not.
 (delete bin/obj of SpawnDev.AI, .Server, .ServerHost, .Demo, .TestRunner after any SpawnDev.ILGPU.ML version change)
 dotnet run --project SpawnDev.AI.TestRunner -c Release -- --heavy --verbose      89 tests incl. browser DecodeRate
 dotnet run --project SpawnDev.AI.ServerHost -c Release -- pass-test               PassObserver, 15 checks
+dotnet run --project SpawnDev.AI.ServerHost -c Release -- voice-test cuda         a cloned voice speaks and Whisper understands it
 dotnet run --project SpawnDev.AI.ServerHost -c Release -- lora-test cuda          LoRA adapters, 10 checks (9/10 since ML 5.8.7: syn-30 near-tie, below)
 CHATBENCH_GREEDY_OUT=out.json dotnet run --project SpawnDev.AI.ServerHost -c Release -- chat-bench qwen3:1.7b-q8_0 cuda 0
                                                                                    (and contextWords 1300) decode rate + greedy text

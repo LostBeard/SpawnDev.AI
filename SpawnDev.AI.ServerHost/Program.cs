@@ -55,6 +55,11 @@ if (args.Length > 0 && args[0] == "pass-test")
 // Gate: `warm-test [modelA] [modelB] [cuda|opencl|cpu]` - AiChatEngine.EnsureReadyAsync warms what is resident now, not a remembered name (WarmChecks.cs).
 // Gate: `speech-merged-test [cuda|opencl|cpu]` - AiSpeechEngine loads Whisper's MERGED decoder and transcribes exactly what the
 // two-file pair does (SpeechMergedChecks.cs).
+if (args.Length > 0 && args[0] == "voice-test")
+{
+    Environment.ExitCode = await VoiceChecks.RunAsync(args);
+    return;
+}
 if (args.Length > 0 && args[0] == "speech-merged-test")
 {
     Environment.ExitCode = await SpeechMergedChecks.RunAsync(args);
@@ -184,6 +189,8 @@ if (args.Length > 0 && args[0] == "probe-github-tool")
 }
 
 // Accelerator: CUDA > OpenCL > CPU (desktop host; the browser host uses WebGPU).
+// CUDA kernels compiled in an earlier start are read from disk (SpawnDev.ILGPU's docs: precompiled-shaders.md, "Desktop CUDA").
+SpawnDev.ILGPU.CudaKernelStore.Enabled = true;
 var context = SpawnDev.ILGPU.ML.MLContext.Create().ToContext();
 Accelerator accelerator =
     context.Devices.FirstOrDefault(d => d.AcceleratorType == AcceleratorType.Cuda)?.CreateAccelerator(context)

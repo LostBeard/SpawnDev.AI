@@ -42,7 +42,8 @@ internal static class OllamaClientChecks
         ]);
         await using var registry = new ModelRegistry(provider, accelerator, 8192) { ContextLengthFor = name => name == Toy ? 1024 : 0 };
         AiChatPass? pass = null;
-        var engine = new AiChatEngine(registry) { PassObserver = p => pass = p, PerfLog = Console.WriteLine };
+        int silence = 0;   // ms between the last word and the end of the answer
+        var engine = new AiChatEngine(registry) { PassObserver = p => { pass = p; if (silence > 0) Thread.Sleep(silence); }, PerfLog = Console.WriteLine };
         var router = new AiApiRouter(engine);
 
         var builder = WebApplication.CreateSlimBuilder();
@@ -209,6 +210,8 @@ internal static class OllamaClientChecks
         engine.MaxOutputTokens = 1024;
 
         // A sign of life while nothing else is written: a long prompt takes minutes on a weak chip, and Claude Code gives up a silent stream after 5 (PulsingTransport).
+        // The silence is made here: a fast chip answers with this model without a gap of 20 ms (RTX 4070).
+        silence = 150;
         foreach (var (path, sign) in new[] { ("/v1/messages", "event: ping\ndata: {\"type\":\"ping\"}"), ("/v1/chat/completions", ": still working") })
         {
             async Task<string[]> Stream(double seconds)
@@ -226,6 +229,7 @@ internal static class OllamaClientChecks
             Check(!never.Contains(sign), $"{path}: none when they are turned off");
         }
         router.StreamPulse = TimeSpan.FromSeconds(10);
+        silence = 0;
 
         // A program that passes tools and asks for a stream gets one. It was a JSON body, of which OpenAI's own library (2.15.0) reads nothing: no text, no call, no error.
         // The call itself needs a model that can make one; here is what surrounds it. The token counts come when they are asked for, as that library always does.

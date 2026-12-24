@@ -12,11 +12,22 @@ Notable changes per release. Stable from 1.1.0.
     whose models run in a worker. The worker also takes `/api/pull` and `/api/delete` now: a page can download ahead of a chat.
 - `LocalModelProvider.Fresh` 0 looks every time, also within one tick of the clock.
 
-## Unreleased (SpawnDev.AI.Server, on master after 1.5.5)
+## SpawnDev.AI.Server 1.5.6 + SpawnDev.AI 1.5.2 - 2026-12-23 - Ollama's own clients, Claude Code, the models of other programs
 
 What the browser hive member needed from the server (SpawnDev.AI.Hive itself is not packaged). Gated by `hive-browser-unit` 27/27,
-`hive-browser-test` 13/13 and `hive-m1-test` 14/14 (2026-12-02, Swarm 0.3.10 / Hive 0.3.5); NOT yet through the full release gate above.
+`hive-browser-test` 13/13 and `hive-m1-test` 14/14 (2026-12-02, Swarm 0.3.10 / Hive 0.3.5).
 
+Release gate (RTX 4070, code b83f7d8, clean build, SpawnDev.ILGPU 5.4.96 / SpawnDev.ILGPU.ML 5.8.83): heavy browser suite 92 / 0 / 0; `hive-test` 96/96, `hive-transport-test` 42/42,
+`resume-test` 63/63, `ollama-client-test` 56/56 and `local-models-test` 24/24 (with Ollama 0.34.4), `pass-test` 15/15, `warm-test` 4/4, `speech-merged-test` 6/6, `voice-test` 2/2,
+`face-test` 14/14, `memory-test` 9/9, `lora-test` 9/10 (the documented syn-30 near-tie of the session engine); the hive gates: `hive-m1-test` 14/14, `hive-m2-test` 26/26 x2,
+`hive-swarm-test` 53/53, `hive-failover-test` 20/20, `hive-browser-test` 13/13; all eight tests without a model. Greedy answers of qwen3 1.7B (short and 1,600-token prompt), qwen3 8B,
+llama3.1 8B (1,600 tokens) and a LoRA adapter are identical to those of ILGPU 5.4.69 / ML 5.8.62, at the same speed (1.7B: 185 tokens a second, 8B: 71;
+measured on e1266ab, after which only the voices changed).
+
+- **Fixed: speaking in a cloned voice failed** ("the hub could not cache the vocoder archive: 410"), in every version since 2026-12-15: before it loaded the vocoder, the server asked our hub to unpack
+  it, and the hub stopped doing that on that day. It comes straight from models.spawndev.com now, and a browser keeps it in its storage like the other parts of the model (it was downloaded again at each load).
+  `AiVoiceEngine.HubBaseUrl` is obsolete and has no effect. The built-in voices were not affected. New `voice-test [cuda|opencl|cpu]`: a cloned voice says a sentence, and Whisper
+  must understand it.
 - `AiWorkerServerOptions.ServerTools` (default true). False leaves out `generate_image` and `github_lookup`, for apps that ask before they download:
   with them, "draw me a cat" loads the image model whatever model the user agreed to. Test: `ToolPlumbingTests.ServerToolsCanBeLeftOut`.
 - Ollama's own clients, checked with `ollama` 0.40.25 itself (`ollama-client-test [cpu|cuda|opencl] [path of ollama.exe]`): list, run, ps, show, stop, pull, rm.
@@ -55,6 +66,8 @@ What the browser hive member needed from the server (SpawnDev.AI.Hive itself is 
   Qwen3 0.6B holds 979 MB with 2,048 tokens, 1,214 MB with 4,096 and 1,684 MB with 8,192, at the same speed (GeForce 940MX, CUDA). `/api/ps` says the real length.
 - `AiChatEngine.DefaultOutputTokens` (512, as before): how long an answer gets when the request sets no limit. `num_predict` -1 and -2 ("until it is done") now
   go to the server's own cap; they were taken for "no limit given" and ended at 512.
+- Tests: `hive-failover-test` printed the failures of its last part (a peer that really crashes) and did not count them, so that part could not fail.
+- ServerHost: CUDA kernels compiled in an earlier start are read from disk (`CudaKernelStore`, SpawnDev.ILGPU 5.4.96).
 - `/ai/hive/*`: `{ "id": assignment id }` bodies for load / pin / unpin / unload (400 `not_an_assignment_id` for an unknown one),
   POST `/ai/hive/expect { ids, end }` (announce a Load before it is acknowledged, so a request routed in the gap waits instead of a 409),
   GET `/ai/hive/state?cached=0` (in-memory only, for a poll).
