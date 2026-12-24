@@ -500,7 +500,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
                 async () => { await _images!.EvictAsync().ConfigureAwait(false); return true; });
             _residency.Register("chat", () => _registry!.IsLoaded, () => 1_400L * 1024 * 1024,
                 async () => { await _registry!.EvictAsync().ConfigureAwait(false); return true; });
-            _residency.Register("speech", () => _speech!.IsLoaded, () => 200L * 1024 * 1024,
+            _residency.Register("speech", () => _speech!.IsLoaded, () => _speech!.NeededBytes,
                 async () => { await _speech!.EvictAsync().ConfigureAwait(false); return true; });
             _residency.Register("voice", () => _voice!.IsLoaded, () => 450L * 1024 * 1024,
                 async () => { await _voice!.EvictAsync().ConfigureAwait(false); return true; });

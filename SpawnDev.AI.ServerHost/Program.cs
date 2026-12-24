@@ -331,7 +331,7 @@ else
 }
 residency.Register("image", () => images.IsLoaded, () => 2_600L * 1024 * 1024,
     async () => { await images.EvictAsync(); return true; });
-residency.Register("speech", () => speech.IsLoaded, () => 200L * 1024 * 1024,
+residency.Register("speech", () => speech.IsLoaded, () => speech.NeededBytes,
     async () => { await speech.EvictAsync(); return true; });
 // ⚠️ 800 MB, not 450: the voice kind can hold BOTH models at once - Kokoro (~326 MB, the default,
 // loaded for any ordinary reply) and ZipVoice (~450 MB, loaded only if a cloned voice is picked).

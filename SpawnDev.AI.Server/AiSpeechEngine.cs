@@ -176,6 +176,12 @@ public sealed class AiSpeechEngine : IDisposable
     /// </summary>
     public bool HalfWeights { get; set; }
 
+    /// <summary>
+    /// Device memory a host has to make room for before this engine loads. Measured: whisper-tiny holds 485 MB when loaded and 490 at most (GeForce 940MX on CUDA and HD Graphics 620 on
+    /// OpenCL, 12 s of speech), Parakeet TDT 0.6B 3,012 MiB, or 2,012 with <see cref="HalfWeights"/>. A larger Whisper takes more than this says.
+    /// </summary>
+    public long NeededBytes => EffectiveFamily == SpeechModelFamily.ParakeetTdt ? (HalfWeights ? 2_012L : 3_012L) << 20 : 500_000_000;
+
     /// <summary>Reports load progress as (stage, percent).</summary>
     public Action<string, int>? OnLoadProgress { get; set; }
 
