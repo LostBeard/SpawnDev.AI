@@ -38,8 +38,6 @@ file, call github_lookup with its repo name (and optional path).
 - **SpawnDev.BlazorJS.TransformersJS.DepthAnythingV2** (LostBeard/SpawnDev.BlazorJS.TransformersJS.DepthAnythingV2) - Add depth estimation to your Blazor WebAssembly project with Transformers.js and Depth Anything V2 Small for Blazor WebAssembly. Includes fp16 and fp32 models. 
 - **SpawnDev.BlazorJS.VisNetwork** (LostBeard/SpawnDev.BlazorJS.VisNetwork) - VisNetwork in Blazor WebAssembly
 - **SpawnDev.BlazorJS.WebTorrents** (LostBeard/SpawnDev.BlazorJS.WebTorrents) - WebTorrent peer to peer file sharing for Blazor WebAssembly
-- **SpawnDev.BlazorJS.WebWorkers** (LostBeard/SpawnDev.BlazorJS.WebWorkers) - Easily call Services in separate threads with WebWorkers and SharedWebWorkers. Run Blazor WASM in the ServiceWorker.
-- **SpawnDev.Codecs** (LostBeard/SpawnDev.Codecs) - Pure-.NET, ILGPU-accelerated, patent-clean audio, video, image and data codecs (Opus, VP8/9, AV1, FLAC, Vorbis). Runs on every ILGPU backend - CUDA, OpenCL, CPU, WebGPU, WebGL, Wasm. Desktop and Blazor WebAssembly.
 
 ## Apps and projects built with SpawnDev
 Real applications that use the SpawnDev libraries (and show off what they can do).
@@ -72,6 +70,8 @@ Real applications that use the SpawnDev libraries (and show off what they can do
 - **NugetWatch** (LostBeard/NugetWatch) - Tracks Nuget package stats over time using Nuget Web APIs.
 - **onnxruntime-web-conv-channels** (LostBeard/onnxruntime-web-conv-channels) - Minimal page: Conv on WebGPU reads the wrong input channels in onnxruntime-web 1.31.1 and earlier (6, 9, 15, ... channels)
 - **rendusa** (LostBeard/rendusa) - A WebGL based 3D image and video media player supporting 2D+Z input with on the fly conversion to anaglyph, stereo, 9 view lenticular, and more.
+- **safari-opfs-leftover-files** (LostBeard/safari-opfs-leftover-files) - Safari leaves a temporary file on the disk for every file written with createWritable() (WebKit bug 337393). Test page, and a measurement on a Mac
+- **safari-opfs-view-write** (LostBeard/safari-opfs-view-write) - Safari writes the whole ArrayBuffer under a typed array or DataView to a file (OPFS, FileSystemWritableFileStream). Test page
 - **SharedWebWorkerExample** (LostBeard/SharedWebWorkerExample) - Minimal SharedWebWorker exemple
 - **SimpleWebWorkersExample** (LostBeard/SimpleWebWorkersExample) - Simple Blazor WASM WebWorker example using SpawnDev.BlazorJS.WebWorkers 
 
@@ -271,6 +271,20 @@ A WebGL based 3D image and video media player supporting 2D+Z input with on the 
 Open Source 3D Media Player   Rendusa is primarily designed as a module for Drupal 7, but that is not  required. The easiest way to get started is to install Rendusa into a  working Drupal 7 installation. FFmpeg is required on your Drupal server. This may be changed in the future but currently allows useful features.  jQuery Update module for Drupal is also required.  To upload goto yoursite.com/?q=rendusa/media/upload To view goto   yoursite.com/?q=rendusa/media/all   * Rendusa's primary design goal was to play lists of 2D+Z videos and images  in various 3D output formats to support a larger ...
 
 Repo: https://github.com/LostBeard/rendusa - full README + CHANGELOG available via github_lookup.
+
+## safari-opfs-leftover-files
+Safari leaves a temporary file on the disk for every file written with createWritable() (WebKit bug 337393). Test page, and a measurement on a Mac
+
+**[Test page](https://lostbeard.github.io/safari-opfs-leftover-files/)** for [WebKit bug 337393](https://bugs.webkit.org/show_bug.cgi?id=337393). It only does the writing: a page cannot see the leftover files, so look at the disk before and after. **Each run with `createWritable()` can cost you the size of the file, and nothing on the page gives it back.**  ```js const root = await navigator.storage.getDirectory() const handle = await root.getFileHandle('test', { create: true }) const stream = await handle.createWritable() await stream.write(new Uint8Array(200_000_000)) await stream.close()   ...
+
+Repo: https://github.com/LostBeard/safari-opfs-leftover-files - full README + CHANGELOG available via github_lookup.
+
+## safari-opfs-view-write
+Safari writes the whole ArrayBuffer under a typed array or DataView to a file (OPFS, FileSystemWritableFileStream). Test page
+
+**[Run the test](https://lostbeard.github.io/safari-opfs-view-write/)** (about a second, no library, nothing is sent anywhere)  A typed array or a `DataView` can cover a part of its buffer. `write(view)` has to write that part. Safari writes the whole buffer, from its first byte:  ```js const bytes = new Uint8Array(1000).map((_, i) => i % 251)  const root = await navigator.storage.getDirectory() const handle = await root.getFileHandle('test', { create: true }) const stream = await handle.createWritable() await stream.write(bytes.subarray(100, 300)) await stream.close()  const file = await hand...
+
+Repo: https://github.com/LostBeard/safari-opfs-view-write - full README + CHANGELOG available via github_lookup.
 
 ## SharedWebWorkerExample
 Minimal SharedWebWorker exemple
@@ -514,18 +528,4 @@ WebTorrent peer to peer file sharing for Blazor WebAssembly
 **SpawnDev.BlazorJS.WebTorrents** brings the amazing [WebTorrent](https://github.com/webtorrent/webtorrent) library to Blazor WebAssembly.  [WebTorrent](https://github.com/webtorrent/webtorrent) is a streaming torrent client for node.js and the browser. YEP, THAT'S RIGHT. THE BROWSER. It's written completely in JavaScript – the language of the web – so the same code works in both runtimes.   - 🚀 **Streaming torrents** in your Blazor WebAssembly applications - 📦 **Full WebTorrent API** access through strongly-typed C# wrappers - 🎬 **Stream video and audio** directly from torrents - 📁 **Down...
 
 Repo: https://github.com/LostBeard/SpawnDev.BlazorJS.WebTorrents - full README + CHANGELOG available via github_lookup.
-
-## SpawnDev.BlazorJS.WebWorkers
-Easily call Services in separate threads with WebWorkers and SharedWebWorkers. Run Blazor WASM in the ServiceWorker.
-
-> SpawnDev libraries are built and maintained by the SpawnDev development team, which uses AI agents in its daily work.  - Call services in separate threads with WebWorkers and SharedWebWorkers  - Call services in other Windows - Add and remove services at runtime ([Runtime Services](#runtime-services)) - Supports keyed services - Create a new instance of a class and add it as a runtime service using a `new` expression - [TaskPool](#webworkerservicetaskpool) support via WebWorkers - Component's can call their own private static methods in background threads (supports service injection) - Suppo...
-
-Repo: https://github.com/LostBeard/SpawnDev.BlazorJS.WebWorkers - full README + CHANGELOG available via github_lookup.
-
-## SpawnDev.Codecs
-Pure-.NET, ILGPU-accelerated, patent-clean audio, video, image and data codecs (Opus, VP8/9, AV1, FLAC, Vorbis). Runs on every ILGPU backend - CUDA, OpenCL, CPU, WebGPU, WebGL, Wasm. Desktop and Blazor WebAssembly.
-
-**Image, video and audio codecs in C#, running on any GPU, in the browser or on the desktop.**  Every encoder and decoder is a chain of C# kernels that [SpawnDev.ILGPU](https://github.com/LostBeard/SpawnDev.ILGPU) compiles to WGSL, GLSL, WebAssembly, PTX, OpenCL C or SIMD CPU code. No native binaries. No server. Patent-clean formats only.   [Docs](Docs/README.md) | [What is verified](Docs/status.md) | [Changelog](CHANGELOG.md) | [Plans](Plans/)     SpawnDev.Codecs is a codec library for .NET where the codec work itself, from colour conversion to the entropy coder, runs on the accelerator you h...
-
-Repo: https://github.com/LostBeard/SpawnDev.Codecs - full README + CHANGELOG available via github_lookup.
 
