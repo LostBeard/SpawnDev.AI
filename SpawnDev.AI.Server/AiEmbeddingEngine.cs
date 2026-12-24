@@ -35,7 +35,7 @@ public sealed class AiEmbeddingEngine
     private readonly IReadOnlyList<HubModelOption> _models;
 
     /// <summary><c>all-minilm</c>, as Ollama calls it: all-MiniLM-L6-v2, 384 numbers, Apache 2.0. Small enough for every device.</summary>
-    public static HubModelOption AllMiniLm { get; } = new("all-minilm", ModelHub.KnownModels.AllMiniLmL6V2, "onnx/model.onnx", 90_387_606, "Finds texts with a similar meaning, in English.")
+    public static HubModelOption AllMiniLm { get; } = new("all-minilm", ModelHub.KnownModels.AllMiniLmL6V2, "onnx/model.onnx", 91_099_267, "Finds texts with a similar meaning, in English.")
     {
         Embedding = new("tokenizer.json", 384, 256),
     };

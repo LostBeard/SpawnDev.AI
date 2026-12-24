@@ -314,8 +314,6 @@ public sealed class AiSpeechEngine : IDisposable
         string? language,
         CancellationToken ct)
     {
-        await EnsureLoadedAsync(ct).ConfigureAwait(false);
-
         // ⚠️ CUMULATIVE, not LastRun*. A transcription is ONE encoder pass plus N decoder steps, and every
         // LastRun* field is overwritten by the next RunAsync - so reading them afterwards reports the final
         // decode step and makes a 13-second transcription look like a 40 ms one. That is a measurement that
@@ -323,7 +321,13 @@ public sealed class AiSpeechEngine : IDisposable
         // One inference at a time - see _inferGate. The cumulative counters are static and per-process, so
         // this gate is ALSO what makes them meaningful: two overlapping runs would interleave their
         // readback and drain totals into one meaningless sum.
-        await _inferGate.WaitAsync(ct).ConfigureAwait(false);
+        while (true)
+        {
+            await EnsureLoadedAsync(ct).ConfigureAwait(false);
+            await _inferGate.WaitAsync(ct).ConfigureAwait(false);
+            if (IsLoaded) break;
+            _inferGate.Release(); // it was dropped for another model just now: load it again
+        }
         double inferenceMs;
         SpawnDev.ILGPU.ML.Preprocessing.TranscriptionResult result;
         try
@@ -584,11 +588,17 @@ public sealed class AiSpeechEngine : IDisposable
             return await reader.ReadToEndAsync(ct).ConfigureAwait(false);
     }
 
-    /// <summary>Release the resident speech model.</summary>
-    public Task EvictAsync()
+    /// <summary>Release the resident speech model, once it has finished what it is hearing. One that is just being loaded stays: somebody waits for it.</summary>
+    public async Task EvictAsync()
     {
-        DisposeSessions();
-        return Task.CompletedTask;
+        await _inferGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (!await _gate.WaitAsync(0).ConfigureAwait(false)) return; // never wait for a load here: it may be waiting for the room this eviction is to make
+            try { DisposeSessions(); }
+            finally { _gate.Release(); }
+        }
+        finally { _inferGate.Release(); }
     }
 
     private void DisposeSessions()

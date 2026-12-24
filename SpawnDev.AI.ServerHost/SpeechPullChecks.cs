@@ -55,6 +55,19 @@ internal static class SpeechPullChecks
                 var (samples, rate) = SpeechMergedChecks.ReadWav16(SpeechMergedChecks.FindFixture());
                 var heard = await engine.TranscribeAsync(samples, rate);
                 Check(heard.Text.Contains("public domain") && engine.UsesMergedDecoder, $"the engine hears without a network ('{heard.Text}')");
+                // A chat that needs the room drops the speech model, at any moment. What is being heard then has to be finished, or begun anew.
+                var wrong = new List<string>();
+                foreach (var wait in new[] { 0, 1, 50, 400, 1500 })
+                    try
+                    {
+                        var hearing = engine.TranscribeAsync(samples, rate);
+                        await Task.Delay(wait);
+                        await engine.EvictAsync();
+                        if (engine.IsLoaded && hearing.IsCompleted) wrong.Add($"after {wait} ms it is still loaded");
+                        if ((await hearing).Text != heard.Text) wrong.Add($"after {wait} ms: another text");
+                    }
+                    catch (Exception ex) { wrong.Add($"after {wait} ms: {ex.GetType().Name} {ex.Message}"); }
+                Check(wrong.Count == 0, $"a model that is dropped while it hears still answers ({string.Join("; ", wrong)})");
             }
             var again = new HubModelProvider(source, offline, [model]);
             await again.PullAsync(model.Name, _ => Task.CompletedTask);

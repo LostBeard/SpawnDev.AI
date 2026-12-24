@@ -26,6 +26,8 @@ Notable changes per release. Stable from 1.1.0.
 - Speech recognition with Whisper: audio of more than 30 s is cut in pauses and heard to its end (what came after 30 s was dropped without a word), and the language can be
   named: `AiSpeechEngine.Language`, `language` of `TranscribeAsync`, of `AiWorkerClient.TranscribeAsync` and of `/api/transcribe`. Without it, English as before.
   Gated by `speech-long-test`.
+- Fixed: a speech model that was dropped for another one while it was hearing broke the engine (on CUDA an illegal memory access, and nothing worked after it). The drop waits
+  now, and a model that is gone when its turn comes is loaded again. Gated by `speech-pull-test`.
 - `HubModelOption.MoreFiles`: a model of several files is one download with one progress, and one deletion. `Hears` marks a speech model, which no list offers to be asked;
   `AiSpeechEngine.WhisperTiny` is one. Gated by `speech-pull-test`.
 
