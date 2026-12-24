@@ -327,13 +327,7 @@ public sealed class AiSpeechEngine : IDisposable
         // One inference at a time - see _inferGate. The cumulative counters are static and per-process, so
         // this gate is ALSO what makes them meaningful: two overlapping runs would interleave their
         // readback and drain totals into one meaningless sum.
-        while (true)
-        {
-            await EnsureLoadedAsync(ct).ConfigureAwait(false);
-            await _inferGate.WaitAsync(ct).ConfigureAwait(false);
-            if (IsLoaded) break;
-            _inferGate.Release(); // it was dropped for another model just now: load it again
-        }
+        await EngineGates.EnterAsync(_inferGate, EnsureLoadedAsync, () => IsLoaded, ct).ConfigureAwait(false);
         double inferenceMs;
         SpawnDev.ILGPU.ML.Preprocessing.TranscriptionResult result;
         try
@@ -455,7 +449,7 @@ public sealed class AiSpeechEngine : IDisposable
         {
             if (IsLoaded && _residentModel == ModelRepo) return;
             if (EvictOtherKind != null) await EvictOtherKind().ConfigureAwait(false);
-            DisposeSessions();
+            await EngineGates.ReplaceAsync(_inferGate, DisposeSessions, ct).ConfigureAwait(false);
 
             if (EffectiveFamily == SpeechModelFamily.ParakeetTdt)
             {
@@ -595,17 +589,7 @@ public sealed class AiSpeechEngine : IDisposable
     }
 
     /// <summary>Release the resident speech model, once it has finished what it is hearing. One that is just being loaded stays: somebody waits for it.</summary>
-    public async Task EvictAsync()
-    {
-        await _inferGate.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            if (!await _gate.WaitAsync(0).ConfigureAwait(false)) return; // never wait for a load here: it may be waiting for the room this eviction is to make
-            try { DisposeSessions(); }
-            finally { _gate.Release(); }
-        }
-        finally { _inferGate.Release(); }
-    }
+    public Task EvictAsync() => EngineGates.EvictAsync(_inferGate, _gate, DisposeSessions);
 
     private void DisposeSessions()
     {

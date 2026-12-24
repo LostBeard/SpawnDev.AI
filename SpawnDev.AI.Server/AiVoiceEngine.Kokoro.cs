@@ -69,6 +69,7 @@ public sealed partial class AiVoiceEngine
 
     private KokoroPipeline? _kokoro;
     private readonly SemaphoreSlim _kokoroGate = new(1, 1);
+    private readonly SemaphoreSlim _kokoroPackGate = new(1, 1);   // not the model's: an evict does not wait for a load, and would keep the model while a voice is fetched
     private readonly Dictionary<string, KokoroVoicePack> _kokoroPacks = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Whether the built-in voice model is resident.</summary>
@@ -79,7 +80,6 @@ public sealed partial class AiVoiceEngine
         int? maxSpokenCharacters, CancellationToken ct)
     {
         var name = KokoroVoiceName(voiceId);
-        await EnsureKokoroLoadedAsync(ct).ConfigureAwait(false);
         var pack = await LoadKokoroPackAsync(name, ct).ConfigureAwait(false);
 
         text = TrimToSpeakableLength(text, maxSpokenCharacters);
@@ -90,7 +90,7 @@ public sealed partial class AiVoiceEngine
 
         // One synthesis at a time, for the same reason the clone path does it: the pipelines share an
         // accelerator, a buffer pool and graph-capture state.
-        await _inferGate.WaitAsync(ct).ConfigureAwait(false);
+        await EngineGates.EnterAsync(_inferGate, EnsureKokoroLoadedAsync, () => _kokoro != null, ct).ConfigureAwait(false);
         try
         {
             // ── Where does the time go? ──
@@ -261,12 +261,11 @@ public sealed partial class AiVoiceEngine
     {
         if (_kokoroPacks.TryGetValue(name, out var cached)) return cached;
 
-        // ⚠️ Under the load gate. The desktop host serves real concurrent requests, so two first-time
+        // ⚠️ Under a gate. The desktop host serves real concurrent requests, so two first-time
         // calls for different voices would otherwise mutate this Dictionary at the same time - and a
         // torn Dictionary is a corrupted process, not a slow one. Re-checked inside, because the voice
-        // may have been fetched while this call waited. No deadlock: EnsureKokoroLoadedAsync has already
-        // taken and released the same gate before this runs.
-        await _kokoroGate.WaitAsync(ct).ConfigureAwait(false);
+        // may have been fetched while this call waited.
+        await _kokoroPackGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             if (_kokoroPacks.TryGetValue(name, out cached)) return cached;
@@ -284,7 +283,7 @@ public sealed partial class AiVoiceEngine
         finally
         {
             OnLoadProgress?.Invoke("idle", 100);
-            _kokoroGate.Release();
+            _kokoroPackGate.Release();
         }
     }
 
@@ -305,6 +304,7 @@ public sealed partial class AiVoiceEngine
         UnloadKokoro();
         _kokoroPacks.Clear();
         _kokoroGate.Dispose();
+        _kokoroPackGate.Dispose();
     }
 
     /// <summary>One line of GC accounting, or a stated absence - never a throw. See the capture above.</summary>

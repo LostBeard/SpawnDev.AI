@@ -92,8 +92,7 @@ public sealed class AiSpeakerEngine : IDisposable
     /// <summary>Loads the model and runs it once, so the first real clip does not pay for kernel compilation.</summary>
     public async Task EnsureReadyAsync(CancellationToken ct = default)
     {
-        await EnsureLoadedAsync(ct).ConfigureAwait(false);
-        await _inferGate.WaitAsync(ct).ConfigureAwait(false);
+        await EngineGates.EnterAsync(_inferGate, EnsureLoadedAsync, () => IsLoaded, ct).ConfigureAwait(false);
         try
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -121,8 +120,7 @@ public sealed class AiSpeakerEngine : IDisposable
 
     private async Task<float[]> RunAsync(Func<Task<float[]>> embed, CancellationToken ct)
     {
-        await EnsureLoadedAsync(ct).ConfigureAwait(false);
-        await _inferGate.WaitAsync(ct).ConfigureAwait(false);   // one embedding at a time: the pipeline owns device buffers
+        await EngineGates.EnterAsync(_inferGate, EnsureLoadedAsync, () => IsLoaded, ct).ConfigureAwait(false);   // one embedding at a time: the pipeline owns device buffers
         try { return await embed().ConfigureAwait(false); }
         finally { _inferGate.Release(); }
     }
@@ -186,14 +184,13 @@ public sealed class AiSpeakerEngine : IDisposable
         }
     }
 
-    /// <summary>Release the resident speaker model (the registry is kept).</summary>
-    public Task EvictAsync()
+    /// <summary>Release the model, once it has finished what it is listening to (the registry is kept). One that is just being loaded stays: somebody waits for it.</summary>
+    public Task EvictAsync() => EngineGates.EvictAsync(_inferGate, _gate, () =>
     {
         _pipeline?.Dispose();
         _pipeline = null;
         _session = null;   // disposed by the pipeline
-        return Task.CompletedTask;
-    }
+    });
 
     /// <summary>Disposes the resident model. Never disposes the accelerator - the app owns it.</summary>
     public void Dispose()

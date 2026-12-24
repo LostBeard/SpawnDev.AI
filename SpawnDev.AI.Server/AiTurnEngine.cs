@@ -44,8 +44,7 @@ public sealed class AiTurnEngine : IDisposable
     /// <summary>Loads the model and runs it once, so the first real turn does not pay for kernel compilation.</summary>
     public async Task EnsureReadyAsync(CancellationToken ct = default)
     {
-        await EnsureLoadedAsync(ct).ConfigureAwait(false);
-        await _inferGate.WaitAsync(ct).ConfigureAwait(false);
+        await EngineGates.EnterAsync(_inferGate, EnsureLoadedAsync, () => IsLoaded, ct).ConfigureAwait(false);
         try
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -71,8 +70,7 @@ public sealed class AiTurnEngine : IDisposable
 
     private async Task<float> RunAsync(Func<Task<float>> predict, CancellationToken ct)
     {
-        await EnsureLoadedAsync(ct).ConfigureAwait(false);
-        await _inferGate.WaitAsync(ct).ConfigureAwait(false);   // one prediction at a time: the pipeline owns device buffers
+        await EngineGates.EnterAsync(_inferGate, EnsureLoadedAsync, () => IsLoaded, ct).ConfigureAwait(false);   // one prediction at a time: the pipeline owns device buffers
         try { return await predict().ConfigureAwait(false); }
         finally { _inferGate.Release(); }
     }
@@ -102,13 +100,12 @@ public sealed class AiTurnEngine : IDisposable
         }
     }
 
-    /// <summary>Release the resident model.</summary>
-    public Task EvictAsync()
+    /// <summary>Release the model, once it has finished what it is listening to. One that is just being loaded stays: somebody waits for it.</summary>
+    public Task EvictAsync() => EngineGates.EvictAsync(_inferGate, _gate, () =>
     {
         _pipeline?.Dispose();
         _pipeline = null;
-        return Task.CompletedTask;
-    }
+    });
 
     /// <summary>Disposes the resident model. Never disposes the accelerator - the app owns it.</summary>
     public void Dispose()

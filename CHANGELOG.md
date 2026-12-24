@@ -31,6 +31,9 @@ Notable changes per release. Stable from 1.1.0.
 - Fixed: room was made for 200 MB when a speech model was loaded. Whisper tiny takes 490 MB, Parakeet 3 GB: `AiSpeechEngine.NeededBytes`.
 - `HubModelOption.MoreFiles`: a model of several files is one download with one progress, and one deletion. `Hears` marks a speech model, which no list offers to be asked;
   `AiSpeechEngine.WhisperTiny` is one. Gated by `speech-pull-test`.
+- Fixed: a voice that was dropped while it spoke. A chat that needs the room evicts it at any moment, and the engine took its models away in the middle of a sentence. Now it finishes
+  first, and a request that comes at that moment loads the model again, as for hearing. The same for `AiVadEngine`, `AiFaceEngine`, `AiSpeakerEngine` and `AiTurnEngine`, which only an
+  application evicts, and for a load that replaces a model. Gated by `voice-test`. (Suspected by Worf)
 
 ## SpawnDev.AI.Server 1.5.6 + SpawnDev.AI 1.5.2 - 2026-12-23 - Ollama's own clients, Claude Code, the models of other programs
 

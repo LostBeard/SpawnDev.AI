@@ -60,7 +60,8 @@ public sealed class AiVadEngine : IDisposable
 {
     private readonly HttpClient _http;
     private readonly Accelerator _accelerator;
-    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly SemaphoreSlim _gate = new(1, 1);       // one run at a time, and no eviction meanwhile
+    private readonly SemaphoreSlim _loadGate = new(1, 1);
 
     private SileroVad? _vad;
     private VoiceActivityDetector? _detector;
@@ -111,9 +112,7 @@ public sealed class AiVadEngine : IDisposable
     public async Task<AiVadUpdate> AcceptAsync(float[] samples, CancellationToken ct = default)
     {
         if (samples == null) throw new ArgumentNullException(nameof(samples));
-        await EnsureLoadedAsync(ct).ConfigureAwait(false);
-
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        await EnterAsync(ct).ConfigureAwait(false);
         try
         {
             _pending.Clear();
@@ -137,9 +136,7 @@ public sealed class AiVadEngine : IDisposable
     public async Task<AiVadUpdate> AcceptAsync(Float32Array samples, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(samples);
-        await EnsureLoadedAsync(ct).ConfigureAwait(false);
-
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        await EnterAsync(ct).ConfigureAwait(false);
         try
         {
             _pending.Clear();
@@ -170,6 +167,7 @@ public sealed class AiVadEngine : IDisposable
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            if (_detector == null) return new AiVadUpdate(false, 0f, System.Array.Empty<AiSpeechSpan>(), 0);
             _pending.Clear();
             await _detector.FlushAsync().ConfigureAwait(false);
             return new AiVadUpdate(false, _detector.LastProbability, _pending.ToArray(), 0);
@@ -234,7 +232,7 @@ public sealed class AiVadEngine : IDisposable
             // Enough frames to get past capture's warm/probe/record passes, and cheap: silence.
             const int warmFrames = 12;
             var silence = new float[SileroVad.WindowSize * warmFrames];
-            await _gate.WaitAsync(ct).ConfigureAwait(false);
+            await EnterAsync(ct).ConfigureAwait(false);
             try
             {
                 _pending.Clear();
@@ -276,17 +274,19 @@ public sealed class AiVadEngine : IDisposable
     {
         if (_detector == null) return;
         await _gate.WaitAsync(ct).ConfigureAwait(false);
-        try { _detector.Reset(); }
+        try { _detector?.Reset(); }
         finally { _gate.Release(); }
     }
 
+    private Task EnterAsync(CancellationToken ct) => EngineGates.EnterAsync(_gate, EnsureLoadedAsync, () => _detector != null, ct);
+
     private async Task EnsureLoadedAsync(CancellationToken ct)
     {
-        if (_vad != null) return;
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        if (_detector != null) return;
+        await _loadGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (_vad != null) return;
+            if (_detector != null) return;
             if (EvictOtherKind != null) await EvictOtherKind().ConfigureAwait(false);
 
             // 🔴 NAME THE ABSOLUTE URL, ALWAYS. Captain read this off the page: "vad (HttpRequestException:
@@ -316,24 +316,22 @@ public sealed class AiVadEngine : IDisposable
             var detector = new VoiceActivityDetector(_vad, Options);
             // The detector raises segments DURING AcceptWaveformAsync; collect them for that call to return.
             detector.OnSegment += seg => _pending.Add(new AiSpeechSpan(seg.StartSample, seg.Samples.Length));
-            _detector = detector;
             _frames = 0;
             _frameMsTotal = 0;
+            _detector = detector;
         }
-        finally { _gate.Release(); }
+        finally { _loadGate.Release(); }
     }
 
-    /// <summary>Release the model.</summary>
-    public Task EvictAsync()
+    /// <summary>Release the model, once it has finished the audio it is hearing. One that is just being loaded stays: somebody waits for it.</summary>
+    public Task EvictAsync() => EngineGates.EvictAsync(_gate, _loadGate, () =>
     {
         _detector?.Dispose();
         _detector = null;
         _vad?.Dispose();
         _vad = null;
-        _warmed = false;
-        _ensureReadyTask = null;
-        return Task.CompletedTask;
-    }
+        lock (_warmSync) { _warmed = false; _ensureReadyTask = null; }
+    });
 
     /// <inheritdoc/>
     public void Dispose()

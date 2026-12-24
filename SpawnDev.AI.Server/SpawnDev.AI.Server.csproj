@@ -27,6 +27,10 @@
 		<Description>Ollama/OpenAI-compatible model server on the SpawnDev.ILGPU.ML inference engine (GGUF, KV-cache decode, WebGPU dispatch-plan capture/replay). One handler core, two transports: HTTP on desktop (drop-in for Ollama clients on :11434), MessagePort in the browser (shared/dedicated worker) - the same request/response shapes either way.</Description>
 	</PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="SpawnDev.AI.ServerHost" />
+  </ItemGroup>
+
 	<ItemGroup>
 		<ProjectReference Include="..\SpawnDev.AI\SpawnDev.AI.csproj" />
 	</ItemGroup>

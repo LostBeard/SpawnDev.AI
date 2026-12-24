@@ -85,8 +85,7 @@ public sealed class AiFaceEngine : IDisposable
     /// <summary>Loads both models and runs each once, so the first real picture does not pay for kernel compilation.</summary>
     public async Task EnsureReadyAsync(CancellationToken ct = default)
     {
-        await EnsureLoadedAsync(ct).ConfigureAwait(false);
-        await _inferGate.WaitAsync(ct).ConfigureAwait(false);
+        await EngineGates.EnterAsync(_inferGate, EnsureLoadedAsync, () => IsLoaded, ct).ConfigureAwait(false);
         try
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -101,8 +100,7 @@ public sealed class AiFaceEngine : IDisposable
     /// <summary>The faces in a 32-bit B, G, R, A picture (top row first, no padding), best first. Changes nothing.</summary>
     public async Task<IReadOnlyList<FaceDetection>> DetectAsync(byte[] bgra, int width, int height, CancellationToken ct = default)
     {
-        await EnsureLoadedAsync(ct).ConfigureAwait(false);
-        await _inferGate.WaitAsync(ct).ConfigureAwait(false);
+        await EngineGates.EnterAsync(_inferGate, EnsureLoadedAsync, () => IsLoaded, ct).ConfigureAwait(false);
         try { return await _detector!.DetectAsync(bgra, width, height, MinDetectionScore).ConfigureAwait(false); }
         finally { _inferGate.Release(); }
     }
@@ -110,8 +108,7 @@ public sealed class AiFaceEngine : IDisposable
     /// <summary>The faces in a picture held by a JS typed array (canvas ImageData is <see cref="PixelOrder.Rgba"/>), best first. Uploaded to the device once; nothing crosses the .NET heap.</summary>
     public async Task<IReadOnlyList<FaceDetection>> DetectAsync(TypedArray pixels, int width, int height, PixelOrder order, CancellationToken ct = default)
     {
-        await EnsureLoadedAsync(ct).ConfigureAwait(false);
-        await _inferGate.WaitAsync(ct).ConfigureAwait(false);
+        await EngineGates.EnterAsync(_inferGate, EnsureLoadedAsync, () => IsLoaded, ct).ConfigureAwait(false);
         try { return await _detector!.DetectAsync(pixels, width, height, order, MinDetectionScore).ConfigureAwait(false); }
         finally { _inferGate.Release(); }
     }
@@ -119,8 +116,7 @@ public sealed class AiFaceEngine : IDisposable
     /// <summary>The faces in a picture already on the device (one 32-bit pixel per element, top row first, no padding), best first.</summary>
     public async Task<IReadOnlyList<FaceDetection>> DetectAsync(ArrayView1D<int, Stride1D.Dense> pixels, int width, int height, PixelOrder order, CancellationToken ct = default)
     {
-        await EnsureLoadedAsync(ct).ConfigureAwait(false);
-        await _inferGate.WaitAsync(ct).ConfigureAwait(false);
+        await EngineGates.EnterAsync(_inferGate, EnsureLoadedAsync, () => IsLoaded, ct).ConfigureAwait(false);
         try { return await _detector!.DetectAsync(pixels, width, height, order, MinDetectionScore).ConfigureAwait(false); }
         finally { _inferGate.Release(); }
     }
@@ -128,8 +124,7 @@ public sealed class AiFaceEngine : IDisposable
     /// <summary>The embedding of one detected face.</summary>
     public async Task<float[]> EmbedAsync(byte[] bgra, int width, int height, FaceDetection face, CancellationToken ct = default)
     {
-        await EnsureLoadedAsync(ct).ConfigureAwait(false);
-        await _inferGate.WaitAsync(ct).ConfigureAwait(false);
+        await EngineGates.EnterAsync(_inferGate, EnsureLoadedAsync, () => IsLoaded, ct).ConfigureAwait(false);
         try { return await _recognizer!.EmbedAsync(bgra, width, height, face).ConfigureAwait(false); }
         finally { _inferGate.Release(); }
     }
@@ -137,8 +132,7 @@ public sealed class AiFaceEngine : IDisposable
     /// <summary>The embedding of one detected face in a picture held by a JS typed array.</summary>
     public async Task<float[]> EmbedAsync(TypedArray pixels, int width, int height, FaceDetection face, PixelOrder order, CancellationToken ct = default)
     {
-        await EnsureLoadedAsync(ct).ConfigureAwait(false);
-        await _inferGate.WaitAsync(ct).ConfigureAwait(false);
+        await EngineGates.EnterAsync(_inferGate, EnsureLoadedAsync, () => IsLoaded, ct).ConfigureAwait(false);
         try { return await _recognizer!.EmbedAsync(pixels, width, height, face, order).ConfigureAwait(false); }
         finally { _inferGate.Release(); }
     }
@@ -146,8 +140,7 @@ public sealed class AiFaceEngine : IDisposable
     /// <summary>The embedding of one detected face in a picture already on the device.</summary>
     public async Task<float[]> EmbedAsync(ArrayView1D<int, Stride1D.Dense> pixels, int width, int height, FaceDetection face, PixelOrder order, CancellationToken ct = default)
     {
-        await EnsureLoadedAsync(ct).ConfigureAwait(false);
-        await _inferGate.WaitAsync(ct).ConfigureAwait(false);
+        await EngineGates.EnterAsync(_inferGate, EnsureLoadedAsync, () => IsLoaded, ct).ConfigureAwait(false);
         try { return await _recognizer!.EmbedAsync(pixels, width, height, face, order).ConfigureAwait(false); }
         finally { _inferGate.Release(); }
     }
@@ -247,13 +240,12 @@ public sealed class AiFaceEngine : IDisposable
         }
     }
 
-    /// <summary>Release the resident models.</summary>
-    public Task EvictAsync()
+    /// <summary>Release the model, once it has finished what it is looking at. One that is just being loaded stays: somebody waits for it.</summary>
+    public Task EvictAsync() => EngineGates.EvictAsync(_inferGate, _gate, () =>
     {
         _detector?.Dispose(); _recognizer?.Dispose();
         _detector = null; _recognizer = null;
-        return Task.CompletedTask;
-    }
+    });
 
     /// <summary>Disposes the resident models. Never disposes the accelerator - the app owns it.</summary>
     public void Dispose()
