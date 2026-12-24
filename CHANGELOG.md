@@ -18,6 +18,7 @@ Notable changes per release. Stable from 1.1.0.
 - `/v1/responses` and `/v1/completions`, whole or as a stream. The Responses route keeps nothing: `input` brings the conversation, functions are its tools, and what is not
   there (earlier responses by id, pictures, a JSON schema, background work) is a 400 and not left out in silence. Checked with OpenAI's own `ResponsesClient` (2.15.0) and
   Qwen3 0.6B: a function call, its result, and the answer from it. In `ollama-client-test`.
+- Fixed: a whole number written as `8.0`, or one beyond an int (`max_tokens` 1e12 for "no limit"), was an error on every route. In `ollama-client-test`.
 - `LocalModelProvider.Fresh` 0 looks every time, also within one tick of the clock.
 
 ## SpawnDev.AI.Server 1.5.6 + SpawnDev.AI 1.5.2 - 2026-12-23 - Ollama's own clients, Claude Code, the models of other programs

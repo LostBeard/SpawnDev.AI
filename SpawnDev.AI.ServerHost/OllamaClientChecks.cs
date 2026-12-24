@@ -208,6 +208,11 @@ internal static class OllamaClientChecks
         do { talk.Insert(talk.Count - 1, new { role = "user", content = "The little dog ran." }); length = await Count(new { model = Toy, messages = talk }); } while (length < 905);
         var fits = await Ask("POST", "/v1/messages", new { model = Toy, max_tokens = 32000, messages = talk });
         Check(fits.Status == 200 && Tokens() == length && length > limit - 1 - 8 - 128, $"max_tokens 32000 with a server that gives 64: {fits.Status} for {length} of {limit} tokens");
+        foreach (var (path, number) in new[] { ("/v1/messages", "8.0"), ("/v1/messages", "1e12"), ("/v1/chat/completions", "8.0"), ("/v1/chat/completions", "1e12") })
+        {
+            var loose = await Ask("POST", path, new { model = Toy, max_tokens = JsonDocument.Parse(number).RootElement, messages = Talk(2) });
+            Check(loose.Status == 200, $"{path}: max_tokens {number} is a number too: {loose.Status}");
+        }
         engine.MaxOutputTokens = 1024;
 
         // A sign of life while nothing else is written: a long prompt takes minutes on a weak chip, and Claude Code gives up a silent stream after 5 (PulsingTransport).

@@ -1147,8 +1147,9 @@ public sealed partial class AiApiRouter
         => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
     private static bool? GetBool(JsonElement e, string name)
         => e.TryGetProperty(name, out var v) && (v.ValueKind == JsonValueKind.True || v.ValueKind == JsonValueKind.False) ? v.GetBoolean() : null;
+    // Some programs write a whole number as 8.0, or one far beyond an int for "no limit": GetInt32 throws at both.
     private static int? GetInt(JsonElement e, string name)
-        => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt32() : null;
+        => !e.TryGetProperty(name, out var v) || v.ValueKind != JsonValueKind.Number ? null : v.TryGetInt32(out int whole) ? whole : (int)Math.Clamp(v.GetDouble(), int.MinValue, int.MaxValue);
     private static float? GetFloat(JsonElement e, string name)
         => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetSingle() : null;
     private static string[]? GetStringArray(JsonElement e, string name)

@@ -42,7 +42,7 @@ public sealed class GenerateImageTool : IAiTool
             using var doc = JsonDocument.Parse(argumentsJson);
             string prompt = doc.RootElement.TryGetProperty("prompt", out var p) ? p.GetString() ?? "" : "";
             int? seed = doc.RootElement.TryGetProperty("seed", out var s) && s.ValueKind == JsonValueKind.Number
-                ? s.GetInt32() : null;
+                ? s.TryGetInt32(out int whole) ? whole : (int)Math.Clamp(s.GetDouble(), int.MinValue, int.MaxValue) : null;   // a model may write 512.0
             if (string.IsNullOrWhiteSpace(prompt))
                 return new AiToolExecutionResult("Error: 'prompt' is required.") { IsError = true };
 
