@@ -227,23 +227,47 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     {
         await EnsureInitializedAsync().ConfigureAwait(false);
         var wish = JsonSerializer.Deserialize<AiImageRequest>(bodyJson, Pictures) ?? throw new ArgumentException("There is nothing to draw.");
-        using (var all = new Uint8Array(pictures))
+        // The pixels go from the page to the chip and back, and never into .NET.
+        using var given = pictures;
+        if (wish.References.Any(p => p.Width < 1 || p.Height < 1)) throw new ArgumentException("A picture has no size.");
+        var bytes = wish.References.Sum(p => 4L * p.Width * p.Height);
+        if (given.ByteLength != bytes) throw new ArgumentException($"The pictures should be {bytes} bytes in all, and {given.ByteLength} came.");
+        using var all = new Uint8Array(given);
+        var at = 0L;
+        var references = new List<AiImageInput>();
+        foreach (var p in wish.References)
         {
-            var at = 0L;
-            wish = wish with
-            {
-                References = [.. wish.References.Select(p =>
-                {
-                    using var one = all.SubArray(at, at += 4L * p.Width * p.Height);
-                    return p with { Rgba = one.ReadBytes() };
-                })],
-            };
+            var from = at;
+            at += 4L * p.Width * p.Height;
+            var to = at;
+            references.Add(p with { Put = there => { using var one = all.SubArray(from, to); SpawnDev.ILGPU.ML.Preprocessing.MediaInterop.UploadToDevice(one, there); } });
         }
-        pictures.Dispose();
-        var made = await _images!.GenerateAsync(wish with { Progress = p => onTell(JsonSerializer.Serialize(p, Pictures)) }, ct).ConfigureAwait(false);
-        onTell(JsonSerializer.Serialize(new { made.Width, made.Height, made.Seed, made.Model, made.InferenceMs }, Pictures));
-        using var pixels = new Uint8Array(made.Rgba);
-        return pixels.Buffer;
+        ArrayBuffer? drawn = null;
+        try
+        {
+            var made = await _images!.GenerateAsync(wish with
+            {
+                References = references,
+                Progress = p => onTell(JsonSerializer.Serialize(p, Pictures)),
+                Take = async there =>
+                {
+                    using var pixels = await ((SpawnDev.ILGPU.IBrowserMemoryBuffer)there.Buffer).CopyToHostUint8ArrayAsync(0, 4 * there.Length).ConfigureAwait(false);
+                    drawn = pixels.Buffer;
+                },
+            }, ct).ConfigureAwait(false);
+            if (drawn == null) // a pipeline that only hands out bytes
+            {
+                using var pixels = new Uint8Array(made.Rgba);
+                drawn = pixels.Buffer;
+            }
+            onTell(JsonSerializer.Serialize(new { made.Width, made.Height, made.Seed, made.Model, made.InferenceMs }, Pictures));
+            return drawn;
+        }
+        catch
+        {
+            drawn?.Dispose();
+            throw;
+        }
     }
 
     internal static readonly JsonSerializerOptions Pictures = new(JsonSerializerDefaults.Web);

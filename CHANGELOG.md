@@ -53,6 +53,8 @@ Notable changes per release. Stable from 1.1.0.
   `AiImageEngine.SdTurbo` and `Flux2Klein` are their downloads (`HubModelOption.Draws`), `ImageModelOption.License` their licences. Gated by `picture-test`.
 - `/v1/images/edits`: pictures changed or combined by a model that can (`flux2-klein`), as OpenAI's API has it. PNG files, as data URLs in the JSON body; `SpawnDev.AI.ServerHost`
   also takes the form that OpenAI's clients send. No masks. `AiImageInput.FromPng` reads such a file, and `AiWorkerClient.DrawAsync` takes pixels the page has outside .NET.
+- In a browser, the pixels of `flux2-klein` go from the page to the chip and back, and never into .NET. `AiImageInput.Put` and `AiImageRequest.Take` do it for any host: the engine calls them
+  while the model is its own, and `NeededBytes` counts the pictures while room is made. `sd-turbo` still hands out bytes: its pipeline has nothing else. Gated by `picture-test`.
 - `/v1/images/generations` heeds `size`. It was ignored; a size the model cannot draw is a 400 now.
 - Room is made for what the picture model takes (`AiImageEngine.NeededBytes`), not for 2.6 GB whichever it is.
 

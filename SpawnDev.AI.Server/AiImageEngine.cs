@@ -51,6 +51,13 @@ public sealed record AiGeneratedImage(byte[] Rgba, int Width, int Height, int Se
 /// <summary>A picture to change or to combine: four bytes for each pixel, row by row.</summary>
 public sealed record AiImageInput(int Width, int Height, byte[] Rgba)
 {
+    /// <summary>
+    /// Instead of <see cref="Rgba"/>, for pixels that are not in .NET: writes them to a buffer on the chip of the engine, one int for each pixel with red in its lowest byte. It is called once,
+    /// when it is this picture's turn, and what it copies from has to stay until the picture is made.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Action<MemoryBuffer1D<int, Stride1D.Dense>>? Put { get; init; }
+
     /// <summary>The most pixels <see cref="FromPng"/> takes. A model shrinks larger ones than about a million anyway.</summary>
     public const int MaxPixels = 4096 * 4096;
 
@@ -108,6 +115,22 @@ public sealed record AiImageRequest(string Prompt)
     /// <summary>Told as the picture gets on.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public Action<AiImageProgress>? Progress { get; init; }
+
+    /// <summary>
+    /// Takes the finished picture from the chip, one int for each pixel with red in its lowest byte, for a caller that wants the pixels somewhere else than in .NET. The buffer is gone once the
+    /// task ends. <see cref="AiGeneratedImage.Rgba"/> is empty then. A model whose pipeline only hands out bytes (<see cref="AiImageFamily.StableDiffusion"/>) does not call it, and fills that.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Func<MemoryBuffer1D<int, Stride1D.Dense>, Task>? Take { get; init; }
+
+    /// <summary>What the pictures take on the chip beside the model: those that are <see cref="AiImageInput.Put"/> there, and the finished one if it is taken from there.</summary>
+    internal long DeviceBytes(int width, int height)
+    {
+        // Three floats for each pixel stay until the picture is made. The ints they come from go one picture after the other.
+        var put = References.Where(p => p.Put != null).Select(p => (long)p.Width * p.Height).DefaultIfEmpty().ToArray();
+        var made = Take == null ? 0 : width > 0 ? (long)width * height : 1024 * 1024;
+        return 12 * put.Sum() + 4 * put.Max() + 16 * made;
+    }
 }
 
 /// <summary>
@@ -125,6 +148,8 @@ public sealed class AiImageEngine : IDisposable
     private Painter? _painter;
     // The one that is loaded, or that is being loaded: what NeededBytes speaks of.
     private volatile ImageModelOption? _current;
+    // While room is made: what the pictures of the request take beside the model.
+    private long _pictureBytes;
 
     /// <param name="source">Where the files of the models come from.</param>
     /// <param name="http">Not used: everything comes from <paramref name="source"/>.</param>
@@ -178,8 +203,8 @@ public sealed class AiImageEngine : IDisposable
     /// <summary>The model that is loaded or being loaded, or empty.</summary>
     public string LoadingModel => _current?.Name ?? "";
 
-    /// <summary>Graphics memory that the model takes which is loaded or being loaded.</summary>
-    public long NeededBytes => (_current ?? Resolve(null) ?? Models[0]).NeededBytes;
+    /// <summary>Graphics memory that the model takes which is loaded or being loaded. While <see cref="EvictOtherKind"/> runs, with the pictures that go to the chip beside it.</summary>
+    public long NeededBytes => (_current ?? Resolve(null) ?? Models[0]).NeededBytes + Interlocked.Read(ref _pictureBytes);
 
     /// <summary>Progress callback while a model loads ((stage, pct)).</summary>
     public Action<string, int>? OnLoadProgress { get; set; }
@@ -211,27 +236,34 @@ public sealed class AiImageEngine : IDisposable
         var (width, height) = request.References.Count > 0 && request is { Width: null, Height: null } ? (0, 0) : (request.Width ?? request.Height ?? 512, request.Height ?? request.Width ?? 512);
         if (width > 0 && option.WrongSize(width, height) is { } wrong) throw new ArgumentException($"{option.Name} cannot draw {width}x{height}: {wrong}.");
 
-        await EngineGates.EnterAsync(_runGate, token => EnsureLoadedAsync(option, token), () => _painter?.Option == option, ct).ConfigureAwait(false);
+        await EngineGates.EnterAsync(_runGate, token => EnsureLoadedAsync(option, option.Family == AiImageFamily.Flux2 ? request.DeviceBytes(width, height) : 0, token), () => _painter?.Option == option, ct).ConfigureAwait(false);
         try
         {
             ct.ThrowIfCancellationRequested();
             var seed = request.Seed ?? Random.Shared.Next();
             var clock = System.Diagnostics.Stopwatch.StartNew();
-            var (rgba, w, h) = await _painter!.DrawAsync(request, width, height, seed, Math.Max(1, request.Steps ?? option.Steps)).ConfigureAwait(false);
+            var (rgba, w, h) = await _painter!.DrawAsync(request, width, height, seed, Math.Max(1, request.Steps ?? option.Steps), ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             return new AiGeneratedImage(rgba, w, h, seed, option.Name, clock.Elapsed.TotalMilliseconds);
         }
         finally { _runGate.Release(); }
     }
 
-    private async Task EnsureLoadedAsync(ImageModelOption option, CancellationToken ct)
+    private async Task EnsureLoadedAsync(ImageModelOption option, long pictures, CancellationToken ct)
     {
+        async Task MakeRoomAsync()
+        {
+            if (EvictOtherKind == null) return;
+            Interlocked.Exchange(ref _pictureBytes, pictures);
+            try { await EvictOtherKind().ConfigureAwait(false); }
+            finally { Interlocked.Exchange(ref _pictureBytes, 0); }
+        }
         await _loadGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             if (_painter?.Option == option)
             {
-                if (EvictOtherKind != null) await EvictOtherKind().ConfigureAwait(false); // it is there: this only says that it is in use
+                await MakeRoomAsync().ConfigureAwait(false); // it is there: this only says that it is in use
                 return;
             }
             // The one before goes first. While it is there, the kind counts as loaded, and no room would be made for a larger one.
@@ -239,7 +271,7 @@ public sealed class AiImageEngine : IDisposable
             _current = option;
             try
             {
-                if (EvictOtherKind != null) await EvictOtherKind().ConfigureAwait(false);
+                await MakeRoomAsync().ConfigureAwait(false);
                 _painter = option.Family == AiImageFamily.Flux2 ? await FluxPainter.LoadAsync(this, option).ConfigureAwait(false) : await DiffusionPainter.LoadAsync(this, option).ConfigureAwait(false);
             }
             finally
@@ -275,7 +307,7 @@ public sealed class AiImageEngine : IDisposable
     private abstract class Painter(ImageModelOption option) : IDisposable
     {
         public ImageModelOption Option => option;
-        public abstract Task<(byte[] Rgba, int Width, int Height)> DrawAsync(AiImageRequest request, int width, int height, int seed, int steps);
+        public abstract Task<(byte[] Rgba, int Width, int Height)> DrawAsync(AiImageRequest request, int width, int height, int seed, int steps, CancellationToken ct);
         public abstract void Dispose();
     }
 
@@ -284,7 +316,7 @@ public sealed class AiImageEngine : IDisposable
         public static async Task<Painter> LoadAsync(AiImageEngine engine, ImageModelOption option)
             => new DiffusionPainter(option, await ImageGenerationPipeline.CreateAsync(engine._accelerator, engine._source, option.RepoId, onProgress: engine.OnLoadProgress).ConfigureAwait(false));
 
-        public override async Task<(byte[], int, int)> DrawAsync(AiImageRequest request, int width, int height, int seed, int steps)
+        public override async Task<(byte[], int, int)> DrawAsync(AiImageRequest request, int width, int height, int seed, int steps, CancellationToken ct)
         {
             (pipe.NumInferenceSteps, pipe.GuidanceScale, pipe.Seed, pipe.Width, pipe.Height) = (steps, 0f, seed, width, height);
             // It counts the text before the steps and the pixels after them.
@@ -301,22 +333,57 @@ public sealed class AiImageEngine : IDisposable
         public override void Dispose() => pipe.Dispose();
     }
 
-    private sealed class FluxPainter(ImageModelOption option, Flux2Pipeline pipe) : Painter(option)
+    private sealed class FluxPainter(ImageModelOption option, Flux2Pipeline pipe, Accelerator chip) : Painter(option)
     {
+        private readonly PixelKernels _pixels = new(chip);
+
         public static async Task<Painter> LoadAsync(AiImageEngine engine, ImageModelOption option)
         {
             var pipe = await Flux2Pipeline.CreateAsync(engine._accelerator, engine._source, option.RepoId, 512, engine.OnLoadProgress).ConfigureAwait(false);
             // The next picture then needs no load. EvictAsync frees it.
             pipe.KeepTransformerResident = true;
-            return new FluxPainter(option, pipe);
+            return new FluxPainter(option, pipe, engine._accelerator);
         }
 
-        public override async Task<(byte[], int, int)> DrawAsync(AiImageRequest request, int width, int height, int seed, int steps)
+        public override async Task<(byte[], int, int)> DrawAsync(AiImageRequest request, int width, int height, int seed, int steps, CancellationToken ct)
         {
-            var image = await pipe.RunAsync(new Flux2Request
+            var there = new List<MemoryBuffer1D<float, Stride1D.Dense>>();
+            try
             {
-                Prompt = request.Prompt, Seed = seed, Steps = steps, Width = width, Height = height,
-                References = request.References.Count == 0 ? null : [.. request.References.Select(r => new Flux2ReferenceImage(r.Width, r.Height, r.Rgba))],
+                var references = new List<Flux2ReferenceImage>();
+                foreach (var picture in request.References)
+                {
+                    if (picture.Put == null) { references.Add(new(picture.Width, picture.Height, picture.Rgba)); continue; }
+                    ct.ThrowIfCancellationRequested();
+                    using var packed = chip.Allocate1D<int>((long)picture.Width * picture.Height);
+                    picture.Put(packed);
+                    there.Add(chip.Allocate1D<float>(3 * packed.Length));
+                    _pixels.Unpack(packed.View, there[^1].View);
+                    await chip.SynchronizeAsync().ConfigureAwait(false); // the ints go here
+                    references.Add(Flux2ReferenceImage.FromDevice(there[^1].View, picture.Width, picture.Height));
+                }
+                using var image = await RunAsync(request, references, width, height, seed, steps).ConfigureAwait(false);
+                if (request.Take == null) return (image.Rgba, image.Width, image.Height);
+                ct.ThrowIfCancellationRequested();
+                using var pixels = chip.Allocate1D<int>((long)image.Width * image.Height);
+                _pixels.Pack(image.DeviceImage!.View, pixels.View);
+                await chip.SynchronizeAsync().ConfigureAwait(false);
+                await request.Take(pixels).ConfigureAwait(false);
+                return ([], image.Width, image.Height);
+            }
+            finally
+            {
+                // After a failure the chip may still be at work on them. If it is the chip that failed, that is said already.
+                if (there.Count > 0) try { await chip.SynchronizeAsync().ConfigureAwait(false); } catch (Exception) { }
+                foreach (var buffer in there) buffer.Dispose();
+            }
+        }
+
+        private Task<Flux2Image> RunAsync(AiImageRequest request, List<Flux2ReferenceImage> references, int width, int height, int seed, int steps)
+            => pipe.RunAsync(new Flux2Request
+            {
+                Prompt = request.Prompt, Seed = seed, Steps = steps, Width = width, Height = height, DeviceImage = request.Take != null,
+                References = references.Count == 0 ? null : references,
                 Progress = (stage, step, _) => request.Progress?.Invoke(stage switch
                 {
                     "transformer" => new(AiImageStage.Loading, 0, steps),
@@ -324,10 +391,8 @@ public sealed class AiImageEngine : IDisposable
                     _ when stage.StartsWith("denoise", StringComparison.Ordinal) => new(AiImageStage.Drawing, step + 1, steps),
                     _ => new AiImageProgress(AiImageStage.Reading, 0, steps),
                 }),
-            }).ConfigureAwait(false);
-            return (image.Rgba, image.Width, image.Height);
-        }
+            });
 
-        public override void Dispose() => pipe.Dispose();
+        public override void Dispose() { pipe.Dispose(); _pixels.Dispose(); }
     }
 }

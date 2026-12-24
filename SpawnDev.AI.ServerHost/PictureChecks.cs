@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using ILGPU.Runtime;
 using SpawnDev.AI;
@@ -55,6 +56,35 @@ internal static class PictureChecks
         }
     }
 
+    /// <summary>Bytes to floats and back, on the chip: exactly what .NET makes of them, for every byte in every place.</summary>
+    private static async Task PixelsAsync(Accelerator acc, Action<bool, string> check)
+    {
+        var bytes = new byte[4 * 40_000];
+        new Random(7).NextBytes(bytes);
+        for (var i = 0; i < 4 * 256; i++) bytes[i] = (byte)(i / 4);
+        using var kernels = new PixelKernels(acc);
+        using var packed = acc.Allocate1D(MemoryMarshal.Cast<byte, int>(bytes).ToArray());
+        using var picture = acc.Allocate1D<float>(3 * packed.Length);
+        using var back = acc.Allocate1D<int>(packed.Length);
+        kernels.Unpack(packed.View, picture.View);
+        kernels.Pack(picture.View, back.View);
+        await acc.SynchronizeAsync();
+        var floats = await picture.CopyToHostAsync<float>(0, picture.Length);
+        check(floats.Select((v, i) => v == bytes[i / 3 * 4 + i % 3] / 255f).All(same => same), "pixels go to the chip exactly");
+        var again = MemoryMarshal.AsBytes((await back.CopyToHostAsync<int>(0, back.Length)).AsSpan()).ToArray();
+        check(again.Select((b, i) => b == (i % 4 == 3 ? 255 : bytes[i])).All(same => same), "and come back as they were, without what shone through");
+
+        // What a model draws lies between the bytes, and beyond both ends. It becomes the byte that the pipelines make of it.
+        var drawn = Enumerable.Range(0, 30_000).Select(i => (i - 1000) / 28_000f).ToArray();
+        using var between = acc.Allocate1D(drawn);
+        using var levels = acc.Allocate1D<int>(drawn.Length / 3);
+        kernels.Pack(between.View, levels.View);
+        await acc.SynchronizeAsync();
+        var made = MemoryMarshal.AsBytes((await levels.CopyToHostAsync<int>(0, levels.Length)).AsSpan()).ToArray();
+        var off = drawn.Select((v, i) => Math.Abs(made[i / 3 * 4 + i % 3] - Math.Clamp(v * 255.0, 0, 255))).Max();
+        check(off < 0.501, $"what lies between two bytes becomes the nearer one ({off:F4} away at most)");
+    }
+
     private static async Task DrawAsync(string what, string chip, string? folder, Action<bool, string> check)
     {
         var toy = what == "toy";
@@ -84,6 +114,8 @@ internal static class PictureChecks
                     (pipe.NumInferenceSteps, pipe.GuidanceScale, pipe.Seed) = (1, 0f, 7);
                     before = (await pipe.RunAsync(new ImageGenerationInput { Prompt = Words })).ImageRGBA;
                 }
+
+            await PixelsAsync(acc, check);
 
             using var engine = new AiImageEngine(source, http, acc) { DefaultModel = what };
             if (toy) engine.Models.AddRange([new("toy", ToyPainter.Repo) { NeededBytes = 10_000_000 }, new("larger", ToyPainter.Repo) { NeededBytes = 20_000_000 }]);
@@ -157,6 +189,51 @@ internal static class PictureChecks
             var many = await Refused(new(Words) { References = [.. Enumerable.Repeat(given, option.MaxReferences + 1)] });
             check(many.StartsWith("ArgumentException"), $"more pictures than it takes ({many})");
             check(!engine.IsLoaded, "and none of these loaded a model");
+
+            // Pictures that are on the chip, as the browser's worker has them.
+            static Action<MemoryBuffer1D<int, Stride1D.Dense>> Put(byte[] rgba) => there => there.CopyFromCPU(MemoryMarshal.Cast<byte, int>(rgba).ToArray());
+            byte[] taken = [];
+            Func<MemoryBuffer1D<int, Stride1D.Dense>, Task> take = async there => taken = MemoryMarshal.AsBytes((await there.CopyToHostAsync<int>(0, there.Length)).AsSpan()).ToArray();
+            if (option.Family == AiImageFamily.StableDiffusion)
+            {
+                var bytes = await engine.GenerateAsync(new AiImageRequest(Words) { Seed = 7, Take = take });
+                check(taken.Length == 0 && bytes.Rgba.AsSpan().SequenceEqual(first.Rgba), "a pipeline that only hands out bytes does so when it is asked for the chip's");
+                // The room is asked for before the files are looked for, so a model that is not there does for this.
+                engine.Models.Add(option with { Name = "elsewhere", Family = AiImageFamily.Flux2 });
+                rooms.Clear();
+                await engine.EvictAsync();
+                await Refused(new(Words) { Model = "elsewhere", Take = take, References = [new(1024, 512, []) { Put = Put([]) }, new(300, 200, []) { Put = Put([]) }, given] });
+                var room = option.NeededBytes + 12 * (1024 * 512 + 300 * 200) + 4 * 1024 * 512 + 16 * 1024 * 1024;
+                check(rooms.SequenceEqual([$"elsewhere {room} to load"]) && engine.NeededBytes == engine.Resolve(null)!.NeededBytes, $"the room for the pictures on the chip is asked for with the model's ({string.Join(", ", rooms)}; {room})");
+            }
+            else
+            {
+                AiImageInput old = new(first.Width, first.Height, first.Rgba), there = new(first.Width, first.Height, []) { Put = Put(first.Rgba) };
+                var plain = await engine.GenerateAsync(new AiImageRequest(Words) { Seed = 7, Take = take });
+                check(plain.Rgba.Length == 0 && taken.AsSpan().SequenceEqual(first.Rgba), "taken from the chip, the picture is byte for byte the same");
+                var bytes = await engine.GenerateAsync(new AiImageRequest("make the fox blue") { Seed = 7, References = [old] });
+                var held = acc.AllocatedDeviceBytes - acc.ReclaimableDeviceBytes();
+                taken = [];
+                bool gone = true;
+                await engine.GenerateAsync(new AiImageRequest("make the fox blue") { Seed = 7, References = [there], Take = async b => { var drop = engine.EvictAsync(); await Task.Delay(300); gone = drop.IsCompleted; await take(b); } });
+                check(taken.AsSpan().SequenceEqual(bytes.Rgba), "and so is one that was changed, from a picture on the chip");
+                check(!gone, "a model that is to be dropped stays until the pixels are taken");
+                foreach (var stop in new[] { AiImageStage.Reading, AiImageStage.Drawing, AiImageStage.Finishing })
+                {
+                    using var cancel = new CancellationTokenSource();
+                    taken = [];
+                    var stopped = false;
+                    try { await engine.GenerateAsync(new AiImageRequest("make the fox blue") { Seed = 7, References = [there], Take = take, Progress = p => { if (p.Stage == stop) cancel.Cancel(); } }, cancel.Token); }
+                    catch (OperationCanceledException) { stopped = true; }
+                    check(stopped && taken.Length == 0, $"stopped at {stop}, nothing is taken");
+                }
+                var failed = await Refused(new("make the fox blue") { References = [there with { Put = _ => throw new IOException("no pixels") }] });
+                check(failed.Contains("no pixels"), $"what goes wrong with the pixels is said ({failed})");
+                await engine.GenerateAsync(new AiImageRequest("make the fox blue") { Seed = 7, References = [there], Take = take });
+                check(taken.AsSpan().SequenceEqual(bytes.Rgba), "and the next one is drawn as before");
+                var after = acc.AllocatedDeviceBytes - acc.ReclaimableDeviceBytes();
+                check(after <= held, $"nothing of it is left on the chip ({held:N0} bytes in use before, {after:N0} after)");
+            }
 
             if (toy)
             {
