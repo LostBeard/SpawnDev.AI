@@ -37,6 +37,15 @@ public sealed partial class AiVoiceEngine
     /// </remarks>
     public const string KokoroPrefix = "kokoro:";
 
+    /// <summary>The built-in voices, for a host that asks before a download, or shows and deletes models: with a <see cref="HubModelProvider"/> that knows it, one pull brings the model and all of its English voices.</summary>
+    public static readonly HubModelOption Kokoro = new("kokoro-82m", KokoroVoicePack.VoiceRepoId, "onnx/model.onnx", 340_154_952, "Reads aloud, in English.")
+    {
+        Speaks = true, MoreFiles = [.. KokoroVoicePack.EnglishVoiceNames.Select(KokoroVoicePack.VoicePath)],
+    };
+
+    /// <summary>What Kokoro takes on the chip while it speaks in parts of about 90 characters (<see cref="KokoroPartLimit"/>), for a host's budget. Measured on CUDA: 440 MB after a short sentence, 660 MB after long ones. A fast chip that says 180 in one go keeps 1 GB.</summary>
+    public const long KokoroNeededBytes = 700_000_000;
+
     /// <summary>Friendly name reported back to callers for a built-in voice.</summary>
     public string KokoroModelName { get; set; } = "kokoro-82m";
 
@@ -79,18 +88,51 @@ public sealed partial class AiVoiceEngine
         int? maxSpokenCharacters, CancellationToken ct)
     {
         var name = KokoroVoiceName(voiceId);
-        await EnsureKokoroLoadedAsync(ct).ConfigureAwait(false);
         var pack = await LoadKokoroPackAsync(name, ct).ConfigureAwait(false);
 
         text = TrimToSpeakableLength(text, maxSpokenCharacters);
+        var said = new List<AiSpeech>();
+        for (var rest = text; ;)
+        {
+            var end = KokoroPartEnd(rest, KokoroPartLimit);
+            said.Add(await SpeakKokoroPartAsync(rest[..end].Trim(), name, pack, ct).ConfigureAwait(false));
+            if (string.IsNullOrWhiteSpace(rest = rest[end..])) break;
+        }
+        if (said.Count == 1) return said[0];
+        return new AiSpeech([.. said.SelectMany(s => s.Samples)], said[0].SampleRate, KokoroModelName, said.Sum(s => s.InferenceMs)) { SpokenText = text };
+    }
 
+    // How long the last part took for each of its characters. 0: nothing was said yet.
+    private double _kokoroMsPerCharacter;
+
+    /// <summary>
+    /// How much is said in one go, in characters. Windows resets a graphics driver when one kernel runs longer than 2 s, and everything on the chip is lost. The kernels of the vocoder
+    /// take longer the longer the text is. Measured on a GeForce 940MX (CUDA): 176 characters (29 s in all) went well, 240 were too much. So a part may take 15 s, by the speed of
+    /// the one before it, and the first one, whose speed nobody knows, is short. A fast chip says everything in one go from then on: the model itself can take about 500.
+    /// </summary>
+    private int KokoroPartLimit => _kokoroMsPerCharacter <= 0 ? 80 : (int)Math.Clamp(15_000 / _kokoroMsPerCharacter, 40, 400);
+
+    /// <summary>Where a part of at most <paramref name="limit"/> characters ends best: with a sentence, else at a comma, else between two words.</summary>
+    internal static int KokoroPartEnd(string text, int limit)
+    {
+        if (text.Length <= limit) return text.Length;
+        var sentence = SentenceEndOffsets(text).LastOrDefault(e => e <= limit);
+        if (sentence > 0) return sentence;
+        for (var i = limit - 1; i > 0; i--)
+            if (text[i] is ',' or ';' or ':' && char.IsWhiteSpace(text[i + 1])) return i + 1;
+        var gap = text.LastIndexOf(' ', limit);
+        return gap > 0 ? gap : limit;
+    }
+
+    private async Task<AiSpeech> SpeakKokoroPartAsync(string text, string name, KokoroVoicePack pack, CancellationToken ct)
+    {
         // ⚠️ The phonemizer runs OUTSIDE the inference gate. It is pure CPU string work and holding the
         // gate through it would serialise two callers on something that does not touch the device.
         var phonemes = _phonemizer.Value.ToSymbols(text);
 
         // One synthesis at a time, for the same reason the clone path does it: the pipelines share an
         // accelerator, a buffer pool and graph-capture state.
-        await _inferGate.WaitAsync(ct).ConfigureAwait(false);
+        await EnterAsync(EnsureKokoroLoadedAsync, () => _kokoro != null, ct).ConfigureAwait(false);
         try
         {
             // ── Where does the time go? ──
@@ -150,6 +192,7 @@ public sealed partial class AiVoiceEngine
             var started = DateTime.UtcNow;
             var audio = await _kokoro!.SpeakAsync(phonemes, pack, ct: ct).ConfigureAwait(false);
             var ms = (DateTime.UtcNow - started).TotalMilliseconds;
+            _kokoroMsPerCharacter = ms / Math.Max(text.Length, 1);
 
             // ⚠️ UNCONDITIONAL, like AiSpeechEngine's. One line per spoken reply, and it is the only
             // thing that says WHERE a slow synthesis went - a number nobody can see is a number nobody
@@ -264,8 +307,7 @@ public sealed partial class AiVoiceEngine
         // ⚠️ Under the load gate. The desktop host serves real concurrent requests, so two first-time
         // calls for different voices would otherwise mutate this Dictionary at the same time - and a
         // torn Dictionary is a corrupted process, not a slow one. Re-checked inside, because the voice
-        // may have been fetched while this call waited. No deadlock: EnsureKokoroLoadedAsync has already
-        // taken and released the same gate before this runs.
+        // may have been fetched while this call waited. No deadlock: nothing that holds the gate calls this.
         await _kokoroGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {

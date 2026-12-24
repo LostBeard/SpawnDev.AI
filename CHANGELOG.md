@@ -31,6 +31,14 @@ Notable changes per release. Stable from 1.1.0.
 - Fixed: room was made for 200 MB when a speech model was loaded. Whisper tiny takes 490 MB, Parakeet 3 GB: `AiSpeechEngine.NeededBytes`.
 - `HubModelOption.MoreFiles`: a model of several files is one download with one progress, and one deletion. `Hears` marks a speech model, which no list offers to be asked;
   `AiSpeechEngine.WhisperTiny` is one. Gated by `speech-pull-test`.
+- `AiVoiceEngine.Kokoro`: the Kokoro voice model with its 28 English voices as one download (340 MB) and one deletion. `HubModelOption.Speaks` marks a model that speaks, which no list
+  offers to be asked. Gated by `voice-pull-test`.
+- Fixed: a voice model that was dropped for another one while it was speaking was freed under the running synthesis. The drop waits now, never for a load, and a model that is gone when
+  its turn comes is loaded again. Gated by `voice-pull-test`.
+- Fixed: a model of several files counted as installed when its main file was there: one of the others that was missing was never fetched again, and the size was that of the main file.
+  Gated by `voice-pull-test`.
+- Fixed: a long text broke the engine on a slow chip (GeForce 940MX, from about 200 characters): one kernel of Kokoro's vocoder ran longer than the 2 s after which Windows resets a graphics
+  driver. A text is said in parts now, as long as the measured speed allows, and none is longer than the model can take. Gated by `voice-pull-test`.
 
 ## SpawnDev.AI.Server 1.5.6 + SpawnDev.AI 1.5.2 - 2026-12-23 - Ollama's own clients, Claude Code, the models of other programs
 

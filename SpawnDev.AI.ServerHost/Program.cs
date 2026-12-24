@@ -60,6 +60,13 @@ if (args.Length > 0 && args[0] == "voice-test")
     Environment.ExitCode = await VoiceChecks.RunAsync(args);
     return;
 }
+// Gate: `voice-pull-test [cuda|opencl|cpu]` - one pull brings Kokoro and all its voices, which then speak without a network, also when they are dropped meanwhile (VoicePullChecks.cs).
+if (args.Length > 0 && args[0] == "voice-pull-test")
+{
+    Environment.ExitCode = await VoicePullChecks.RunAsync(args);
+    return;
+}
+
 // Gate: `speech-pull-test [cuda|opencl|cpu]` - one pull brings all files of whisper-tiny, and a delete removes them (SpeechPullChecks.cs).
 if (args.Length > 0 && args[0] == "speech-pull-test")
 {

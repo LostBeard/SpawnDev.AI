@@ -257,8 +257,6 @@ public sealed partial class AiVoiceEngine : IDisposable
             throw new ArgumentOutOfRangeException(nameof(referenceSampleRate), referenceSampleRate,
                 "sample rate must be positive");
 
-        await EnsureLoadedAsync(ct).ConfigureAwait(false);
-
         text = TrimToSpeakableLength(text, maxSpokenCharacters);
 
         // 🔴 ZIPVOICE CANNOT RENDER A LONG UTTERANCE, SO IT IS NOT GIVEN ONE. MEASURED 2026-09-15 on
@@ -280,7 +278,7 @@ public sealed partial class AiVoiceEngine : IDisposable
         if (segments.Count == 0) segments = new List<string> { text };
 
         // One synthesis at a time - see _inferGate. A background warm pass counts as one.
-        await _inferGate.WaitAsync(ct).ConfigureAwait(false);
+        await EnterAsync(EnsureLoadedAsync, () => _pipeline != null, ct).ConfigureAwait(false);
         double inferenceMs;
         SpawnDev.ILGPU.ML.Pipelines.ZipVoiceResult result;
         try
@@ -490,8 +488,13 @@ public sealed partial class AiVoiceEngine : IDisposable
             throw new ArgumentOutOfRangeException(nameof(referenceSampleRate), referenceSampleRate,
                 "sample rate must be positive");
 
-        await EnsureLoadedAsync(ct).ConfigureAwait(false);
+        await EnterAsync(EnsureLoadedAsync, () => _pipeline != null, ct).ConfigureAwait(false);
+        try { return Prepare(voiceId, displayName, referenceText, referenceSamples, referenceSampleRate); }
+        finally { _inferGate.Release(); }
+    }
 
+    private PreparedVoice Prepare(string voiceId, string displayName, string referenceText, float[] referenceSamples, int referenceSampleRate)
+    {
         // Same order as ZipVoicePipeline.SynthesizeAsync, and the order matters: dead air comes off FIRST,
         // then the deliberate tail goes on. Reversed, the trim takes back the pad that stops the reference's
         // last word bleeding into the generated line.
@@ -547,10 +550,9 @@ public sealed partial class AiVoiceEngine : IDisposable
                 $"voice '{voiceId}' is not prepared; call PrepareVoiceAsync first. Prepared: "
                 + (_voices.Count == 0 ? "(none)" : string.Join(", ", _voices.Keys)));
 
-        await EnsureLoadedAsync(ct).ConfigureAwait(false);
         text = TrimToSpeakableLength(text, maxSpokenCharacters);
 
-        await _inferGate.WaitAsync(ct).ConfigureAwait(false);
+        await EnterAsync(EnsureLoadedAsync, () => _pipeline != null, ct).ConfigureAwait(false);
         try
         {
             var started = DateTime.UtcNow;
@@ -996,15 +998,36 @@ public sealed partial class AiVoiceEngine : IDisposable
             return await reader.ReadToEndAsync(ct).ConfigureAwait(false);
     }
 
-    /// <summary>Release the resident voice model.</summary>
-    public Task EvictAsync()
+    /// <summary>Takes <see cref="_inferGate"/> with the model there. It may be dropped for another one between its load and that: then it is loaded again.</summary>
+    private async Task EnterAsync(Func<CancellationToken, Task> load, Func<bool> loaded, CancellationToken ct)
     {
-        DisposeSessions();
-        // ⚠️ UnloadKokoro, not DisposeKokoro: an evict must leave the engine USABLE. Disposing the load
-        // gate here would make the next reply throw ObjectDisposedException from the reload, which is a
-        // dead engine rather than a freed one.
-        UnloadKokoro();
-        return Task.CompletedTask;
+        while (true)
+        {
+            await load(ct).ConfigureAwait(false);
+            await _inferGate.WaitAsync(ct).ConfigureAwait(false);
+            if (loaded()) return;
+            _inferGate.Release();
+        }
+    }
+
+    /// <summary>Release the resident voice models, once what is being spoken is finished. One that is just being loaded stays: somebody waits for it.</summary>
+    public async Task EvictAsync()
+    {
+        await _inferGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            // Never wait for a load here: it may be waiting for the room this eviction is to make.
+            if (await _gate.WaitAsync(0).ConfigureAwait(false))
+                try { DisposeSessions(); }
+                finally { _gate.Release(); }
+            // ⚠️ UnloadKokoro, not DisposeKokoro: an evict must leave the engine USABLE. Disposing the load
+            // gate here would make the next reply throw ObjectDisposedException from the reload, which is a
+            // dead engine rather than a freed one.
+            if (await _kokoroGate.WaitAsync(0).ConfigureAwait(false))
+                try { UnloadKokoro(); }
+                finally { _kokoroGate.Release(); }
+        }
+        finally { _inferGate.Release(); }
     }
 
     private void DisposeSessions()

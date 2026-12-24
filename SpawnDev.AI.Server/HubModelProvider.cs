@@ -37,6 +37,9 @@ public sealed record HubModelOption(string Name, string Repo, string File, long 
     /// <summary>Set for a model that hears speech and cannot chat (<see cref="AiSpeechEngine"/>). It can be pulled and deleted, but no list offers it to be asked.</summary>
     public bool Hears { get; init; }
 
+    /// <summary>It reads aloud and answers no chat: <see cref="AiVoiceEngine"/> loads it.</summary>
+    public bool Speaks { get; init; }
+
     /// <summary>
     /// More files of the repository that belong to it. A pull fetches them before <see cref="File"/>, so that the model is complete when that one is, and
     /// <see cref="ApproxSizeBytes"/> counts them all.
@@ -142,7 +145,7 @@ public sealed class HubModelProvider : IAiModelProvider
 
     public Task<IReadOnlyList<AiModelInfo>> ListAsync(CancellationToken ct = default)
         => Task.FromResult<IReadOnlyList<AiModelInfo>>(
-            _models.Where(m => !m.Hears).Select(m => m.Embedding is { } made ? new AiModelInfo(m.Name, m.ApproxSizeBytes, "bert", "F32", made.MaxTokens, ["embedding"]) : new AiModelInfo(m.Name, m.ApproxSizeBytes, "gguf",
+            _models.Where(m => m is { Hears: false, Speaks: false }).Select(m => m.Embedding is { } made ? new AiModelInfo(m.Name, m.ApproxSizeBytes, "bert", "F32", made.MaxTokens, ["embedding"]) : new AiModelInfo(m.Name, m.ApproxSizeBytes, "gguf",
                 OllamaCacheModelProvider.QuantOf(m.File), 0, m.Thinks ?? _thinks.GetValueOrDefault(m.Name) ? [.. GgufFiles.Capabilities, "thinking"] : GgufFiles.Capabilities)).ToList());
 
     // What the files said that were loaded so far.
@@ -214,9 +217,16 @@ public sealed class HubModelProvider : IAiModelProvider
     {
         if (Find(name) is not { } opt || _source is not ICachingModelSource caching) return null;
         var key = StoreKey(opt, caching);
-        if (caching.ActiveDownloads.Any(d => d.Key == key) || !await caching.Store.ExistsAsync(key, ct).ConfigureAwait(false)) return null;
+        if (caching.ActiveDownloads.Any(d => d.Key == key)) return null;
+        var keys = KeysOf(opt, caching); // all of its files, or a pull would not bring the one that is missing
+        foreach (var part in keys)
+            if (!await caching.Store.ExistsAsync(part, ct).ConfigureAwait(false)) return null;
         long size = opt.ApproxSizeBytes;
-        if (caching.Store is IResumableModelStore resumable) size = (await resumable.GetStateAsync(key, ct).ConfigureAwait(false)).BytesWritten;
+        if (caching.Store is IResumableModelStore resumable)
+        {
+            size = 0;
+            foreach (var part in keys) size += (await resumable.GetStateAsync(part, ct).ConfigureAwait(false)).BytesWritten;
+        }
         var id = caching.Store is IContentIdStore ids ? await ids.GetContentIdAsync(key, ct).ConfigureAwait(false) : null;
         // a FileModelStore keeps each entry as one file named by its key (the key its ListAsync returns is the file name)
         DateTime? modified = caching.Store is FileModelStore files && new FileInfo(Path.Combine(files.RootDirectory, key)) is { Exists: true } file ? file.LastWriteTimeUtc : null;
@@ -325,7 +335,7 @@ public sealed class HubModelProvider : IAiModelProvider
     {
         var opt = Find(name)
             ?? throw new FileNotFoundException($"Model '{name}' is not in the hub model list.");
-        if (opt.Embedding != null || opt.Hears) throw new NotSupportedException($"\"{opt.Name}\" does not support chat");
+        if (opt.Embedding != null || opt.Hears || opt.Speaks) throw new NotSupportedException($"\"{opt.Name}\" does not support chat");
         LoadingModel = opt.Name;
         try
         {
