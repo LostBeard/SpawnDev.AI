@@ -29,16 +29,17 @@ public sealed class OllamaCacheModelProvider : IAiModelProvider
     {
         var m = _store.Resolve(name);
         if (m == null) return null;
-        string arch = "gguf"; long ctxLen = 0;
+        string arch = "gguf"; long ctxLen = 0; var can = Capabilities(m);
         try
         {
             await using var hs = File.OpenRead(m.GgufPath);
             var gm = await GGUFParser.ParseHeaderAsync(hs, ct).ConfigureAwait(false);
             if (!string.IsNullOrEmpty(gm.Architecture)) arch = gm.Architecture;
             ctxLen = gm.ContextLength;
+            can = GgufFiles.With(can, gm);
         }
         catch { /* header unreadable - fall back to shallow metadata */ }
-        return new AiModelInfo(m.Name, m.GgufSize, arch, QuantOf(m.Name), ctxLen, Capabilities(m)) { DefaultOptionsJson = m.ParamsJson };
+        return new AiModelInfo(m.Name, m.GgufSize, arch, QuantOf(m.Name), ctxLen, can) { DefaultOptionsJson = m.ParamsJson };
     }
 
     public Task<string?> ResolveAsync(string name, CancellationToken ct = default)

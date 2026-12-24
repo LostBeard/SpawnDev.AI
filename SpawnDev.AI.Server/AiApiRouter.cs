@@ -12,7 +12,7 @@ namespace SpawnDev.AI.Server;
 /// writes through <see cref="IAiServerTransport"/> - the desktop HTTP host and the browser worker
 /// host run THIS same code.
 /// </summary>
-public sealed class AiApiRouter
+public sealed partial class AiApiRouter
 {
     private static readonly JsonSerializerOptions J = new(JsonSerializerDefaults.Web);
     private readonly AiChatEngine _engine;
@@ -120,9 +120,14 @@ public sealed class AiApiRouter
             case ("POST", "/api/pull"): await ApiPull(Body(body), t); return true;
             case ("DELETE", "/api/delete"): await ApiDelete(Body(body), t); return true;
             case ("POST", "/v1/chat/completions"): await ChatRoute(Body(body), t, Protocol.OpenAi, tt => RefusalsAsBadRequest(tt, Protocol.OpenAi, ttt => V1ChatCompletions(Body(body), ttt))); return true;
+            case ("POST", "/v1/completions"): await ChatRoute(Body(body), t, Protocol.OpenAi, tt => RefusalsAsBadRequest(tt, Protocol.OpenAi, ttt => V1Completions(Body(body), ttt))); return true;
+            case ("POST", "/v1/responses"): await ChatRoute(Body(body), t, Protocol.OpenAi, tt => RefusalsAsBadRequest(tt, Protocol.OpenAi, ttt => V1Responses(Body(body), ttt))); return true;
             case ("POST", "/api/chat"): await ChatRoute(Body(body), t, Protocol.Ollama, tt => RefusalsAsBadRequest(tt, Protocol.Ollama, ttt => ApiChat(Body(body), ttt))); return true;
             case ("POST", "/api/generate"): await ChatRoute(Body(body), t, Protocol.Ollama, tt => RefusalsAsBadRequest(tt, Protocol.Ollama, ttt => ApiGenerate(Body(body), ttt))); return true;
             case ("POST", "/v1/messages"): await ChatRoute(Body(body), t, Protocol.Anthropic, tt => RefusalsAsBadRequest(tt, Protocol.Anthropic, ttt => V1Messages(Body(body), ttt))); return true;
+            case ("POST", "/api/embed") when Embeddings != null: await ApiEmbed(Body(body), t); return true;
+            case ("POST", "/api/embeddings") when Embeddings != null: await ApiEmbeddings(Body(body), t); return true;
+            case ("POST", "/v1/embeddings") when Embeddings != null: await V1Embeddings(Body(body), t); return true;
             case ("POST", "/v1/messages/count_tokens"): await ChatRoute(Body(body), t, Protocol.Anthropic, tt => V1CountTokens(Body(body), tt)); return true;
             // ?cached=0: the in-memory state alone (Cached null), without the provider's cache walk: what a poller that only watches for changes asks for.
             case ("GET", "/ai/hive/state"):
@@ -428,6 +433,7 @@ public sealed class AiApiRouter
         AdapterRef? adapter;
         try { adapter = ReadChatAdapter(req); CheckResume(req); }
         catch (ArgumentException ex) { await ProtocolError(t, protocol, ex.Message, 400); return; }
+        if (Embeddings?.Find(GetString(req, "model") ?? "") is { } silent) { await ProtocolError(t, protocol, $"\"{silent.Name}\" does not support chat", 400); return; }
         var tracked = new StartTrackingTransport(t);
         try
         {
@@ -718,6 +724,19 @@ public sealed class AiApiRouter
                 size_vram = _engine.Registry.OnProcessor ? 0 : bytes,
                 context_length = contextLength,
             });
+        foreach (var (option, bytes) in Embeddings?.Loaded() ?? [])
+            if (await _engine.ShowModelAsync(option.Name, t.Aborted) is { } info)
+                models.Add(new
+                {
+                    name = option.Name,
+                    model = option.Name,
+                    size = bytes,
+                    digest = (await _engine.Registry.Provider.InstalledAsync(option.Name, t.Aborted))?.Digest ?? NoDigest,
+                    details = Details(info),
+                    expires_at = GoTime(DateTime.MaxValue),
+                    size_vram = _engine.Registry.OnProcessor ? 0 : bytes,
+                    context_length = option.Embedding!.MaxTokens,
+                });
         await t.WriteJsonAsync(200, new { models });
     }
 
@@ -838,20 +857,15 @@ public sealed class AiApiRouter
         long created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
         var adapter = ReadChatAdapter(req);
-        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req), LongPrompt = AiLongPrompt.Refuse };
+        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req), LongPrompt = AiLongPrompt.Refuse, Think = ReadThink(req) };
 
         if (!stream)
         {
             var res = await _engine.ChatAsync(request, t.Aborted);
-            object message = res.ToolCalls.Count > 0
-                ? new
-                {
-                    role = "assistant",
-                    content = (string?)null,
-                    tool_calls = res.ToolCalls.Select((tc, ix) => new
-                    { id = OpenAiCallId(ix), type = "function", function = new { name = tc.Name, arguments = tc.ArgumentsJson } }).ToArray(),
-                }
-                : new { role = "assistant", content = (string?)res.Text };
+            var message = new Dictionary<string, object?> { ["role"] = "assistant", ["content"] = res.ToolCalls.Count > 0 ? null : res.Text };
+            if (res.Thinking != null) message["reasoning"] = res.Thinking;   // Ollama's name for it; OpenAI itself keeps it to itself
+            if (res.ToolCalls.Count > 0) message["tool_calls"] = res.ToolCalls.Select((tc, ix) => new
+                { id = OpenAiCallId(ix), type = "function", function = new { name = tc.Name, arguments = tc.ArgumentsJson } }).ToArray();
             string finish = res.ToolCalls.Count > 0 ? "tool_calls" : FinishReason(res);
             await t.WriteJsonAsync(200, new
             {
@@ -869,15 +883,15 @@ public sealed class AiApiRouter
         t = alive;
         var start = Once(() => t.StartEventStreamAsync(AiEventStreamKind.Sse));
         bool first = true;
-        var res2 = await _engine.ChatStreamAsync(request, async delta =>
+        async Task Say(string kind, string text)
         {
             await start();
-            var choice = first
-                ? new { index = 0, delta = (object)new { role = "assistant", content = delta }, finish_reason = (string?)null }
-                : new { index = 0, delta = (object)new { content = delta }, finish_reason = (string?)null };
+            var delta = first ? new Dictionary<string, string> { ["role"] = "assistant", [kind] = text } : new Dictionary<string, string> { [kind] = text };
             first = false;
-            await t.WriteEventAsync(null, new { id, @object = "chat.completion.chunk", created, model, choices = new[] { choice } });
-        }, start, t.Aborted);
+            await t.WriteEventAsync(null, new { id, @object = "chat.completion.chunk", created, model, choices = new[] { new { index = 0, delta, finish_reason = (string?)null } } });
+        }
+        request.OnThinking = thought => Say("reasoning", thought);
+        var res2 = await _engine.ChatStreamAsync(request, text => Say("content", text), start, t.Aborted);
         await start();
         foreach (var (tc, ix) in res2.ToolCalls.Select((tc, ix) => (tc, ix)))
         {
@@ -916,15 +930,14 @@ public sealed class AiApiRouter
         var tools = GetTools(req);
         var adapter = ReadChatAdapter(req);
         bool refuse = GetBool(req, "truncate") == false;   // Ollama's field: an error instead of a shortened conversation
-        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req), LongPrompt = refuse ? AiLongPrompt.Refuse : AiLongPrompt.DropOldest };
+        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req), LongPrompt = refuse ? AiLongPrompt.Refuse : AiLongPrompt.DropOldest, Think = ReadThink(req) };
 
         if (tools != null)
         {
             var res = await _engine.ChatAsync(request, t.Aborted);
             // A tool call empties content (Ollama shape): the raw markup must not leak as visible text.
-            object toolMsg = res.ToolCalls.Count > 0
-                ? new { role = "assistant", content = "", tool_calls = res.ToolCalls.Select(tc => new { function = new { name = tc.Name, arguments = ParseJsonOrEmpty(tc.ArgumentsJson) } }).ToArray() }
-                : new { role = "assistant", content = res.Text };
+            var toolMsg = OllamaMessage(res.ToolCalls.Count > 0 ? "" : res.Text, res.Thinking);
+            if (res.ToolCalls.Count > 0) toolMsg["tool_calls"] = res.ToolCalls.Select(tc => new { function = new { name = tc.Name, arguments = ParseJsonOrEmpty(tc.ArgumentsJson) } }).ToArray();
             string doneReason = res.ToolCalls.Count > 0 ? "stop" : OllamaDone(res);
             if (!stream) { await t.WriteJsonAsync(200, OllamaDoneFrame(model, created, "message", toolMsg, res, doneReason)); return; }
             await t.StartEventStreamAsync(AiEventStreamKind.Ndjson);
@@ -936,11 +949,16 @@ public sealed class AiApiRouter
         if (!stream)
         {
             var res = await _engine.ChatAsync(request, t.Aborted);
-            await t.WriteJsonAsync(200, OllamaDoneFrame(model, created, "message", new { role = "assistant", content = res.Text }, res, OllamaDone(res)));
+            await t.WriteJsonAsync(200, OllamaDoneFrame(model, created, "message", OllamaMessage(res.Text, res.Thinking), res, OllamaDone(res)));
             return;
         }
 
         var start = Once(() => t.StartEventStreamAsync(AiEventStreamKind.Ndjson));
+        request.OnThinking = async thought =>
+        {
+            await start();
+            await t.WriteEventAsync(null, new { model, created_at = created, message = OllamaMessage("", thought), done = false });
+        };
         if (!refuse) await start();   // nothing left to refuse: the client hears from us while the model loads
         var res2 = await _engine.ChatStreamAsync(request, async delta =>
         {
@@ -949,6 +967,28 @@ public sealed class AiApiRouter
         }, start, t.Aborted);
         await start();
         await t.WriteEventAsync(null, OllamaDoneFrame(model, created, "message", new { role = "assistant", content = "" }, res2, OllamaDone(res2)));
+    }
+
+    // "thinking" only where there is some, as Ollama sends it: older clients do not know the field.
+    private static Dictionary<string, object?> OllamaMessage(string content, string? thinking)
+    {
+        var message = new Dictionary<string, object?> { ["role"] = "assistant", ["content"] = content };
+        if (thinking != null) message["thinking"] = thinking;
+        return message;
+    }
+
+    /// <summary>
+    /// Whether the model is to reason first: Ollama's <c>think</c> (true, false or a level), OpenAI's <c>reasoning_effort</c> or <c>reasoning.effort</c>, Anthropic's
+    /// <c>thinking.type</c>. Null when the request does not say. A level counts as yes: the models here know no levels. A model that cannot reason just answers.
+    /// </summary>
+    private static bool? ReadThink(JsonElement req)
+    {
+        static bool? Level(string? level) => level is null or "" ? null : level is not ("none" or "off" or "false");
+        if (req.TryGetProperty("think", out var think) && think.ValueKind is JsonValueKind.True or JsonValueKind.False or JsonValueKind.String)
+            return think.ValueKind == JsonValueKind.String ? Level(think.GetString()) : think.GetBoolean();
+        if (req.TryGetProperty("thinking", out var thinking) && thinking.ValueKind == JsonValueKind.Object)
+            return GetString(thinking, "type") switch { "enabled" or "adaptive" => true, "disabled" => false, _ => null };
+        return Level(GetString(req, "reasoning_effort") ?? (req.TryGetProperty("reasoning", out var r) && r.ValueKind == JsonValueKind.Object ? GetString(r, "effort") : null));
     }
 
     private async Task ApiGenerate(JsonElement req, IAiServerTransport t)
@@ -968,12 +1008,16 @@ public sealed class AiApiRouter
         {
             Model = model,
             Messages = GetString(req, "system") is { Length: > 0 } system ? [new AiChatMessage("system", system), new AiChatMessage("user", prompt)] : [new AiChatMessage("user", prompt)],
-            Options = options, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength };
+            Options = options, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, Think = ReadThink(req),
+            OnThinking = stream ? async thought => await t.WriteEventAsync(null, new { model, created_at = created, response = "", thinking = thought, done = false }) : null,
+        };
 
         if (!stream)
         {
             var res = await _engine.ChatAsync(request, t.Aborted);
-            await t.WriteJsonAsync(200, OllamaDoneFrame(model, created, "response", res.Text, res, OllamaDone(res)));
+            var whole = OllamaDoneFrame(model, created, "response", res.Text, res, OllamaDone(res));
+            if (res.Thinking != null) whole["thinking"] = res.Thinking;
+            await t.WriteJsonAsync(200, whole);
             return;
         }
         await t.StartEventStreamAsync(AiEventStreamKind.Ndjson);
@@ -983,12 +1027,14 @@ public sealed class AiApiRouter
         await t.WriteEventAsync(null, OllamaDoneFrame(model, created, "response", "", res2, OllamaDone(res2)));
     }
 
+    private static bool IsUnload(JsonElement req) => req.TryGetProperty("keep_alive", out var keep) && (keep.ValueKind == JsonValueKind.Number ? keep.GetDouble() == 0
+        : keep.ValueKind == JsonValueKind.String && keep.GetString() is "0" or "0s" or "0m" or "0h" or "0ms");
+
     // A chat or a generate without anything to answer is how Ollama's clients load a model ahead of time or, with keep_alive 0, let go of it
     // ("ollama run" sends the one before its first question, "ollama stop" and "ollama rm" the other). Nothing is generated.
     private async Task LoadOrUnload(JsonElement req, string model, string bodyKey, object body, IAiServerTransport t)
     {
-        bool unload = req.TryGetProperty("keep_alive", out var keep) && (keep.ValueKind == JsonValueKind.Number ? keep.GetDouble() == 0
-            : keep.ValueKind == JsonValueKind.String && keep.GetString() is "0" or "0s" or "0m" or "0h" or "0ms");
+        bool unload = IsUnload(req);
         if (unload) await _engine.Registry.EvictAsync(model, t.Aborted);
         else await (await _engine.Registry.AcquireAsync(model, t.Aborted)).DisposeAsync();
         await t.WriteJsonAsync(200, new Dictionary<string, object?>
@@ -1017,13 +1063,14 @@ public sealed class AiApiRouter
         var tools = GetTools(req);
         string id = "msg_" + Guid.NewGuid().ToString("N")[..24];
         var adapter = ReadChatAdapter(req);
-        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req), LongPrompt = AiLongPrompt.Refuse };
+        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req), LongPrompt = AiLongPrompt.Refuse, Think = ReadThink(req) };
 
         if (!stream)
         {
             var res = await _engine.ChatAsync(request, t.Aborted);
             bool hasTool = res.ToolCalls.Count > 0;
             var content = new List<object>();
+            if (res.Thinking != null) content.Add(new { type = "thinking", thinking = res.Thinking, signature = "" });
             if (!hasTool) content.Add(new { type = "text", text = res.Text });
             else if (res.TextWithoutToolCalls.Length > 0) content.Add(new { type = "text", text = res.TextWithoutToolCalls });
             foreach (var tc in res.ToolCalls)
@@ -1043,21 +1090,39 @@ public sealed class AiApiRouter
         // It starts when the engine has taken the request. Until then the answer can still be a 400, after which Claude Code compacts the conversation.
         await using var alive = new PulsingTransport(t, StreamPulse, quiet => quiet.WriteEventAsync("ping", new { type = "ping" }));
         t = alive;
+        // One block after the other: the reasoning if there is any, the text, the calls.
+        var (block, open) = (-1, (string?)null);
+        async Task Close() { if (open != null) await t.WriteEventAsync("content_block_stop", new { type = "content_block_stop", index = block }); open = null; }
+        async Task Open(string kind)
+        {
+            if (open == kind) return;
+            await Close();
+            (block, open) = (block + 1, kind);
+            await t.WriteEventAsync("content_block_start", new { type = "content_block_start", index = block, content_block = kind == "text" ? (object)new { type = "text", text = "" } : new { type = "thinking", thinking = "", signature = "" } });
+        }
         var start = Once(async () =>
         {
             await t.StartEventStreamAsync(AiEventStreamKind.Sse);
             await t.WriteEventAsync("message_start", new { type = "message_start", message = new { id, type = "message", role = "assistant", model, content = Array.Empty<object>(), stop_reason = (string?)null, stop_sequence = (string?)null, usage = new { input_tokens = 0, output_tokens = 1 } } });
-            await t.WriteEventAsync("content_block_start", new { type = "content_block_start", index = 0, content_block = new { type = "text", text = "" } });
+            if (request.Think != true) await Open("text");
         });
+        request.OnThinking = async thought =>
+        {
+            await start();
+            await Open("thinking");
+            await t.WriteEventAsync("content_block_delta", new { type = "content_block_delta", index = block, delta = new { type = "thinking_delta", thinking = thought } });
+        };
         var sres = await _engine.ChatStreamAsync(request, async delta =>
         {
             await start();
-            await t.WriteEventAsync("content_block_delta", new { type = "content_block_delta", index = 0, delta = new { type = "text_delta", text = delta } });
+            await Open("text");
+            await t.WriteEventAsync("content_block_delta", new { type = "content_block_delta", index = block, delta = new { type = "text_delta", text = delta } });
         }, start, t.Aborted);
         await start();
+        if (open != "text" && sres.ToolCalls.Count == 0) await Open("text"); // an empty answer is one too
+        await Close();
 
-        await t.WriteEventAsync("content_block_stop", new { type = "content_block_stop", index = 0 });
-        int bi = 1;
+        int bi = block + 1;
         foreach (var tc in sres.ToolCalls)
         {
             await t.WriteEventAsync("content_block_start", new { type = "content_block_start", index = bi, content_block = new { type = "tool_use", id = "toolu_" + Guid.NewGuid().ToString("N")[..20], name = tc.Name, input = new { } } });
@@ -1114,11 +1179,15 @@ public sealed class AiApiRouter
     // first answer belong to the same instructions: models know one system message, at the start, and a question they are to answer comes last.
     private static List<AiChatMessage> AnthropicMessages(JsonElement req)
     {
-        var messages = ParseMessages(req, "messages");
+        return WithInstructions(ParseMessages(req, "messages"), req.TryGetProperty("system", out var s) ? ExtractContent(s) : "");
+    }
+
+    private static List<AiChatMessage> WithInstructions(List<AiChatMessage> messages, string instructions)
+    {
         int answer = messages.FindIndex(m => m.Role == "assistant");
         var early = messages.Take(answer < 0 ? messages.Count : answer).Where(m => m.Role == "system").ToList();
         messages.RemoveAll(m => early.Any(e => ReferenceEquals(e, m)));
-        var system = string.Join("\n\n", early.Select(m => m.Content).Prepend(req.TryGetProperty("system", out var s) ? ExtractContent(s) : "").Where(text => text.Length > 0));
+        var system = string.Join("\n\n", early.Select(m => m.Content).Prepend(instructions).Where(text => text.Length > 0));
         if (system.Length > 0) messages.Insert(0, new AiChatMessage("system", system));
         return messages;
     }

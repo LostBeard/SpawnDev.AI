@@ -14,10 +14,12 @@ internal static class AiChatWire
     /// <param name="options">Sampling and length (Ollama's options).</param>
     /// <param name="toolsJson">Tool definitions, embedded as parsed JSON.</param>
     /// <param name="resumeFinalMessage">Sends <c>resume_final_message: true</c> (<see cref="AiChatRequest.ResumeFinalMessage"/>); false sends null (absent).</param>
+    /// <param name="think"><see cref="AiChatRequest.Think"/>.</param>
     public static object ChatRequest(string model, IReadOnlyList<AiChatMessage> messages, AiGenerationOptions options, IReadOnlyList<string>? toolsJson,
-        bool resumeFinalMessage = false) => new
+        bool resumeFinalMessage = false, bool? think = null) => new
     {
         model,
+        think,
         messages = messages.Select(m => new { role = m.Role, content = m.Content }),
         // Embedded as parsed JSON, not as strings: the router requires a real array of tool objects
         // and would read an array of quoted strings as no tools at all - silently, since absent tools
@@ -51,8 +53,13 @@ internal static class AiChatWire
 }
 
 /// <summary>Reads one /api/chat response's frames in order: deltas to <c>onDelta</c>, the done reason, usage, and a protocol error.</summary>
-internal sealed class AiChatStreamReader(Action<string>? onDelta, Action<AiChatUsage>? onUsage)
+internal sealed class AiChatStreamReader(Action<string>? onDelta, Action<AiChatUsage>? onUsage, Action<string>? onThinking = null)
 {
+    private void Think(JsonElement message)
+    {
+        if (onThinking != null && message.TryGetProperty("thinking", out var t) && t.ValueKind == JsonValueKind.String && t.GetString() is { Length: > 0 } thought) onThinking(thought);
+    }
+
     /// <summary>The final frame's done_reason ("stop" until one says otherwise).</summary>
     public string DoneReason { get; private set; } = "stop";
 
@@ -85,7 +92,8 @@ internal sealed class AiChatStreamReader(Action<string>? onDelta, Action<AiChatU
                         };
                         break;
                     }
-                    if (root.TryGetProperty("message", out var msg)
+                    if (root.TryGetProperty("message", out var msg)) Think(msg);
+                    if (msg.ValueKind == JsonValueKind.Object
                         && msg.TryGetProperty("content", out var c)
                         && c.GetString() is { Length: > 0 } delta)
                         onDelta?.Invoke(delta);
@@ -104,7 +112,8 @@ internal sealed class AiChatStreamReader(Action<string>? onDelta, Action<AiChatU
                 using (var doc = JsonDocument.Parse(f.Data))
                 {
                     var root = doc.RootElement;
-                    if (root.TryGetProperty("message", out var m)
+                    if (root.TryGetProperty("message", out var m)) Think(m);
+                    if (m.ValueKind == JsonValueKind.Object
                         && m.TryGetProperty("content", out var mc)
                         && mc.GetString() is { Length: > 0 } whole)
                         onDelta?.Invoke(whole);

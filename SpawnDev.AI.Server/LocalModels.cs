@@ -125,14 +125,14 @@ public sealed class LocalModelProvider(Func<IReadOnlyList<LocalModel>> find) : I
     public async Task<AiModelInfo?> ShowAsync(string name, CancellationToken ct = default)
     {
         if (Find(name) is not { } m) return null;
-        var (family, context) = ("gguf", 0L);
+        var (family, context, can) = ("gguf", 0L, GgufFiles.Capabilities);
         try
         {
             var header = await GgufFiles.HeaderAsync(m.Path, ct).ConfigureAwait(false);
-            (family, context) = (header.Architecture, header.ContextLength);
+            (family, context, can) = (header.Architecture, header.ContextLength, GgufFiles.With(can, header));
         }
         catch (Exception ex) when (ex is not OperationCanceledException) { }   // the load says what is wrong with the file
-        return new AiModelInfo(m.Name, m.SizeBytes, family, OllamaCacheModelProvider.QuantOf(m.Name), context, GgufFiles.Capabilities) { DefaultOptionsJson = m.DefaultOptionsJson };
+        return new AiModelInfo(m.Name, m.SizeBytes, family, OllamaCacheModelProvider.QuantOf(m.Name), context, can) { DefaultOptionsJson = m.DefaultOptionsJson };
     }
 
     public Task<string?> ResolveAsync(string name, CancellationToken ct = default) => Task.FromResult(Find(name)?.Name);
@@ -162,7 +162,15 @@ public sealed class LocalModelProvider(Func<IReadOnlyList<LocalModel>> find) : I
 /// <summary>Loading a GGUF file of the local disk, shared by the providers that have one.</summary>
 internal static class GgufFiles
 {
-    public static readonly string[] Capabilities = ["completion", "tools"];
+    public static readonly IReadOnlyList<string> Capabilities = ["completion", "tools"];
+
+    /// <summary>"thinking" as well when the model's chat template says that it reasons first (<see cref="AiChatRequest.Think"/>).</summary>
+    public static IReadOnlyList<string> With(IReadOnlyList<string> capabilities, GGUFModel header)
+        => ModelRegistry.CanThink(header) && !capabilities.Contains("thinking") ? [.. capabilities, "thinking"] : capabilities;
+
+    /// <summary>Qwen3 and DeepSeek write their reasoning between think tags, gemma4 has a token that asks for it.</summary>
+    public static bool CanThink(string? chatTemplate) => chatTemplate != null
+        && (ChatTemplates.HasThinkingSwitch(chatTemplate) || chatTemplate.Contains("<think>", StringComparison.Ordinal) || chatTemplate.Contains("<|think|>", StringComparison.Ordinal));
 
     public static async Task<GGUFModel> HeaderAsync(string path, CancellationToken ct)
     {
@@ -190,7 +198,7 @@ internal static class GgufFiles
         Console.WriteLine($"[SpawnDev.AI] {info.Name}: decoding with {gen.Engine}{(gen.EngineReason.Length > 0 ? " (" + gen.EngineReason + ")" : "")}");
         return new LoadedModel
         {
-            Info = info with { Family = string.IsNullOrEmpty(gguf.Architecture) ? "gguf" : gguf.Architecture, ContextLength = gguf.ContextLength },
+            Info = info with { Family = string.IsNullOrEmpty(gguf.Architecture) ? "gguf" : gguf.Architecture, ContextLength = gguf.ContextLength, Capabilities = With(info.Capabilities, gguf) },
             Gguf = gguf,
             Session = gen.Engine == GgufEngine.Generator ? gen.Session : null,
             Generator = gen,

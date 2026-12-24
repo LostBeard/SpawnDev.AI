@@ -86,6 +86,7 @@ internal static class OllamaClientChecks
         [
             ("/api/chat", new { model = Toy, messages = new[] { new { role = "user", content = "Hi" } } }), ("/api/generate", new { model = Toy, prompt = "Hi" }), ("/api/show", new { model = Toy }),
             ("/v1/chat/completions", new { model = Toy, messages = new[] { new { role = "user", content = "Hi" } } }),
+            ("/v1/completions", new { model = Toy, prompt = "Hi" }), ("/v1/responses", new { model = Toy, input = "Hi" }),
             ("/v1/messages", new { model = Toy, max_tokens = 5, messages = new[] { new { role = "user", content = "Hi" } } }),
             ("/v1/messages/count_tokens", new { model = Toy, messages = new[] { new { role = "user", content = "Hi" } } }),
         ];
@@ -246,6 +247,55 @@ internal static class OllamaClientChecks
             int? total = chunks.Length > 0 && chunks[^1].TryGetProperty("usage", out var u) && chunks[^1].GetProperty("choices").GetArrayLength() == 0 ? u.GetProperty("completion_tokens").GetInt32() : null;
             Check(answer.Content.Headers.ContentType?.MediaType == "text/event-stream" && said.Length > 0 && choices[^1].GetProperty("finish_reason").GetString() == "length" && events[^1] == "[DONE]" && total == (counts ? 12 : null),
                 $"/v1/chat/completions, a stream with tools: {answer.Content.Headers.ContentType?.MediaType}, {chunks.Length} chunks, usage {(total is { } n ? n : "not sent")}, \"{said}\"");
+        }
+
+        // OpenAI's oldest and newest way to ask. A whole answer and a stream say the same; the events of a stream are numbered and end as the answer did.
+        // With a model that calls tools: checked with OpenAI's own ResponsesClient (2.15.0) and Qwen3 0.6B, a call, its result and the answer from it (2026-12-23).
+        async Task<(string? Type, JsonElement[] Events, string Last)> Events(string path, object body)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json") };
+            using var answer = await client.SendAsync(request);
+            var lines = (await answer.Content.ReadAsStringAsync()).Split('\n').Where(l => l.StartsWith("data: ")).Select(l => l["data: ".Length..]).ToArray();
+            return (answer.Content.Headers.ContentType?.MediaType, [.. lines.Where(l => l[0] == '{').Select(l => JsonDocument.Parse(l).RootElement)], lines.LastOrDefault() ?? "");
+        }
+        var completion = (await Ask("POST", "/v1/completions", new { model = Toy, prompt = "Once upon a time", max_tokens = 12, temperature = 0 })).Frames[0];
+        string completed = completion.GetProperty("choices")[0].GetProperty("text").GetString()!;
+        var pieces = await Events("/v1/completions", new { model = Toy, prompt = new[] { "Once upon a time" }, max_tokens = 12, temperature = 0, stream = true, stream_options = new { include_usage = true } });
+        string joined = string.Concat(pieces.Events.SelectMany(e => e.GetProperty("choices").EnumerateArray()).Select(c => c.GetProperty("text").GetString()));
+        Check(completed.Length > 0 && joined.Trim() == completed.Trim() && pieces is { Type: "text/event-stream", Last: "[DONE]" } && pieces.Events[^1].GetProperty("usage").GetProperty("completion_tokens").GetInt32() == 12
+            && pieces.Events[^2].GetProperty("choices")[0].GetProperty("finish_reason").GetString() == "length", $"/v1/completions: \"{completed}\", in {pieces.Events.Length} chunks \"{joined}\"");
+        foreach (object wrong in new object[] { new { model = Toy, prompt = new[] { "a", "b" } }, new { model = Toy }, new { model = Toy, prompt = "a", suffix = "b" } })
+            Check((await Ask("POST", "/v1/completions", wrong)).Status == 400, $"/v1/completions refuses {JsonSerializer.Serialize(wrong)}");
+
+        object Items(bool streamed, int most) => new
+        {
+            model = Toy, stream = streamed, max_output_tokens = most, temperature = 0, instructions = "Tell a story.", tools = offered.Append(new { type = "web_search" }),
+            input = new object[]
+            {
+                new { role = "user", content = "Hello." }, new { type = "reasoning", summary = Array.Empty<object>() },
+                new { type = "message", role = "assistant", content = new[] { new { type = "output_text", text = "I look." } } }, new { type = "function_call", call_id = "c1", name = "look", arguments = "{\"place\":\"sea\"}" },
+                new { type = "function_call_output", call_id = "c1", output = "It is blue." }, new { type = "message", role = "user", content = new[] { new { type = "input_text", text = "Once upon a time" } } },
+            },
+        };
+        var response = (await Ask("POST", "/v1/responses", Items(false, 12))).Frames[0];
+        string answered = response.GetProperty("output")[0].GetProperty("content")[0].GetProperty("text").GetString()!;
+        Check(response.GetProperty("status").GetString() == "incomplete" && response.GetProperty("incomplete_details").GetProperty("reason").GetString() == "max_output_tokens" && answered.Length > 0
+            && response.GetProperty("usage").GetProperty("output_tokens").GetInt32() == 12 && response.GetProperty("tools").GetArrayLength() == 0, $"/v1/responses, cut short: \"{answered}\"");
+        var told = await Events("/v1/responses", Items(true, 12));
+        string[] order = [.. told.Events.Select(e => e.GetProperty("type").GetString()!["response.".Length..])];
+        string streamedText = string.Concat(told.Events.Where(e => e.GetProperty("type").GetString() == "response.output_text.delta").Select(e => e.GetProperty("delta").GetString()));
+        Check(told.Type == "text/event-stream" && order.Distinct().SequenceEqual(["created", "in_progress", "output_item.added", "content_part.added", "output_text.delta", "output_text.done", "content_part.done", "output_item.done", "incomplete"])
+            && told.Events.Select((e, i) => e.GetProperty("sequence_number").GetInt32() == i).All(right => right) && streamedText.Trim() == answered.Trim()
+            && told.Events[^1].GetProperty("response").GetProperty("output")[0].GetProperty("content")[0].GetProperty("text").GetString() == streamedText, $"/v1/responses, a stream: {string.Join(" ", order.Distinct())}: \"{streamedText}\"");
+        foreach (var (wrong, why) in new (object, string)[]
+        {
+            (new { model = Toy, input = "a", previous_response_id = "resp_1" }, "keeps no conversations"), (new { model = Toy, input = "a", background = true }, "background"), (new { model = Toy }, "'input' is required"),
+            (new { model = Toy, input = "a", text = new { format = new { type = "json_schema" } } }, "json_schema"), (new { model = Toy, input = new[] { new { type = "item_reference", id = "x" } } }, "item_reference"),
+            (new { model = Toy, stream = true, input = new[] { new { role = "user", content = new[] { new { type = "input_image", image_url = "data:," } } } } }, "input_image"),
+        })
+        {
+            var no = await Ask("POST", "/v1/responses", wrong);
+            Check(no.Status == 400 && no.Frames[0].GetProperty("error").GetProperty("message").GetString()!.Contains(why), $"/v1/responses refuses: {no.Raw}");
         }
 
         // What the server adds itself can be too much as well.

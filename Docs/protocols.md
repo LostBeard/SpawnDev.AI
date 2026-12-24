@@ -19,8 +19,12 @@ when the router has that engine: *(tools)* `Tools` (`AiToolRegistry`), *(images)
 | `DELETE /api/delete` | Ollama | Take a model out of memory and off the disk (1.5.6+). 403 unless the host sets `AllowModelChanges`; 409 while its file is in use. |
 | `POST /api/chat` | Ollama native | NDJSON stream (default) or buffered. |
 | `POST /api/generate` | Ollama native | Single-prompt completion. |
+| `POST /api/embed`, `POST /api/embeddings` *(embeddings)* | Ollama | Texts as numbers, see below. The second is the older one, for one text. |
 | `GET /v1/models` | OpenAI | List models. |
 | `POST /v1/chat/completions` | OpenAI | SSE stream or buffered; `tool_calls` in the response, in a stream after the text. `stream_options.include_usage` adds a chunk with the token counts. |
+| `POST /v1/completions` | OpenAI | One prompt (put to the model as a question, as Ollama does it), SSE stream or buffered. No `suffix`. |
+| `POST /v1/embeddings` *(embeddings)* | OpenAI | The same, as lists of numbers or `encoding_format: "base64"`. |
+| `POST /v1/responses` | OpenAI Responses | SSE stream or buffered; functions as tools. Nothing is kept: `input` brings the whole conversation. 400 for `previous_response_id`, `conversation`, `background`, a `text.format` other than text, pictures and files. OpenAI's own tools (`web_search`, ...) are left out, and the answer's `tools` name what the model had. |
 | `POST /v1/messages` | Anthropic Messages | SSE stream (works with Claude CLI); `tool_use` blocks. |
 | `POST /v1/messages/count_tokens` | Anthropic | Prompt token count, with system prompt and tools. |
 | `POST /v1/images/generations` *(images)* | OpenAI Images | DALL-E-compatible; `b64_json` PNG (SD-Turbo). |
@@ -50,6 +54,33 @@ stop, pull and rm. What a host decides for such clients (`AllowModelChanges`, `I
 
 A chat without messages, or a generate without a prompt, loads the model; with `keep_alive` 0 it unloads it. Other `keep_alive` values change nothing: a
 model stays in memory until another one needs the room.
+
+## Embeddings
+
+`AiApiRouter.Embeddings` turns the routes on. `AiEmbeddingEngine.AllMiniLm` is `all-minilm`, the name Ollama has for all-MiniLM-L6-v2: 384 numbers of length 1, 90 MB, English. It goes
+into the `HubModelProvider`'s list like any model, so it is listed, pulled and deleted like one; `/api/show` names the capability `embedding`. It shares the device's memory with the
+chat models, and gives way when it is idle.
+
+- It reads 256 tokens of a text, about 190 words. The rest is left out, or with `truncate: false` (`/api/embed` only) answered with 400.
+- `dimensions` takes the first so many numbers and brings them to length 1 again.
+- Only texts: lists of token numbers, which some OpenAI clients send, belong to OpenAI's models and get 400. (LangChain: `check_embedding_ctx_length=False`.)
+- A chat model asked for embeddings gets 400, and so does this one asked to chat.
+- On OpenCL, embeddings made while another model answers come out wrong, and so does the answer: two threads that launch the same kernel mix up their arguments (ILGPU 5.4.96 and before;
+  seen on an Intel HD 620). CUDA and the processor are not affected.
+
+## Reasoning before the answer
+
+Off unless a request asks for it, also with models that Ollama lets think by default: a small device answers sooner without it. (`AiChatEngine.SuppressThinking` = false turns the default around.)
+
+| Route | Asked for with | Comes as |
+|---|---|---|
+| `/api/chat`, `/api/generate` | `think`: true, false or a level | `message.thinking`, or `thinking` |
+| `/v1/chat/completions` | `reasoning_effort`, or `reasoning.effort` | `reasoning` in the message and the deltas (Ollama's name for it) |
+| `/v1/responses` | `reasoning.effort` | an item of the type `reasoning` with a summary, before the message |
+| `/v1/messages` | `thinking.type`: `enabled` or `adaptive` | a `thinking` block before the text, with an empty signature |
+
+Every level but `none` counts as yes. The reasoning uses up the answer's token limit; when that ends first, there is reasoning and no answer. `/api/show` names the capability
+`thinking`. A model without it just answers, and says nothing of a request it could not follow. Reasoning that a client sends back is not shown to the model again.
 
 ## Conversations longer than the context
 

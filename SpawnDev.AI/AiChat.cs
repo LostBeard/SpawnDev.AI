@@ -90,6 +90,15 @@ public sealed class AiChatRequest
 
     /// <summary>What happens when the conversation does not fit into the model's context.</summary>
     public AiLongPrompt LongPrompt { get; init; }
+
+    /// <summary>
+    /// Whether the model is to reason before it answers, where it can: true or false, or null for the server's default (which is off). The reasoning counts as generated
+    /// tokens, within <see cref="AiGenerationOptions.MaxOutputTokens"/>, and comes separately from the answer: <see cref="AiChatResult.Thinking"/>, <see cref="OnThinking"/>.
+    /// </summary>
+    public bool? Think { get; init; }
+
+    /// <summary>Gets the reasoning piece by piece while it is written, before the answer's first text. Only when the model was asked to think.</summary>
+    public Func<string, Task>? OnThinking { get; set; }
 }
 
 /// <summary>What a server does with a conversation that is longer than the model's context.</summary>
@@ -124,6 +133,9 @@ public sealed record AiChatResult(
 {
     /// <summary><see cref="Text"/> with the tool-call markup removed (the natural-language preamble).</summary>
     public string TextWithoutToolCalls { get; init; } = Text;
+
+    /// <summary>What the model reasoned before it answered (<see cref="AiChatRequest.Think"/>), else null. It is in no other text of the result.</summary>
+    public string? Thinking { get; init; }
 
     /// <summary>Binary artifacts produced by SERVER-side tool executions during this generation
     /// (generated images etc.). UIs render these inline; the text references them as

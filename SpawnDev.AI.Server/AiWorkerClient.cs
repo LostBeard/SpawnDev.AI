@@ -508,12 +508,12 @@ public sealed class AiWorkerClient : IAiFrameChannel
     /// </remarks>
     public async Task<string> ChatStreamAsync(string model, IReadOnlyList<AiChatMessage> messages,
         AiGenerationOptions? options = null, Action<string>? onDelta = null,
-        IReadOnlyList<string>? toolsJson = null, CancellationToken ct = default, Action<AiChatUsage>? onUsage = null)
+        IReadOnlyList<string>? toolsJson = null, CancellationToken ct = default, Action<AiChatUsage>? onUsage = null, bool? think = null, Action<string>? onThinking = null)
     {
         options ??= new AiGenerationOptions();
         // The body and the frame reading are AiChatWire's, shared with HiveAiClient.
-        var body = JsonSerializer.Serialize(AiChatWire.ChatRequest(model, messages, options, toolsJson), J);
-        var reader = new AiChatStreamReader(onDelta, onUsage);
+        var body = JsonSerializer.Serialize(AiChatWire.ChatRequest(model, messages, options, toolsJson, think: think), J);
+        var reader = new AiChatStreamReader(onDelta, onUsage, onThinking);
         await SendAsync("POST", "/api/chat", body, ct: ct, onFrame: reader.OnFrame);
         if (reader.Error != null) throw new HttpRequestException($"/api/chat: {reader.Error}");
         return reader.DoneReason;
