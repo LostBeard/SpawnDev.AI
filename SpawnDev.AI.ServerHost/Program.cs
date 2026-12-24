@@ -74,6 +74,13 @@ if (args.Length > 0 && args[0] == "ollama-client-test")
     return;
 }
 
+// Gate: `embedding-test [cpu|cuda|opencl]` - /api/embed and /v1/embeddings with all-MiniLM-L6-v2 (EmbeddingChecks.cs). Network, 91 MB.
+if (args.Length > 0 && args[0] == "embedding-test")
+{
+    Environment.ExitCode = await EmbeddingChecks.RunAsync(args);
+    return;
+}
+
 // Gate: `thinking-test [cpu|cuda|opencl] [models folder]` - reasoning on request, on every chat route, with Qwen3 0.6B (ThinkingChecks.cs).
 if (args.Length > 0 && args[0] == "thinking-test")
 {

@@ -125,6 +125,9 @@ public sealed partial class AiApiRouter
             case ("POST", "/api/chat"): await ChatRoute(Body(body), t, Protocol.Ollama, tt => RefusalsAsBadRequest(tt, Protocol.Ollama, ttt => ApiChat(Body(body), ttt))); return true;
             case ("POST", "/api/generate"): await ChatRoute(Body(body), t, Protocol.Ollama, tt => RefusalsAsBadRequest(tt, Protocol.Ollama, ttt => ApiGenerate(Body(body), ttt))); return true;
             case ("POST", "/v1/messages"): await ChatRoute(Body(body), t, Protocol.Anthropic, tt => RefusalsAsBadRequest(tt, Protocol.Anthropic, ttt => V1Messages(Body(body), ttt))); return true;
+            case ("POST", "/api/embed") when Embeddings != null: await ApiEmbed(Body(body), t); return true;
+            case ("POST", "/api/embeddings") when Embeddings != null: await ApiEmbeddings(Body(body), t); return true;
+            case ("POST", "/v1/embeddings") when Embeddings != null: await V1Embeddings(Body(body), t); return true;
             case ("POST", "/v1/messages/count_tokens"): await ChatRoute(Body(body), t, Protocol.Anthropic, tt => V1CountTokens(Body(body), tt)); return true;
             // ?cached=0: the in-memory state alone (Cached null), without the provider's cache walk: what a poller that only watches for changes asks for.
             case ("GET", "/ai/hive/state"):
@@ -430,6 +433,7 @@ public sealed partial class AiApiRouter
         AdapterRef? adapter;
         try { adapter = ReadChatAdapter(req); CheckResume(req); }
         catch (ArgumentException ex) { await ProtocolError(t, protocol, ex.Message, 400); return; }
+        if (Embeddings?.Find(GetString(req, "model") ?? "") is { } silent) { await ProtocolError(t, protocol, $"\"{silent.Name}\" does not support chat", 400); return; }
         var tracked = new StartTrackingTransport(t);
         try
         {
@@ -720,6 +724,19 @@ public sealed partial class AiApiRouter
                 size_vram = _engine.Registry.OnProcessor ? 0 : bytes,
                 context_length = contextLength,
             });
+        foreach (var (option, bytes) in Embeddings?.Loaded() ?? [])
+            if (await _engine.ShowModelAsync(option.Name, t.Aborted) is { } info)
+                models.Add(new
+                {
+                    name = option.Name,
+                    model = option.Name,
+                    size = bytes,
+                    digest = (await _engine.Registry.Provider.InstalledAsync(option.Name, t.Aborted))?.Digest ?? NoDigest,
+                    details = Details(info),
+                    expires_at = GoTime(DateTime.MaxValue),
+                    size_vram = _engine.Registry.OnProcessor ? 0 : bytes,
+                    context_length = option.Embedding!.MaxTokens,
+                });
         await t.WriteJsonAsync(200, new { models });
     }
 
@@ -1010,12 +1027,14 @@ public sealed partial class AiApiRouter
         await t.WriteEventAsync(null, OllamaDoneFrame(model, created, "response", "", res2, OllamaDone(res2)));
     }
 
+    private static bool IsUnload(JsonElement req) => req.TryGetProperty("keep_alive", out var keep) && (keep.ValueKind == JsonValueKind.Number ? keep.GetDouble() == 0
+        : keep.ValueKind == JsonValueKind.String && keep.GetString() is "0" or "0s" or "0m" or "0h" or "0ms");
+
     // A chat or a generate without anything to answer is how Ollama's clients load a model ahead of time or, with keep_alive 0, let go of it
     // ("ollama run" sends the one before its first question, "ollama stop" and "ollama rm" the other). Nothing is generated.
     private async Task LoadOrUnload(JsonElement req, string model, string bodyKey, object body, IAiServerTransport t)
     {
-        bool unload = req.TryGetProperty("keep_alive", out var keep) && (keep.ValueKind == JsonValueKind.Number ? keep.GetDouble() == 0
-            : keep.ValueKind == JsonValueKind.String && keep.GetString() is "0" or "0s" or "0m" or "0h" or "0ms");
+        bool unload = IsUnload(req);
         if (unload) await _engine.Registry.EvictAsync(model, t.Aborted);
         else await (await _engine.Registry.AcquireAsync(model, t.Aborted)).DisposeAsync();
         await t.WriteJsonAsync(200, new Dictionary<string, object?>

@@ -37,6 +37,8 @@ What the browser hive member needed from the server (SpawnDev.AI.Hive itself is 
     runner) is read too. **Names change** for models from other hosts: `hf.co/bartowski/X:Q4_K_M` as Ollama shows it, no longer `bartowski/X:Q4_K_M`; requests may still leave the host out.
 - `AiApiRouter.StreamPulse` (default 10 s, zero: never): a chat stream that is silent for so long gets a sign of life, a `ping` event on `/v1/messages` (as Anthropic sends it) and
   a comment line on `/v1/chat/completions`. Claude Code (2.1.357) gives up a silent stream after 5 minutes and asks again; with the pings it waits 10, which is its limit in any case. Ollama's format has no such thing.
+- Embeddings: `/api/embed`, `/api/embeddings` and `/v1/embeddings` with all-MiniLM-L6-v2 (`AiEmbeddingEngine`, `HubModelOption.Embedding`, `AiApiRouter.Embeddings`; off unless the host
+  sets it). Gated by `embedding-test`.
 - Reasoning on request, on every chat route (Docs/protocols.md): `AiChatRequest.Think`, `OnThinking` and `AiChatResult.Thinking`; `think` of the Ollama routes, OpenAI's effort,
   Anthropic's `thinking`. It comes apart from the answer, whole and as a stream, and is off unless asked for, as before. `/api/show` names the capability `thinking`
   (`ModelRegistry.CanThink`), so `ollama run` lets such models think, as it does with Ollama. Gated by `thinking-test` with Qwen3 0.6B.

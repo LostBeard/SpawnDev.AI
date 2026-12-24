@@ -31,6 +31,9 @@ public sealed record HubModelOption(string Name, string Repo, string File, long 
     /// <summary>Whether the model can reason before it answers. Null: not known until its file has been read.</summary>
     public bool? Thinks { get; init; }
 
+    /// <summary>Set for a model that makes embeddings and cannot chat (<see cref="AiEmbeddingEngine"/>).</summary>
+    public HubEmbedding? Embedding { get; init; }
+
     /// <summary>True when this model comes from the ollama registry rather than Hugging Face.</summary>
     public bool IsOllama => !string.IsNullOrEmpty(OllamaModel);
 
@@ -128,7 +131,7 @@ public sealed class HubModelProvider : IAiModelProvider
 
     public Task<IReadOnlyList<AiModelInfo>> ListAsync(CancellationToken ct = default)
         => Task.FromResult<IReadOnlyList<AiModelInfo>>(
-            _models.Select(m => new AiModelInfo(m.Name, m.ApproxSizeBytes, "gguf",
+            _models.Select(m => m.Embedding is { } made ? new AiModelInfo(m.Name, m.ApproxSizeBytes, "bert", "F32", made.MaxTokens, ["embedding"]) : new AiModelInfo(m.Name, m.ApproxSizeBytes, "gguf",
                 OllamaCacheModelProvider.QuantOf(m.File), 0, m.Thinks ?? _thinks.GetValueOrDefault(m.Name) ? [.. GgufFiles.Capabilities, "thinking"] : GgufFiles.Capabilities)).ToList());
 
     // What the files said that were loaded so far.
@@ -237,6 +240,8 @@ public sealed class HubModelProvider : IAiModelProvider
 
         string digest = (opt.IsOllama ? null : await _source.GetContentIdAsync(opt.Repo, opt.File, ct).ConfigureAwait(false)) ?? opt.CacheFileHint;
         await report(new(digest, 0, opt.ApproxSizeBytes)).ConfigureAwait(false);
+        // Its tokenizer first: when the large file is complete, the model is.
+        if (opt.Embedding != null) await (await _source.OpenAsync(opt.Repo, opt.Embedding.TokenizerFile, ct).ConfigureAwait(false)).DisposeAsync().ConfigureAwait(false);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var opening = OpenModelAsync(opt, stop.Token);
         try
@@ -268,6 +273,7 @@ public sealed class HubModelProvider : IAiModelProvider
             : await caching.Store.ExistsAsync(key, ct).ConfigureAwait(false);
         if (!here) return false;
         await caching.Store.RemoveAsync(key, ct).ConfigureAwait(false);
+        if (opt.Embedding != null) await caching.Store.RemoveAsync(caching.CacheKey(opt.Repo, opt.Embedding.TokenizerFile), ct).ConfigureAwait(false);
         OnDeleted?.Invoke(opt.Name);
         return true;
     }
@@ -296,6 +302,7 @@ public sealed class HubModelProvider : IAiModelProvider
     {
         var opt = Find(name)
             ?? throw new FileNotFoundException($"Model '{name}' is not in the hub model list.");
+        if (opt.Embedding != null) throw new NotSupportedException($"\"{opt.Name}\" does not support chat");
         LoadingModel = opt.Name;
         try
         {
@@ -374,6 +381,8 @@ public sealed class HubModelProvider : IAiModelProvider
     {
         var models = _models;
         if (models.FirstOrDefault(m => string.Equals(m.Name, name, StringComparison.OrdinalIgnoreCase)) is { } exact) return exact;
+        // "all-minilm:latest" is "all-minilm", as with Ollama
+        if (name.EndsWith(":latest", StringComparison.OrdinalIgnoreCase)) return Find(name[..^":latest".Length]);
         // "hf.co/owner/repo" and "huggingface.co/owner/repo:Q4_K_M" mean what a pull of that name brought here
         if (HuggingFaceModels.Split(name) is not (var repo, var tag)) return null;
         return models.FirstOrDefault(m => string.Equals(m.Repo, repo, StringComparison.OrdinalIgnoreCase) && (tag == null || m.Name.EndsWith(":" + tag, StringComparison.OrdinalIgnoreCase)
