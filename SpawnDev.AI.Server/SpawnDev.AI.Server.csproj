@@ -33,6 +33,8 @@
 
 	<ItemGroup>
 		<ProjectReference Include="..\SpawnDev.AI\SpawnDev.AI.csproj" />
+		<!-- Its gates look at inner parts too. -->
+		<InternalsVisibleTo Include="SpawnDev.AI.ServerHost" />
 	</ItemGroup>
 	
 	<ItemGroup>

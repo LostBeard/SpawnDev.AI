@@ -37,6 +37,15 @@ public sealed partial class AiVoiceEngine
     /// </remarks>
     public const string KokoroPrefix = "kokoro:";
 
+    /// <summary>The built-in voices, for a host that asks before a download, or shows and deletes models: with a <see cref="HubModelProvider"/> that knows it, one pull brings the model and all of its English voices.</summary>
+    public static readonly HubModelOption Kokoro = new("kokoro-82m", KokoroVoicePack.VoiceRepoId, "onnx/model.onnx", 340_154_952, "Reads aloud, in English.")
+    {
+        Speaks = true, MoreFiles = [.. KokoroVoicePack.EnglishVoiceNames.Select(KokoroVoicePack.VoicePath)],
+    };
+
+    /// <summary>What Kokoro takes on the chip while it speaks in parts of about 75 characters (<see cref="KokoroPartLimit"/>), for a host's budget. Measured on CUDA: 440 MB after a short sentence, 660 MB after long ones. A fast chip that says 180 in one go keeps 1 GB.</summary>
+    public const long KokoroNeededBytes = 700_000_000;
+
     /// <summary>Friendly name reported back to callers for a built-in voice.</summary>
     public string KokoroModelName { get; set; } = "kokoro-82m";
 
@@ -83,7 +92,59 @@ public sealed partial class AiVoiceEngine
         var pack = await LoadKokoroPackAsync(name, ct).ConfigureAwait(false);
 
         text = TrimToSpeakableLength(text, maxSpokenCharacters);
+        var said = new List<AiSpeech>();
+        for (var rest = text; ;)
+        {
+            var end = KokoroPartEnd(rest, KokoroPartLimit);
+            var part = rest[..end].Trim();
+            rest = rest[end..].Trim();
+            // An emoji or a row of stars that is left over has no sound, which is an error of the model only when the whole text is like that.
+            if (said.Count == 0 && rest.Length == 0 || KokoroHasSound(part))
+                said.Add(await SpeakKokoroPartAsync(part, name, pack, ct).ConfigureAwait(false));
+            if (rest.Length == 0) break;
+        }
+        if (said.Count == 1) return said[0];
+        return new AiSpeech([.. said.SelectMany(s => s.Samples)], said[0].SampleRate, KokoroModelName, said.Sum(s => s.InferenceMs)) { SpokenText = text };
+    }
 
+    // More than the two tokens that every sequence begins and ends with.
+    internal static bool KokoroHasSound(string part) => KokoroTokenizer.Encode(_phonemizer.Value.ToSymbols(part)).Tokens.Length > 2;
+
+    // How many seconds the last part took for each second of its sound. 0: nothing was said yet. Not for each character: "Yes." lasts 1.4 s, and would make a chip look much slower than it is.
+    private double _kokoroWorkPerSecond;
+
+    /// <summary>
+    /// How much is said in one go, in characters. Windows resets a graphics driver when one kernel runs longer than 2 s, and everything on the chip is lost. The kernels of the vocoder
+    /// take longer the longer the text is. Measured on a GeForce 940MX (CUDA): 176 characters (29 s in all) went well, 240 were too much. So a part may take 15 s, by the speed of
+    /// the one before it, and the first one, whose speed nobody knows, is short. A fast chip says everything in one go from then on: the model itself can take about 500.
+    /// </summary>
+    private int KokoroPartLimit => KokoroPartLimitAt(_kokoroWorkPerSecond);
+
+    // 15 characters are about a second of sound.
+    internal static int KokoroPartLimitAt(double workPerSecond) => workPerSecond <= 0 ? 80 : (int)Math.Clamp(15 / workPerSecond * 15, 40, 400);
+
+    /// <summary>
+    /// Where a part of at most <paramref name="limit"/> characters ends best: with a sentence, else at a comma, else between two words. A sentence that needs several parts
+    /// gets parts of about the same length: one word left over at its end would be said like a sentence of its own.
+    /// </summary>
+    internal static int KokoroPartEnd(string text, int limit)
+    {
+        if (text.Length <= limit) return text.Length;
+        var sentence = SentenceEndOffsets(text).LastOrDefault(e => e <= limit);
+        if (sentence > 0) return sentence;
+
+        var whole = SentenceEndOffsets(text).FirstOrDefault(e => e > limit, text.Length);
+        var parts = (whole + limit - 1) / limit;
+        var even = whole / parts;
+        for (var i = limit - 1; i >= even / 2; i--)
+            if (text[i] is ',' or ';' or ':' && char.IsWhiteSpace(text[i + 1]) && whole - i > even / 2) return i + 1;
+        var gap = text.IndexOf(' ', even);
+        if (gap < 0 || gap > limit) gap = text.LastIndexOf(' ', limit);
+        return gap > 0 ? gap : (whole + parts - 1) / parts;
+    }
+
+    private async Task<AiSpeech> SpeakKokoroPartAsync(string text, string name, KokoroVoicePack pack, CancellationToken ct)
+    {
         // ⚠️ The phonemizer runs OUTSIDE the inference gate. It is pure CPU string work and holding the
         // gate through it would serialise two callers on something that does not touch the device.
         var phonemes = _phonemizer.Value.ToSymbols(text);
@@ -150,6 +211,7 @@ public sealed partial class AiVoiceEngine
             var started = DateTime.UtcNow;
             var audio = await _kokoro!.SpeakAsync(phonemes, pack, ct: ct).ConfigureAwait(false);
             var ms = (DateTime.UtcNow - started).TotalMilliseconds;
+            _kokoroWorkPerSecond = audio.Seconds > 0 ? ms / 1000 / audio.Seconds : 0;
 
             // ⚠️ UNCONDITIONAL, like AiSpeechEngine's. One line per spoken reply, and it is the only
             // thing that says WHERE a slow synthesis went - a number nobody can see is a number nobody

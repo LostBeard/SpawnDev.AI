@@ -33,8 +33,15 @@ Notable changes per release. Stable from 1.1.0.
   `AiSpeechEngine.WhisperTiny` is one. Gated by `speech-pull-test`.
 - Fixed: a voice that was dropped while it spoke. A chat that needs the room evicts it at any moment, and the engine took its models away in the middle of a sentence. Now it finishes
   first, and a request that comes at that moment loads the model again, as for hearing. The same for `AiVadEngine`, `AiFaceEngine`, `AiSpeakerEngine` and `AiTurnEngine`, which only an
-  application evicts, and for a load that replaces a model. Gated by `voice-test`. (Suspected by Worf)
+  application evicts, and for a load that replaces a model. Gated by `voice-test` and `voice-pull-test`. (Found by Worf)
 - New package: `SpawnDev.AI.Hive`, SpawnDev.AI as a peer of a SpawnDev.Hive (Docs/hive.md), with the version of SpawnDev.AI.Server. On Hive 0.3.10, Swarm 0.3.16 and RTC 2.5.20.
+- `AiVoiceEngine.Kokoro`: the Kokoro voice model with its 28 English voices as one download (340 MB) and one deletion. `HubModelOption.Speaks` marks a model that speaks, which no list
+  offers to be asked. Gated by `voice-pull-test`.
+- Fixed: a model of several files counted as installed when its main file was there: one of the others that was missing was never fetched again, and the size was that of the main file.
+  Gated by `voice-pull-test`.
+- Fixed: a long text broke the engine on a slow chip (GeForce 940MX, from about 200 characters): one kernel of Kokoro's vocoder ran longer than the 2 s after which Windows resets a graphics
+  driver. A text is said in parts now, as long as the measured speed allows, and none is longer than the model can take. A long sentence is cut evenly, at a comma if there is one, so
+  that no word is left over to be said alone; an emoji that is left over is not said. Gated by `voice-pull-test`.
 
 ## SpawnDev.AI.Server 1.5.6 + SpawnDev.AI 1.5.2 - 2026-12-23 - Ollama's own clients, Claude Code, the models of other programs
 
