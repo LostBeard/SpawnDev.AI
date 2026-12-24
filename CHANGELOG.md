@@ -2,10 +2,12 @@
 
 Notable changes per release. Stable from 1.1.0.
 
-## Unreleased (SpawnDev.AI.Server, on master after 1.5.5)
+## SpawnDev.AI.Server 1.5.6 + SpawnDev.AI 1.5.2 - 2026-12-23 - Ollama's own clients, Claude Code, the models of other programs
 
 What the browser hive member needed from the server (SpawnDev.AI.Hive itself is not packaged). Gated by `hive-browser-unit` 27/27,
-`hive-browser-test` 13/13 and `hive-m1-test` 14/14 (2026-12-02, Swarm 0.3.10 / Hive 0.3.5); NOT yet through the full release gate above.
+`hive-browser-test` 13/13 and `hive-m1-test` 14/14 (2026-12-02, Swarm 0.3.10 / Hive 0.3.5).
+
+Release gate: GATE
 
 - `AiWorkerServerOptions.ServerTools` (default true). False leaves out `generate_image` and `github_lookup`, for apps that ask before they download:
   with them, "draw me a cat" loads the image model whatever model the user agreed to. Test: `ToolPlumbingTests.ServerToolsCanBeLeftOut`.
@@ -45,6 +47,7 @@ What the browser hive member needed from the server (SpawnDev.AI.Hive itself is 
   Qwen3 0.6B holds 979 MB with 2,048 tokens, 1,214 MB with 4,096 and 1,684 MB with 8,192, at the same speed (GeForce 940MX, CUDA). `/api/ps` says the real length.
 - `AiChatEngine.DefaultOutputTokens` (512, as before): how long an answer gets when the request sets no limit. `num_predict` -1 and -2 ("until it is done") now
   go to the server's own cap; they were taken for "no limit given" and ended at 512.
+- ServerHost: CUDA kernels compiled in an earlier start are read from disk (`CudaKernelStore`, SpawnDev.ILGPU 5.4.96).
 - `/ai/hive/*`: `{ "id": assignment id }` bodies for load / pin / unpin / unload (400 `not_an_assignment_id` for an unknown one),
   POST `/ai/hive/expect { ids, end }` (announce a Load before it is acknowledged, so a request routed in the gap waits instead of a 409),
   GET `/ai/hive/state?cached=0` (in-memory only, for a poll).
