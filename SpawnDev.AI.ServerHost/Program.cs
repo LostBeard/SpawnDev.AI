@@ -60,6 +60,12 @@ if (args.Length > 0 && args[0] == "voice-test")
     Environment.ExitCode = await VoiceChecks.RunAsync(args);
     return;
 }
+// Gate: `speech-pull-test [cuda|opencl|cpu]` - one pull brings all files of whisper-tiny, and a delete removes them (SpeechPullChecks.cs).
+if (args.Length > 0 && args[0] == "speech-pull-test")
+{
+    Environment.ExitCode = await SpeechPullChecks.RunAsync(args);
+    return;
+}
 // Gate: `speech-long-test [cuda|opencl|cpu]` - more than 30 s of speech is heard to its end, and the language is passed on (SpeechLongChecks.cs).
 if (args.Length > 0 && args[0] == "speech-long-test")
 {

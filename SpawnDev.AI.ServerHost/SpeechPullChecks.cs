@@ -1,0 +1,69 @@
+using ILGPU.Runtime;
+using SpawnDev.AI.Server;
+using SpawnDev.ILGPU.ML;
+using SpawnDev.ILGPU.ML.Hub;
+
+/// <summary>
+/// `speech-pull-test [cuda|opencl|cpu]`: whisper-tiny is three files. One pull into an empty folder brings them all (154 MB, from the real hub) with one progress that only grows, the
+/// engine then hears without a network, no list offers the model for chat, a second pull asks nobody, and a delete leaves nothing behind.
+/// </summary>
+internal static class SpeechPullChecks
+{
+    private sealed class NoNetwork : HttpMessageHandler
+    {
+        public int Asked;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) { Interlocked.Increment(ref Asked); throw new HttpRequestException("no network in this check: " + request.RequestUri); }
+    }
+
+    public static async Task<int> RunAsync(string[] args)
+    {
+        var which = args.Length > 1 ? args[1] : "cuda";
+        int failures = 0;
+        void Check(bool ok, string what) { Console.WriteLine($"TEST: {what}|{(ok ? "PASS" : "FAIL")}"); if (!ok) failures++; }
+
+        var folder = Directory.CreateTempSubdirectory("speech-pull-").FullName;
+        try
+        {
+            var model = AiSpeechEngine.WhisperTiny;
+            var store = new FileModelStore(folder);
+            using (var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan })
+            {
+                var provider = new HubModelProvider(new HttpClientModelSource(http, store), http, [model]);
+                long asked = 0;
+                provider.RefusePull = (_, missing, _) => { asked = missing; return Task.FromResult<string?>(null); };
+                var told = new List<AiPullProgress>();
+                await provider.PullAsync(model.Name, p => { told.Add(p); return Task.CompletedTask; });
+                Check(asked == model.ApproxSizeBytes, $"the host is asked about the whole size ({asked:N0})");
+                Check(told.Zip(told.Skip(1)).All(p => p.First.CompletedBytes <= p.Second.CompletedBytes) && told.Count > 3, $"the progress only grows ({told.Count} reports)");
+                Check(told.All(p => p.TotalBytes == model.ApproxSizeBytes) && told[^1].CompletedBytes == model.ApproxSizeBytes, $"of one total, which is the exact size ({told[^1].CompletedBytes:N0} of {string.Join(", ", told.Select(p => p.TotalBytes).Distinct())})");
+                Check((await provider.ListAsync()).Count == 0 && await provider.ShowAsync(model.Name) == null, "no list offers it to be asked");
+                Check(await provider.InstalledAsync(model.Name) != null, "it is installed");
+            }
+
+            using var none = new NoNetwork();
+            using var offline = new HttpClient(none);
+            var source = new HttpClientModelSource(offline, store);
+            using (var context = MLContext.Create().ToContext())
+            using (var acc = which switch
+            {
+                "opencl" => context.Devices.First(d => d.AcceleratorType == AcceleratorType.OpenCL).CreateAccelerator(context),
+                "cpu" => MLContext.CreateCpuAccelerator(context),
+                _ => context.Devices.First(d => d.AcceleratorType == AcceleratorType.Cuda).CreateAccelerator(context),
+            })
+            using (var engine = new AiSpeechEngine(source, offline, acc))
+            {
+                var (samples, rate) = SpeechMergedChecks.ReadWav16(SpeechMergedChecks.FindFixture());
+                var heard = await engine.TranscribeAsync(samples, rate);
+                Check(heard.Text.Contains("public domain") && engine.UsesMergedDecoder, $"the engine hears without a network ('{heard.Text}')");
+            }
+            var again = new HubModelProvider(source, offline, [model]);
+            await again.PullAsync(model.Name, _ => Task.CompletedTask);
+            Check(none.Asked == 0, $"nor does a second pull need one ({none.Asked} requests)");
+            Check(await again.DeleteAsync(model.Name) && Directory.GetFiles(folder).Length == 0, $"a delete leaves nothing behind ({string.Join(", ", Directory.GetFiles(folder).Select(Path.GetFileName))})");
+            Check(!await again.DeleteAsync(model.Name), "and there is nothing to delete after that");
+        }
+        finally { Directory.Delete(folder, true); }
+        Console.WriteLine($"RESULTS: Failed: {failures}");
+        return failures;
+    }
+}

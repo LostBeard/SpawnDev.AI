@@ -34,6 +34,17 @@ public sealed record HubModelOption(string Name, string Repo, string File, long 
     /// <summary>Set for a model that makes embeddings and cannot chat (<see cref="AiEmbeddingEngine"/>).</summary>
     public HubEmbedding? Embedding { get; init; }
 
+    /// <summary>Set for a model that hears speech and cannot chat (<see cref="AiSpeechEngine"/>). It can be pulled and deleted, but no list offers it to be asked.</summary>
+    public bool Hears { get; init; }
+
+    /// <summary>
+    /// More files of the repository that belong to it. A pull fetches them before <see cref="File"/>, so that the model is complete when that one is, and
+    /// <see cref="ApproxSizeBytes"/> counts them all.
+    /// </summary>
+    public IReadOnlyList<string> MoreFiles { get; init; } = [];
+
+    internal IEnumerable<string> Others => Embedding is { } made ? MoreFiles.Append(made.TokenizerFile) : MoreFiles;
+
     /// <summary>True when this model comes from the ollama registry rather than Hugging Face.</summary>
     public bool IsOllama => !string.IsNullOrEmpty(OllamaModel);
 
@@ -131,7 +142,7 @@ public sealed class HubModelProvider : IAiModelProvider
 
     public Task<IReadOnlyList<AiModelInfo>> ListAsync(CancellationToken ct = default)
         => Task.FromResult<IReadOnlyList<AiModelInfo>>(
-            _models.Select(m => m.Embedding is { } made ? new AiModelInfo(m.Name, m.ApproxSizeBytes, "bert", "F32", made.MaxTokens, ["embedding"]) : new AiModelInfo(m.Name, m.ApproxSizeBytes, "gguf",
+            _models.Where(m => !m.Hears).Select(m => m.Embedding is { } made ? new AiModelInfo(m.Name, m.ApproxSizeBytes, "bert", "F32", made.MaxTokens, ["embedding"]) : new AiModelInfo(m.Name, m.ApproxSizeBytes, "gguf",
                 OllamaCacheModelProvider.QuantOf(m.File), 0, m.Thinks ?? _thinks.GetValueOrDefault(m.Name) ? [.. GgufFiles.Capabilities, "thinking"] : GgufFiles.Capabilities)).ToList());
 
     // What the files said that were loaded so far.
@@ -141,7 +152,7 @@ public sealed class HubModelProvider : IAiModelProvider
     {
         var m = Find(name);
         if (m == null) return null;
-        return (await ListAsync(ct).ConfigureAwait(false)).First(i => i.Name == m.Name);
+        return (await ListAsync(ct).ConfigureAwait(false)).FirstOrDefault(i => i.Name == m.Name);
     }
 
     public Task<string?> ResolveAsync(string name, CancellationToken ct = default)
@@ -235,45 +246,57 @@ public sealed class HubModelProvider : IAiModelProvider
             return;
         }
         var key = StoreKey(opt, caching);
-        long started = caching.Store is IResumableModelStore resumable ? (await resumable.GetStateAsync(key, ct).ConfigureAwait(false)).BytesWritten : 0;
+        long started = 0;
+        if (caching.Store is IResumableModelStore resumable)
+            foreach (var part in KeysOf(opt, caching)) started += (await resumable.GetStateAsync(part, ct).ConfigureAwait(false)).BytesWritten;
         if (RefusePull != null && await RefusePull(opt, Math.Max(0, opt.ApproxSizeBytes - started), ct).ConfigureAwait(false) is { } refusal) throw new IOException(refusal);
 
         string digest = (opt.IsOllama ? null : await _source.GetContentIdAsync(opt.Repo, opt.File, ct).ConfigureAwait(false)) ?? opt.CacheFileHint;
         await report(new(digest, 0, opt.ApproxSizeBytes)).ConfigureAwait(false);
-        // Its tokenizer first: when the large file is complete, the model is.
-        if (opt.Embedding != null) await (await _source.OpenAsync(opt.Repo, opt.Embedding.TokenizerFile, ct).ConfigureAwait(false)).DisposeAsync().ConfigureAwait(false);
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var opening = OpenModelAsync(opt, stop.Token);
-        try
+        // The large file last: when that is complete, the model is.
+        long before = 0;
+        foreach (var other in opt.Others) before += await FetchAsync(caching.CacheKey(opt.Repo, other), token => _source.OpenAsync(opt.Repo, other, token)).ConfigureAwait(false);
+        before += await FetchAsync(key, token => OpenModelAsync(opt, token)).ConfigureAwait(false);
+        await report(new(digest, before, before)).ConfigureAwait(false);
+
+        async Task<long> FetchAsync(string part, Func<CancellationToken, Task<Stream>> open)
         {
-            // The bytes come from the source's own list, which every ICachingModelSource has; reported from here alone, so never two writes at once.
-            while (await Task.WhenAny(opening, Task.Delay(250, CancellationToken.None)).ConfigureAwait(false) != opening)
-                foreach (var d in caching.ActiveDownloads)
-                    if (d.Key == key) await report(new(digest, d.BytesReceived, d.TotalBytes > 0 ? d.TotalBytes : opt.ApproxSizeBytes)).ConfigureAwait(false);
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var opening = open(stop.Token);
+            try
+            {
+                // The bytes come from the source's own list, which every ICachingModelSource has; reported from here alone, so never two writes at once.
+                while (await Task.WhenAny(opening, Task.Delay(250, CancellationToken.None)).ConfigureAwait(false) != opening)
+                    foreach (var d in caching.ActiveDownloads)
+                        if (d.Key == part) await report(new(digest, before + d.BytesReceived, part == key && d.TotalBytes > 0 ? before + d.TotalBytes : opt.ApproxSizeBytes)).ConfigureAwait(false);
+            }
+            catch
+            {
+                stop.Cancel();
+                try { (await opening.ConfigureAwait(false)).Dispose(); } catch { /* it was stopped; what counts is why */ }
+                throw;
+            }
+            await using var file = await opening.ConfigureAwait(false);
+            return file.Length;
         }
-        catch
-        {
-            stop.Cancel();
-            try { (await opening.ConfigureAwait(false)).Dispose(); } catch { /* it was stopped; what counts is why */ }
-            throw;
-        }
-        await using var file = await opening.ConfigureAwait(false);
-        await report(new(digest, file.Length, file.Length)).ConfigureAwait(false);
     }
+
+    private static List<string> KeysOf(HubModelOption opt, ICachingModelSource caching) => [.. opt.Others.Select(f => caching.CacheKey(opt.Repo, f)), StoreKey(opt, caching)];
 
     /// <inheritdoc />
     public async Task<bool> DeleteAsync(string name, CancellationToken ct = default)
     {
         if (Find(name) is not { } opt) return false;
         if (_source is not ICachingModelSource caching) throw new NotSupportedException($"{_source.GetType().Name} does not keep what it downloads.");
-        var key = StoreKey(opt, caching);
-        if (caching.ActiveDownloads.Any(d => d.Key == key)) throw new InvalidOperationException($"'{opt.Name}' is being downloaded right now.");
-        bool here = caching.Store is IResumableModelStore resumable
-            ? (await resumable.GetStateAsync(key, ct).ConfigureAwait(false)).Exists
-            : await caching.Store.ExistsAsync(key, ct).ConfigureAwait(false);
+        var keys = KeysOf(opt, caching);
+        if (caching.ActiveDownloads.Any(d => keys.Contains(d.Key))) throw new InvalidOperationException($"'{opt.Name}' is being downloaded right now.");
+        bool here = false;
+        foreach (var key in keys)
+            here |= caching.Store is IResumableModelStore resumable
+                ? (await resumable.GetStateAsync(key, ct).ConfigureAwait(false)).Exists
+                : await caching.Store.ExistsAsync(key, ct).ConfigureAwait(false);
         if (!here) return false;
-        await caching.Store.RemoveAsync(key, ct).ConfigureAwait(false);
-        if (opt.Embedding != null) await caching.Store.RemoveAsync(caching.CacheKey(opt.Repo, opt.Embedding.TokenizerFile), ct).ConfigureAwait(false);
+        foreach (var key in keys) await caching.Store.RemoveAsync(key, ct).ConfigureAwait(false);
         OnDeleted?.Invoke(opt.Name);
         return true;
     }
@@ -302,7 +325,7 @@ public sealed class HubModelProvider : IAiModelProvider
     {
         var opt = Find(name)
             ?? throw new FileNotFoundException($"Model '{name}' is not in the hub model list.");
-        if (opt.Embedding != null) throw new NotSupportedException($"\"{opt.Name}\" does not support chat");
+        if (opt.Embedding != null || opt.Hears) throw new NotSupportedException($"\"{opt.Name}\" does not support chat");
         LoadingModel = opt.Name;
         try
         {

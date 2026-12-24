@@ -26,6 +26,8 @@ Notable changes per release. Stable from 1.1.0.
 - Speech recognition with Whisper: audio of more than 30 s is cut in pauses and heard to its end (what came after 30 s was dropped without a word), and the language can be
   named: `AiSpeechEngine.Language`, `language` of `TranscribeAsync`, of `AiWorkerClient.TranscribeAsync` and of `/api/transcribe`. Without it, English as before.
   Gated by `speech-long-test`.
+- `HubModelOption.MoreFiles`: a model of several files is one download with one progress, and one deletion. `Hears` marks a speech model, which no list offers to be asked;
+  `AiSpeechEngine.WhisperTiny` is one. Gated by `speech-pull-test`.
 
 ## SpawnDev.AI.Server 1.5.6 + SpawnDev.AI 1.5.2 - 2026-12-23 - Ollama's own clients, Claude Code, the models of other programs
 

@@ -99,6 +99,12 @@ public sealed record AiInferenceSplit(int GraphRuns, double ExecutorMs, int Read
 /// </remarks>
 public sealed class AiSpeechEngine : IDisposable
 {
+    /// <summary>What this engine loads by itself, for a host that asks before a download, or shows and deletes models: with a <see cref="HubModelProvider"/> that knows it, one pull brings all of its files.</summary>
+    public static readonly HubModelOption WhisperTiny = new("whisper-tiny", ModelHub.KnownModels.WhisperTiny, "onnx/decoder_model_merged.onnx", 153_939_285, "Writes down what is said.")
+    {
+        Hears = true, MoreFiles = ["tokenizer.json", "onnx/encoder_model.onnx"],
+    };
+
     private readonly IModelSource _source;
     private readonly HttpClient _http;
     private readonly Accelerator _accelerator;
