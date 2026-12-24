@@ -5,7 +5,7 @@ using SpawnDev.ILGPU.ML;
 using SpawnDev.ILGPU.ML.Hub;
 
 /// <summary>
-/// `voice-pull-test [cuda|opencl|cpu]`: Kokoro and its 28 English voices are one pull into an empty folder (340 MB, from the real hub). The engine then speaks without a network, no list offers
+/// `voice-pull-test [cuda|opencl|cpu|parts]` (parts: only where a long text is cut, without a model): Kokoro and its 28 English voices are one pull into an empty folder (340 MB, from the real hub). The engine then speaks without a network, no list offers
 /// the model for chat, one that is dropped while it speaks still finishes, and a delete leaves nothing behind.
 /// </summary>
 internal static class VoicePullChecks
@@ -16,12 +16,36 @@ internal static class VoicePullChecks
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) { Interlocked.Increment(ref Asked); throw new HttpRequestException("no network in this test"); }
     }
 
+    private const string Long = "Mix the flour with the water and a little salt, and let it rest for half an hour while you clean the table. Then fold the dough four times, cover it with a cloth, and leave it in a warm place until it is twice as large as it was before you began.";
+
+    /// <summary>Where a long text is cut: nothing is lost, no part is too long, and no sentence leaves a word or two behind.</summary>
+    private static void CheckParts(Action<bool, string> check)
+    {
+        var wrong = new List<string>();
+        foreach (var text in new[] { Long, "Yes. " + Long, "No comma stands anywhere in this one long sentence that goes on and on until nobody remembers how it began or why it was said at all.", new string('a', 300), "One, two." })
+            for (var limit = 40; limit <= 400; limit++)
+            {
+                var parts = new List<string>();
+                for (var rest = text; rest.Length > 0; rest = rest[AiVoiceEngine.KokoroPartEnd(rest, limit)..]) parts.Add(rest[..AiVoiceEngine.KokoroPartEnd(rest, limit)]);
+                if (string.Concat(parts) != text) wrong.Add($"at {limit} something is lost");
+                if (parts.Any(p => p.Length > limit)) wrong.Add($"at {limit} a part has {parts.Max(p => p.Length)} characters");
+                // A short sentence of its own is fine, a short rest of one is not.
+                for (var i = 0; i < parts.Count; i++)
+                    if (parts[i].Trim().Length < 15 && !(parts[i].Trim()[^1] is '.' && (i == 0 || parts[i - 1].Trim()[^1] is '.'))) wrong.Add($"at {limit} '{parts[i].Trim()}' is alone");
+            }
+        check(wrong.Count == 0, $"a long text is cut where a reader would breathe ({wrong.Count} wrong{string.Concat(wrong.Distinct().Take(4).Select(w => "; " + w))})");
+        // Measured on a GeForce 940MX: three seconds of work for each second, for "Yes." as for a long sentence.
+        check((AiVoiceEngine.KokoroPartLimitAt(0), AiVoiceEngine.KokoroPartLimitAt(3), AiVoiceEngine.KokoroPartLimitAt(0.2)) == (80, 75, 400), "a slow chip gets short parts, a fast one long ones");
+    }
+
     public static async Task<int> RunAsync(string[] args)
     {
         var which = args.Length > 1 ? args[1] : "cuda";
         int failures = 0;
         void Check(bool ok, string what) { Console.WriteLine($"TEST: {what}|{(ok ? "PASS" : "FAIL")}"); if (!ok) failures++; }
         const string Text = "Good morning. The bread is ready.";
+        CheckParts(Check);
+        if (which == "parts") { Console.WriteLine($"RESULTS: Failed: {failures}"); return failures; }
 
         // SPAWNDEV_AI_VOICE keeps the download for the next run.
         var kept = Environment.GetEnvironmentVariable("SPAWNDEV_AI_VOICE");
@@ -65,7 +89,6 @@ internal static class VoicePullChecks
                 clock.Restart();
                 var second = await engine.SpeakWithVoiceAsync(Text, AiVoiceEngine.DefaultKokoroVoiceId);
                 Console.WriteLine($"again: {second.DurationSeconds:F2} s of sound after {clock.Elapsed.TotalSeconds:F1} s, {Free()}");
-                const string Long = "Mix the flour with the water and a little salt, and let it rest for half an hour while you clean the table. Then fold the dough four times, cover it with a cloth, and leave it in a warm place until it is twice as large as it was before you began.";
                 clock.Restart();
                 var longest = await engine.SpeakWithVoiceAsync(Long, AiVoiceEngine.DefaultKokoroVoiceId);
                 Console.WriteLine($"{Long.Length} characters: {longest.DurationSeconds:F2} s of sound after {clock.Elapsed.TotalSeconds:F1} s, {Free()}");

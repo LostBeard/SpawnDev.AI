@@ -38,7 +38,8 @@ Notable changes per release. Stable from 1.1.0.
 - Fixed: a model of several files counted as installed when its main file was there: one of the others that was missing was never fetched again, and the size was that of the main file.
   Gated by `voice-pull-test`.
 - Fixed: a long text broke the engine on a slow chip (GeForce 940MX, from about 200 characters): one kernel of Kokoro's vocoder ran longer than the 2 s after which Windows resets a graphics
-  driver. A text is said in parts now, as long as the measured speed allows, and none is longer than the model can take. Gated by `voice-pull-test`.
+  driver. A text is said in parts now, as long as the measured speed allows, and none is longer than the model can take. A long sentence is cut evenly, at a comma if there is one, so
+  that no word is left over to be said alone. Gated by `voice-pull-test`.
 
 ## SpawnDev.AI.Server 1.5.6 + SpawnDev.AI 1.5.2 - 2026-12-23 - Ollama's own clients, Claude Code, the models of other programs
 

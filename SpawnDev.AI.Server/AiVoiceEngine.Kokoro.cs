@@ -43,7 +43,7 @@ public sealed partial class AiVoiceEngine
         Speaks = true, MoreFiles = [.. KokoroVoicePack.EnglishVoiceNames.Select(KokoroVoicePack.VoicePath)],
     };
 
-    /// <summary>What Kokoro takes on the chip while it speaks in parts of about 90 characters (<see cref="KokoroPartLimit"/>), for a host's budget. Measured on CUDA: 440 MB after a short sentence, 660 MB after long ones. A fast chip that says 180 in one go keeps 1 GB.</summary>
+    /// <summary>What Kokoro takes on the chip while it speaks in parts of about 75 characters (<see cref="KokoroPartLimit"/>), for a host's budget. Measured on CUDA: 440 MB after a short sentence, 660 MB after long ones. A fast chip that says 180 in one go keeps 1 GB.</summary>
     public const long KokoroNeededBytes = 700_000_000;
 
     /// <summary>Friendly name reported back to callers for a built-in voice.</summary>
@@ -102,26 +102,37 @@ public sealed partial class AiVoiceEngine
         return new AiSpeech([.. said.SelectMany(s => s.Samples)], said[0].SampleRate, KokoroModelName, said.Sum(s => s.InferenceMs)) { SpokenText = text };
     }
 
-    // How long the last part took for each of its characters. 0: nothing was said yet.
-    private double _kokoroMsPerCharacter;
+    // How many seconds the last part took for each second of its sound. 0: nothing was said yet. Not for each character: "Yes." lasts 1.4 s, and would make a chip look much slower than it is.
+    private double _kokoroWorkPerSecond;
 
     /// <summary>
     /// How much is said in one go, in characters. Windows resets a graphics driver when one kernel runs longer than 2 s, and everything on the chip is lost. The kernels of the vocoder
     /// take longer the longer the text is. Measured on a GeForce 940MX (CUDA): 176 characters (29 s in all) went well, 240 were too much. So a part may take 15 s, by the speed of
     /// the one before it, and the first one, whose speed nobody knows, is short. A fast chip says everything in one go from then on: the model itself can take about 500.
     /// </summary>
-    private int KokoroPartLimit => _kokoroMsPerCharacter <= 0 ? 80 : (int)Math.Clamp(15_000 / _kokoroMsPerCharacter, 40, 400);
+    private int KokoroPartLimit => KokoroPartLimitAt(_kokoroWorkPerSecond);
 
-    /// <summary>Where a part of at most <paramref name="limit"/> characters ends best: with a sentence, else at a comma, else between two words.</summary>
+    // 15 characters are about a second of sound.
+    internal static int KokoroPartLimitAt(double workPerSecond) => workPerSecond <= 0 ? 80 : (int)Math.Clamp(15 / workPerSecond * 15, 40, 400);
+
+    /// <summary>
+    /// Where a part of at most <paramref name="limit"/> characters ends best: with a sentence, else at a comma, else between two words. A sentence that needs several parts
+    /// gets parts of about the same length: one word left over at its end would be said like a sentence of its own.
+    /// </summary>
     internal static int KokoroPartEnd(string text, int limit)
     {
         if (text.Length <= limit) return text.Length;
         var sentence = SentenceEndOffsets(text).LastOrDefault(e => e <= limit);
         if (sentence > 0) return sentence;
-        for (var i = limit - 1; i > 0; i--)
-            if (text[i] is ',' or ';' or ':' && char.IsWhiteSpace(text[i + 1])) return i + 1;
-        var gap = text.LastIndexOf(' ', limit);
-        return gap > 0 ? gap : limit;
+
+        var whole = SentenceEndOffsets(text).FirstOrDefault(e => e > limit, text.Length);
+        var parts = (whole + limit - 1) / limit;
+        var even = whole / parts;
+        for (var i = limit - 1; i >= even / 2; i--)
+            if (text[i] is ',' or ';' or ':' && char.IsWhiteSpace(text[i + 1]) && whole - i > even / 2) return i + 1;
+        var gap = text.IndexOf(' ', even);
+        if (gap < 0 || gap > limit) gap = text.LastIndexOf(' ', limit);
+        return gap > 0 ? gap : (whole + parts - 1) / parts;
     }
 
     private async Task<AiSpeech> SpeakKokoroPartAsync(string text, string name, KokoroVoicePack pack, CancellationToken ct)
@@ -192,7 +203,7 @@ public sealed partial class AiVoiceEngine
             var started = DateTime.UtcNow;
             var audio = await _kokoro!.SpeakAsync(phonemes, pack, ct: ct).ConfigureAwait(false);
             var ms = (DateTime.UtcNow - started).TotalMilliseconds;
-            _kokoroMsPerCharacter = ms / Math.Max(text.Length, 1);
+            _kokoroWorkPerSecond = audio.Seconds > 0 ? ms / 1000 / audio.Seconds : 0;
 
             // ⚠️ UNCONDITIONAL, like AiSpeechEngine's. One line per spoken reply, and it is the only
             // thing that says WHERE a slow synthesis went - a number nobody can see is a number nobody
