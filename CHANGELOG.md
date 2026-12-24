@@ -34,6 +34,7 @@ Notable changes per release. Stable from 1.1.0.
 - Fixed: a voice that was dropped while it spoke. A chat that needs the room evicts it at any moment, and the engine took its models away in the middle of a sentence. Now it finishes
   first, and a request that comes at that moment loads the model again, as for hearing. The same for `AiVadEngine`, `AiFaceEngine`, `AiSpeakerEngine` and `AiTurnEngine`, which only an
   application evicts, and for a load that replaces a model. Gated by `voice-test`. (Suspected by Worf)
+- New package: `SpawnDev.AI.Hive`, SpawnDev.AI as a peer of a SpawnDev.Hive (Docs/hive.md), with the version of SpawnDev.AI.Server. On Hive 0.3.10, Swarm 0.3.16 and RTC 2.5.20.
 
 ## SpawnDev.AI.Server 1.5.6 + SpawnDev.AI 1.5.2 - 2026-12-23 - Ollama's own clients, Claude Code, the models of other programs
 

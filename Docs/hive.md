@@ -15,10 +15,10 @@ Design history and every finding: [`Plans/hive-m1-managed-residency.md`](../Plan
 | The `/ai/hive/*` routes: GET `state` (`?cached=0`), `canfit`; POST `load`, `pin`, `unpin`, `unload`, `drain`, `resume`, `budget`, `expect` | SpawnDev.AI.Server (`AiApiRouter`) | yes (`expect`, `{ "id" }` bodies and `cached=0`: 1.5.6+) |
 | The peer wire: `HiveAiClient`, `HiveAiServerTransport`, `HiveAiServerHost`, `AiFrameRelay`, `IAiFrameChannel` | SpawnDev.AI.Server | yes (relay and channel: 1.5.6+) |
 | The protocol types: `HiveAiWire`, `AiWireFrame` headers, `resume_final_message`, `AiChat.Adapter` | SpawnDev.AI | yes (1.5.1) |
-| The hive peer itself: `SpawnDevAiHiveHost` (desktop), `SpawnDevAiWorkerHiveHost` + `BrowserHiveMember` (browser), `HiveSwarmBinding`, `HiveChatRouter`, `HiveLoopback`, `HiveHostMapping`, `HiveBrowserStore` | SpawnDev.AI.Hive | **no**: the only project that references SpawnDev.Hive / Swarm, so the packages carry no hive dependency |
+| The hive peer itself: `SpawnDevAiHiveHost` (desktop), `SpawnDevAiWorkerHiveHost` + `BrowserHiveMember` (browser), `HiveSwarmBinding`, `HiveChatRouter`, `HiveLoopback`, `HiveHostMapping`, `HiveBrowserStore` | SpawnDev.AI.Hive | yes (after 1.5.6): the only package that references SpawnDev.Hive / Swarm, so the others carry no hive dependency |
 | Every hive gate | SpawnDev.AI.Hive.Gate | no |
 
-Current dependencies of SpawnDev.AI.Hive: SpawnDev.Hive 0.3.5, SpawnDev.Swarm 0.3.10, SpawnDev.RTC 2.5.12.
+Current dependencies of SpawnDev.AI.Hive: SpawnDev.Hive 0.3.10, SpawnDev.Swarm 0.3.16, SpawnDev.RTC 2.5.20.
 
 ## Desktop peer
 
