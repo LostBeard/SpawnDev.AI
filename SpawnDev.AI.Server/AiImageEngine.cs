@@ -1,3 +1,4 @@
+using ILGPU;
 using ILGPU.Runtime;
 using SpawnDev.ILGPU.ML.Preprocessing;
 using SpawnDev.ILGPU.ML.Flux2;
@@ -53,7 +54,8 @@ public sealed record AiImageInput(int Width, int Height, byte[] Rgba)
 {
     /// <summary>
     /// Instead of <see cref="Rgba"/>, for pixels that are not in .NET: writes them to a buffer on the chip of the engine, one int for each pixel with red in its lowest byte. It is called once,
-    /// when it is this picture's turn, and what it copies from has to stay until the picture is made.
+    /// when it is this picture's turn, and what it copies from has to stay until the picture is made. All such pictures of a request together have <see cref="MaxPixels"/> at most: they are on
+    /// the chip in their full size, 12 bytes for each pixel, beside the model.
     /// </summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public Action<MemoryBuffer1D<int, Stride1D.Dense>>? Put { get; init; }
@@ -122,6 +124,13 @@ public sealed record AiImageRequest(string Prompt)
     /// </summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public Func<MemoryBuffer1D<int, Stride1D.Dense>, Task>? Take { get; init; }
+
+    /// <summary>Why these are more pictures than the chip should hold beside the model. Null: they are not.</summary>
+    internal string? TooLarge()
+    {
+        var pixels = References.Where(p => p.Put != null).Sum(p => (long)p.Width * p.Height);
+        return pixels <= AiImageInput.MaxPixels ? null : $"the pictures have {pixels:N0} pixels together, and {AiImageInput.MaxPixels:N0} is the most: make them smaller, a model works with about a million of each";
+    }
 
     /// <summary>What the pictures take on the chip beside the model: those that are <see cref="AiImageInput.Put"/> there, and the finished one if it is taken from there.</summary>
     internal long DeviceBytes(int width, int height)
@@ -232,6 +241,7 @@ public sealed class AiImageEngine : IDisposable
     {
         var option = Resolve(request.Model) ?? throw new FileNotFoundException($"Image model '{request.Model}' is not in the image model list.");
         if (option.TooMany(request.References.Count) is { } many) throw new ArgumentException(many);
+        if (request.TooLarge() is { } large) throw new ArgumentException(large);
         // With pictures and no size, the pipeline takes the shape of the first one.
         var (width, height) = request.References.Count > 0 && request is { Width: null, Height: null } ? (0, 0) : (request.Width ?? request.Height ?? 512, request.Height ?? request.Width ?? 512);
         if (width > 0 && option.WrongSize(width, height) is { } wrong) throw new ArgumentException($"{option.Name} cannot draw {width}x{height}: {wrong}.");
@@ -263,7 +273,8 @@ public sealed class AiImageEngine : IDisposable
         {
             if (_painter?.Option == option)
             {
-                await MakeRoomAsync().ConfigureAwait(false); // it is there: this only says that it is in use
+                // It is there: this only says that it is in use. No room is made for the pictures then, since ModelResidency has nothing yet that asks for more beside a kind that is loaded.
+                await MakeRoomAsync().ConfigureAwait(false);
                 return;
             }
             // The one before goes first. While it is there, the kind counts as loaded, and no room would be made for a larger one.

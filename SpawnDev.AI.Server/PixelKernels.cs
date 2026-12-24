@@ -15,7 +15,7 @@ internal sealed class PixelKernels(Accelerator chip) : IDisposable
     private MemoryBuffer1D<float, Stride1D.Dense>? _values;
 
     private static void UnpackImpl(Index1D i, ArrayView1D<int, Stride1D.Dense> packed, ArrayView1D<float, Stride1D.Dense> values, ArrayView1D<float, Stride1D.Dense> picture)
-        => picture[i] = values[(packed[i / 3] >> (8 * (i % 3))) & 0xFF];
+        => picture[i] = values[(packed[i / 3] >> ((i % 3) << 3)) & 0xFF]; // << 3: Microsoft's older shader compiler folds some shifts by 8 * x wrongly
 
     // The same steps as in the pipelines that hand out bytes.
     private static int Level(float value)

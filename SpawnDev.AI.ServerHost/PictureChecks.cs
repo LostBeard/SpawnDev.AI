@@ -1,3 +1,4 @@
+using ILGPU;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -188,6 +189,9 @@ internal static class PictureChecks
             var given = new AiImageInput(64, 64, new byte[64 * 64 * 4]);
             var many = await Refused(new(Words) { References = [.. Enumerable.Repeat(given, option.MaxReferences + 1)] });
             check(many.StartsWith("ArgumentException"), $"more pictures than it takes ({many})");
+            engine.Models.Add(new("nowhere", ToyPainter.Repo) { Family = AiImageFamily.Flux2 }); // without its files, so nothing is downloaded if this fails
+            var tooLarge = await Refused(new(Words) { Model = "nowhere", References = [new(4096, 4096, []) { Put = _ => { } }, new(16, 16, []) { Put = _ => { } }] });
+            check(tooLarge.StartsWith("ArgumentException") && tooLarge.Contains((4096 * 4096 + 256).ToString("N0")), $"more pixels than should be on the chip beside a model ({tooLarge})");
             check(!engine.IsLoaded, "and none of these loaded a model");
 
             // Pictures that are on the chip, as the browser's worker has them.
