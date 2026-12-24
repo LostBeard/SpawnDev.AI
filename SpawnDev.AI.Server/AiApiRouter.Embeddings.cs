@@ -13,13 +13,14 @@ public sealed partial class AiApiRouter
     private async Task<(AiEmbeddings Made, string Model)> EmbedAsync(JsonElement req, IReadOnlyList<string> texts, bool truncate, IAiServerTransport t)
     {
         string name = ModelName(req);
-        if (await ServedAsync(name, t.Aborted) == null) throw new EmbeddingRefused($"model '{name}' not found", 404);
-        var model = Embeddings!.Find(name) ?? throw new EmbeddingRefused($"\"{name}\" does not support embeddings", 400);
+        var served = await ServedAsync(name, t.Aborted) ?? throw new EmbeddingRefused($"model '{name}' not found", 404);
+        // another provider's model may have the same name
+        var model = (served.Capabilities.Contains("embedding") ? Embeddings!.Find(name) : null) ?? throw new EmbeddingRefused($"\"{name}\" does not support embeddings", 400);
         int numbers = GetInt(req, "dimensions") ?? 0;
         if (numbers < 0) throw new EmbeddingRefused("dimensions must be positive", 400);
         try
         {
-            var made = await Embeddings.EmbedAsync(model, texts, truncate, t.Aborted);
+            var made = await Embeddings!.EmbedAsync(model, texts, truncate, t.Aborted);
             if (IsUnload(req)) await Embeddings.ReleaseAsync(model);
             return (numbers == 0 || numbers >= model.Embedding!.Dimension ? made : made with { Vectors = [.. made.Vectors.Select(v => SpeakerRegistry.Normalize(v[..numbers]))] }, name);
         }
