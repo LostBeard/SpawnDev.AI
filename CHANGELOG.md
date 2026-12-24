@@ -10,6 +10,14 @@ Notable changes per release. Stable from 1.1.0.
   - `HubModelProvider.HuggingFace` lets `/api/pull` fetch such names; `OnFound` tells the host, which can remember them, and `OnDeleted` when one's file is gone. Off by default. A question never looks there.
   - `HubModelProvider.Add` and `Remove` change the list while requests are answered. POST `/ai/models` (`AiApiRouter.AllowAddingModels`, on in `AiWorkerServer` only) does it for a page
     whose models run in a worker. The worker also takes `/api/pull` and `/api/delete` now: a page can download ahead of a chat.
+- Embeddings: `/api/embed`, `/api/embeddings` and `/v1/embeddings` with all-MiniLM-L6-v2 (`AiEmbeddingEngine`, `HubModelOption.Embedding`, `AiApiRouter.Embeddings`; off unless the host
+  sets it). Gated by `embedding-test`.
+- Reasoning on request, on every chat route (Docs/protocols.md): `AiChatRequest.Think`, `OnThinking` and `AiChatResult.Thinking`; `think` of the Ollama routes, OpenAI's effort,
+  Anthropic's `thinking`. It comes apart from the answer, whole and as a stream, and is off unless asked for, as before. `/api/show` names the capability `thinking`
+  (`ModelRegistry.CanThink`), so `ollama run` lets such models think, as it does with Ollama. Gated by `thinking-test` with Qwen3 0.6B.
+- `/v1/responses` and `/v1/completions`, whole or as a stream. The Responses route keeps nothing: `input` brings the conversation, functions are its tools, and what is not
+  there (earlier responses by id, pictures, a JSON schema, background work) is a 400 and not left out in silence. Checked with OpenAI's own `ResponsesClient` (2.15.0) and
+  Qwen3 0.6B: a function call, its result, and the answer from it. In `ollama-client-test`.
 - `LocalModelProvider.Fresh` 0 looks every time, also within one tick of the clock.
 
 ## SpawnDev.AI.Server 1.5.6 + SpawnDev.AI 1.5.2 - 2026-12-23 - Ollama's own clients, Claude Code, the models of other programs
@@ -48,14 +56,6 @@ measured on e1266ab, after which only the voices changed).
     runner) is read too. **Names change** for models from other hosts: `hf.co/bartowski/X:Q4_K_M` as Ollama shows it, no longer `bartowski/X:Q4_K_M`; requests may still leave the host out.
 - `AiApiRouter.StreamPulse` (default 10 s, zero: never): a chat stream that is silent for so long gets a sign of life, a `ping` event on `/v1/messages` (as Anthropic sends it) and
   a comment line on `/v1/chat/completions`. Claude Code (2.1.357) gives up a silent stream after 5 minutes and asks again; with the pings it waits 10, which is its limit in any case. Ollama's format has no such thing.
-- Embeddings: `/api/embed`, `/api/embeddings` and `/v1/embeddings` with all-MiniLM-L6-v2 (`AiEmbeddingEngine`, `HubModelOption.Embedding`, `AiApiRouter.Embeddings`; off unless the host
-  sets it). Gated by `embedding-test`.
-- Reasoning on request, on every chat route (Docs/protocols.md): `AiChatRequest.Think`, `OnThinking` and `AiChatResult.Thinking`; `think` of the Ollama routes, OpenAI's effort,
-  Anthropic's `thinking`. It comes apart from the answer, whole and as a stream, and is off unless asked for, as before. `/api/show` names the capability `thinking`
-  (`ModelRegistry.CanThink`), so `ollama run` lets such models think, as it does with Ollama. Gated by `thinking-test` with Qwen3 0.6B.
-- `/v1/responses` and `/v1/completions`, whole or as a stream. The Responses route keeps nothing: `input` brings the conversation, functions are its tools, and what is not
-  there (earlier responses by id, pictures, a JSON schema, background work) is a 400 and not left out in silence. Checked with OpenAI's own `ResponsesClient` (2.15.0) and
-  Qwen3 0.6B: a function call, its result, and the answer from it. In `ollama-client-test`.
 - Fixed: `/v1/chat/completions` answered a request with `tools` and `stream: true` with a JSON body instead of a stream. OpenAI's own library (2.15.0) reads nothing of that: no text,
   no call, no error. Text streams now, the markup of a call stays out of it, and the calls follow, each whole in one chunk (`finish_reason: "tool_calls"`).
   `stream_options.include_usage` is answered: a last chunk with the token counts.

@@ -15,7 +15,7 @@ public sealed partial class AiApiRouter
         string name = ModelName(req);
         if (await ServedAsync(name, t.Aborted) == null) throw new EmbeddingRefused($"model '{name}' not found", 404);
         var model = Embeddings!.Find(name) ?? throw new EmbeddingRefused($"\"{name}\" does not support embeddings", 400);
-        int numbers = req.TryGetProperty("dimensions", out var d) && d.ValueKind == JsonValueKind.Number ? d.GetInt32() : 0;
+        int numbers = GetInt(req, "dimensions") ?? 0;
         if (numbers < 0) throw new EmbeddingRefused("dimensions must be positive", 400);
         try
         {
