@@ -49,6 +49,7 @@ Notable changes per release. Stable from 1.1.0.
 - Fixed: a long text broke the engine on a slow chip (GeForce 940MX, from about 200 characters): one kernel of Kokoro's vocoder ran longer than the 2 s after which Windows resets a graphics
   driver. A text is said in parts now, as long as the measured speed allows, and none is longer than the model can take. A long sentence is cut evenly, at a comma if there is one, so
   that no word is left over to be said alone; an emoji that is left over is not said. Gated by `voice-pull-test`.
+- On SpawnDev.ILGPU.ML 5.8.85: a damaged or hostile model file from somebody else can no longer end the process, hang it or take its memory.
 - On SpawnDev.ILGPU 5.4.97. Fixed with it, on OpenCL: embeddings made while another model answered came out wrong, and so did the answer. And the server keeps the kernels that an OpenCL
   driver has built (`OpenCLKernelStore`): on an Intel HD 620 Qwen3 0.6B read its first prompt in 2.3 s from the second start on, instead of 25 s in every start.
 

@@ -1,0 +1,45 @@
+name: Build and the tests that need no GPU
+
+# Every project, the browser demo included, and the tests that a machine without a graphics card can run, on Windows and Linux. Speech, pictures and
+# chats with real models are tested on a GPU before a release.
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: also the tests with real models on the processor (slow)
+        type: boolean
+        default: false
+  push:
+    branches: [master, 'data/**']
+    paths-ignore: ['**.md', 'Plans/**']
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    strategy: { fail-fast: false, matrix: { os: [windows-latest, ubuntu-latest] } }
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with: { dotnet-version: 10.0.x }
+      - name: Only packages that everybody can get
+        run: |
+          ! grep -nE 'Version="[^"]*-local' $(git ls-files '*.csproj')
+      - name: Build
+        run: |
+          for p in SpawnDev.AI SpawnDev.AI.Server SpawnDev.AI.ServerHost SpawnDev.AI.Hive SpawnDev.AI.Hive.Gate SpawnDev.AI.TestRunner; do echo "== $p"; dotnet build $p -c Release --nologo -v q -clp:ErrorsOnly || exit 1; done
+      - name: Build of the browser demo
+        run: |
+          dotnet workload install wasm-tools > /dev/null
+          dotnet build SpawnDev.AI.Demo -c Release --nologo -v q -clp:ErrorsOnly
+      - name: Tests
+        env: { OLLAMA_MODELS: "${{ github.workspace }}/ollama" }
+        run: python .github/scripts/small_model.py && python .github/scripts/run_tests.py ${{ inputs.models && '--models' || '' }} | tee -a "$GITHUB_STEP_SUMMARY"; exit ${PIPESTATUS[0]}
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v5
+        with: { name: "logs-${{ matrix.os }}", path: ci-logs }

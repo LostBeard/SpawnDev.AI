@@ -210,7 +210,8 @@ internal static class ResumeChecks
         var kinds = new List<bool>();
         foreach (var m in models)
         {
-            var meta = store.Resolve(m) ?? throw new FileNotFoundException($"{m} is not in the Ollama cache");
+            var meta = store.Resolve(m);
+            if (meta == null) { Console.WriteLine($"  {m}: left out, it is not in the Ollama cache"); continue; }
             await using var hs = File.OpenRead(meta.GgufPath);
             var header = await SpawnDev.ILGPU.ML.GGUF.GGUFParser.ParseHeaderAsync(hs);
             var tok = SpawnDev.ILGPU.ML.Preprocessing.SentencePieceTokenizer.FromGGUF(header);
@@ -218,7 +219,8 @@ internal static class ResumeChecks
             kinds.Add(tok?.ByteLevelBpe ?? false);
             Check(tok != null, $"unit: {m}: the GGUF header has a tokenizer");
         }
-        if (defaults)
+        Check(kinds.Count > 0, "unit: at least one model is in the Ollama cache");
+        if (defaults && kinds.Count == models.Length)
             Check(kinds.Count == 2 && kinds[0] && !kinds[1], $"unit: {models[0]} is a byte-level BPE vocabulary and {models[1]} a SentencePiece one (ByteLevelBpe {string.Join(" / ", kinds)})");
         Check(registry.GetState().Resident.Count == 0, "unit: nothing was loaded");
         Console.WriteLine($"RESULTS: Failed: {failures}");
