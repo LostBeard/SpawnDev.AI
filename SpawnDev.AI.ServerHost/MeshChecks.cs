@@ -72,8 +72,9 @@ internal static class MeshChecks
         check(rooms.Count == 0, "no room was made for these");
         var empty = Ball(true);
         for (var i = 3; i < empty.Rgba.Length; i += 4) empty.Rgba[i] = 0;
-        check((await Refused(new(empty))) is var nothing && nothing.StartsWith("ArgumentException") && nothing.Contains("no object"), $"a picture with nothing in it, before a model is loaded ({nothing})");
-        check(rooms is [var room] && room.EndsWith("to load") && !engine.IsLoaded, "room was made for that one, and it is free again");
+        engine.Models.Add(AiMeshEngine.Known[0] with { Name = "another", NeededBytes = 1234 });
+        check((await Refused(new(empty) { Model = "another" })) is var nothing && nothing.StartsWith("ArgumentException") && nothing.Contains("no object"), $"a picture with nothing in it, before a model is loaded ({nothing})");
+        check(rooms is ["1234 to load"] && !engine.IsLoaded, $"room was made for that one, and it is free again ({string.Join(", ", rooms)})");
         using (var pixels = new PixelKernels(acc))
         foreach (var (name, picture) in new[] { ("alone", Ball(true)), ("on the table", Ball(false)), ("of 3 pixels", new AiImageInput(3, 1, [1, 2, 3, 255, 1, 2, 3, 128, 1, 2, 3, 127])) })
         {

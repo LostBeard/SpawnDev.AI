@@ -75,6 +75,7 @@ public sealed class AiMeshEngine(IModelSource source, Accelerator accelerator) :
     private readonly PixelKernels _pixels = new(accelerator);
     private Trellis2ImageTo3D? _trellis; // its kernels, and no weights
     private volatile MeshModelOption? _current;
+    private volatile bool _loaded;
 
     /// <summary>TRELLIS.2 and the model that cuts objects out, as one download.</summary>
     public static HubModelOption Trellis2 { get; } = OneDownload();
@@ -109,7 +110,7 @@ public sealed class AiMeshEngine(IModelSource source, Accelerator accelerator) :
     public string DefaultModel { get; set; } = "trellis2";
 
     /// <summary>Whether an object is being made: only then something is on the chip.</summary>
-    public bool IsLoaded => _current != null;
+    public bool IsLoaded => _loaded;
 
     /// <summary>Graphics memory that the model takes which is at work.</summary>
     public long NeededBytes => (_current ?? Resolve(null) ?? Models[0]).NeededBytes;
@@ -137,9 +138,10 @@ public sealed class AiMeshEngine(IModelSource source, Accelerator accelerator) :
         MemoryBuffer1D<int, Stride1D.Dense>? picture = null;
         try
         {
-            // Room is made before this counts as loaded: for one that does, none would be made.
-            if (EvictOtherKind != null) await EvictOtherKind().ConfigureAwait(false);
+            // Room is made for this one, and before it counts as loaded: for one that does, none would be made.
             _current = option;
+            if (EvictOtherKind != null) await EvictOtherKind().ConfigureAwait(false);
+            _loaded = true;
             var seed = request.Seed ?? Random.Shared.Next();
             var clock = System.Diagnostics.Stopwatch.StartNew();
             picture = accelerator.Allocate1D<int>((long)width * height);
@@ -169,7 +171,7 @@ public sealed class AiMeshEngine(IModelSource source, Accelerator accelerator) :
             // After a failure the chip may still be at work on it. If it is the chip that failed, that is said already.
             if (picture != null) try { await accelerator.SynchronizeAsync().ConfigureAwait(false); } catch (Exception) { }
             picture?.Dispose();
-            _current = null;
+            (_loaded, _current) = (false, null);
             _gate.Release();
         }
     }
