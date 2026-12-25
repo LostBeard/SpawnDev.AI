@@ -16,7 +16,7 @@
 
 	<ItemGroup>
 		<!-- Same as ServerHost: the newest ILGPU, not the floor SpawnDev.ILGPU.ML asks for. -->
-		<PackageReference Include="SpawnDev.ILGPU" Version="5.4.97-local.5" />
+		<PackageReference Include="SpawnDev.ILGPU" Version="5.4.97" />
 	</ItemGroup>
 
 	<!-- hive-m1-test (HiveM1Gate.cs): this process is the desktop hive host, and it also serves the published demo, the WebTorrent-protocol tracker
@@ -24,7 +24,7 @@
 	     Kestrel, and drives installed Chrome with Playwright. RTC.Server is on nuget.org, like Swarm and RTC. -->
 	<ItemGroup>
 		<FrameworkReference Include="Microsoft.AspNetCore.App" />
-		<PackageReference Include="SpawnDev.RTC.Server" Version="2.5.19" />
+		<PackageReference Include="SpawnDev.RTC.Server" Version="2.5.21" />
 		<!-- Pinned to what SpawnDev.AI.TestRunner resolves today (its 1.* floats). -->
 		<PackageReference Include="Microsoft.Playwright" Version="1.65.1" />
 	</ItemGroup>

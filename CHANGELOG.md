@@ -2,8 +2,9 @@
 
 Notable changes per release. Stable from 1.1.0.
 
-## Unreleased (after 1.5.6)
+## SpawnDev.AI.Server 1.6.0 + SpawnDev.AI 1.6.0 + SpawnDev.AI.Hive 1.6.0 (new) - unreleased - Embeddings, reasoning, pictures, models from Hugging Face
 
+- Fixed: the adapter of a chat model that was deleted could not be taken back (`ModelRegistry.SetAdapterAsync(name, null)`), and the next model with its name would have had it. Gated by `hive-unit`.
 - GGUF models on Hugging Face, gated by `hugging-face-test` (the real site):
   - `HuggingFaceModels`: search, the files of a repository, the file a name means (`hf.co/owner/repo:Q4_K_M`, as with Ollama), and `StartOfAsync`: architecture, longest chat and
     cost of a chat from the first 128 KB of a file, before a download.
@@ -36,7 +37,9 @@ Notable changes per release. Stable from 1.1.0.
 - Fixed: a voice that was dropped while it spoke. A chat that needs the room evicts it at any moment, and the engine took its models away in the middle of a sentence. Now it finishes
   first, and a request that comes at that moment loads the model again, as for hearing. The same for `AiVadEngine`, `AiFaceEngine`, `AiSpeakerEngine` and `AiTurnEngine`, which only an
   application evicts, and for a load that replaces a model. Gated by `voice-test` and `voice-pull-test`. (Found by Worf)
-- New package: `SpawnDev.AI.Hive`, SpawnDev.AI as a peer of a SpawnDev.Hive (Docs/hive.md), with the version of SpawnDev.AI.Server. On Hive 0.3.10, Swarm 0.3.16 and RTC 2.5.20.
+- New package: `SpawnDev.AI.Hive`, SpawnDev.AI as a peer of a SpawnDev.Hive (Docs/hive.md), with the version of SpawnDev.AI.Server. On Hive 0.3.11, Swarm 0.3.18 and RTC 2.5.21. Swarm 0.3.18 closes two holes in hives with more than one owner (its changelog names both): an app
+  that used the hive project from source with an older Swarm should update.
+  `BrowserHiveMemberOptions.OnMember` is where a web app hears of a change of another owner (`HiveMember.RegistryForked`).
 - `BrowserHiveMember.SaveEnrollmentAsync` with a trust state, for a browser that a co-owner let in: without it, its first start was refused. Fixed: a browser that had been in another hive did not start in the
   new one, because the old hive's trust state was still there. (Found by Seven)
 - Docs and demo name the licence of every voice and speech model. **Cloned voices (ZipVoice) are not for commercial use:** the code of ZipVoice is under the Apache license, its model
@@ -55,7 +58,6 @@ Notable changes per release. Stable from 1.1.0.
 - `HubModelProvider.OpenAsync` opens the file of a chat model, and `HubModelOption.FilesOf` names the model whose files another one shares: deleting the second leaves the first its file.
 - `AiApiRouter.Offers`: a host says which chat models a router answers for. The others are on none of its lists, and a request for one is a 404. For what a model has learned from private chats, which it
   could repeat to other programs. Gated by `local-models-test`.
-- Fixed: the adapter of a chat model that was deleted could not be taken back (`ModelRegistry.SetAdapterAsync(name, null)`), and the next model with its name would have had it. Gated by `train-test`.
 - `AiVoiceEngine.ZipVoice`: the model for recorded voices as one download (184 MB) and one deletion. Its vocoder is of another repository (`HubModelOption.FilesElsewhere`), and it comes from
   the store now like every other file: until now a desktop fetched its 54 MB again at every load, and nothing worked offline. `VocoderArchiveUrl` and `VocoderMember` are obsolete.
   Gated by `own-voice-test`.
@@ -70,9 +72,9 @@ Notable changes per release. Stable from 1.1.0.
 - Fixed: a long text broke the engine on a slow chip (GeForce 940MX, from about 200 characters): one kernel of Kokoro's vocoder ran longer than the 2 s after which Windows resets a graphics
   driver. A text is said in parts now, as long as the measured speed allows, and none is longer than the model can take. A long sentence is cut evenly, at a comma if there is one, so
   that no word is left over to be said alone; an emoji that is left over is not said. Gated by `voice-pull-test`.
+- On SpawnDev.ILGPU.ML 5.8.85: a damaged or hostile model file from somebody else can no longer end the process, hang it or take its memory.
 - On SpawnDev.ILGPU 5.4.97. Fixed with it, on OpenCL: embeddings made while another model answered came out wrong, and so did the answer. And the server keeps the kernels that an OpenCL
   driver has built (`OpenCLKernelStore`): on an Intel HD 620 Qwen3 0.6B read its first prompt in 2.3 s from the second start on, instead of 25 s in every start.
-
 - Pictures with FLUX.2 klein 4B (`flux2-klein`, Apache 2.0) beside SD-Turbo, which stays the default: up to 1024x1024, and it changes or combines pictures it is given.
   `AiImageEngine.GenerateAsync(AiImageRequest)` takes size, steps, pictures and a callback that is told how far it is; the older call is the same as before.
   `AiWorkerClient.DrawAsync` does the same for a page, and hands the pixels over without a lap through JSON.

@@ -130,6 +130,7 @@ internal static class HiveBrowserGate
         var a = await desktop.WaitStatusAsync("A", s => s["member"]?.GetValue<bool>() == true && s["sessions"]?.GetValue<int>() >= 1 && s["coordinator"] != null, TimeSpan.FromSeconds(120));
         Check(a != null, $"tab A leads and its BrowserHiveMember joined the hive (a session with the desktop) ({Brief(desktop.Status("A"))})");
         if (a == null) return;
+        Check(a["announced"]?.GetValue<bool>() == true, "OnMember handed the app its membership before a session and before MemberChanged");
         string deviceA = a["deviceId"]!.GetValue<string>();
         string desktopId = desktop.DeviceId;
         // The lease settles on the highest rank once both are online (6 s lease, renewed every 2 s): give it two renewals.
