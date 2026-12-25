@@ -32,6 +32,9 @@ public static class HiveTabAgent
     /// <summary>True when the page was opened as a hive agent tab (<c>?hiveagent=1</c>).</summary>
     public static bool RequestedFromLocation() => AiTestSuiteRunner.QueryValue("hiveagent") is "1" or "true";
 
+    // BrowserHiveMemberOptions.OnMember was called in time; the membership has started
+    private static bool _announced, _started;
+
     /// <summary>Runs this tab's agent until the page closes.</summary>
     public static async Task RunAsync(IServiceProvider services)
     {
@@ -55,6 +58,8 @@ public static class HiveTabAgent
                 KeyName = keyName,
                 Host = new SpawnDevAiWorkerHiveHostOptions { DeviceTotalBytes = info["deviceTotalBytes"]!.GetValue<long>() },
                 Node = NodeOptions(),
+                // Before the member starts: neither a session nor MemberChanged may come first
+                OnMember = m => _announced = m.Sessions == 0 && !_started,
             }, js);
             var key = await member.DeviceKeyAsync();
             string keyB64 = Convert.ToBase64String(key.PublicKey);
@@ -72,6 +77,7 @@ public static class HiveTabAgent
             else Log("membership found in IndexedDB (enrolled by an earlier tab)");
             member.MemberChanged += () =>
             {
+                _started |= member.Member != null;
                 Log(member.Member != null ? $"member started (device {member.Member.DeviceId[..12]}...)" : $"member stopped ({member.StartError?.Message})");
                 // When a directive arrived (the worker's own console never reaches the page); its duration is the host's Loads.
                 if (member.Member?.Node is { } node) node.DirectiveReceived += d => directives.Enqueue($"{d.Kind} received at {clock.ElapsedMilliseconds} ms");
@@ -140,6 +146,7 @@ public static class HiveTabAgent
             tab, seq, keyB64,
             isLeader = member.IsLeader,
             member = m != null,
+            announced = _announced,
             deviceId = m?.DeviceId,
             startError = member.StartError?.Message,
             sessions = m?.Sessions ?? 0,

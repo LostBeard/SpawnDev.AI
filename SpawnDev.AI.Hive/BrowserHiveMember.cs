@@ -33,6 +33,14 @@ public sealed class BrowserHiveMemberOptions
     /// <summary>Use the tracker's TURN credentials (<see cref="HiveMemberOptions.UseTrackerTurn"/>).</summary>
     public bool UseTrackerTurn { get; init; }
 
+    /// <summary>
+    /// Called with each new membership of this tab before it starts (<see cref="HiveMemberOptions.OnMember"/>): subscribe to its events here.
+    /// <see cref="HiveMember.RegistryForked"/>, <see cref="HiveMember.RotationConflicted"/> and <see cref="HiveMember.RemovedFromHive"/> are raised
+    /// once, and a handler added in <see cref="BrowserHiveMember.MemberChanged"/> can be too late for them. In a hive with several owners an app should tell its
+    /// user about the first two. Return quickly; when it throws, the membership does not start (<see cref="BrowserHiveMember.StartError"/>).
+    /// </summary>
+    public Action<HiveMember>? OnMember { get; init; }
+
     /// <summary>Called for each authenticated session before it starts, after Swarm, Hive and SpawnDev.AI attached (an app attaches its own types here).</summary>
     public Action<SwarmSession>? OnSession { get; init; }
 }
@@ -197,6 +205,7 @@ public sealed class BrowserHiveMember : IAsyncDisposable
                 KeepRegistry = w => _store.PutAsync(RegistryName, w),
                 KeepTrustState = s => _store.PutAsync(TrustName, s),
                 OnSession = OnSession,
+                OnMember = _o.OnMember,
                 // The node is observed before it starts (Hive 0.3.5's OnNode): every Load, even one dispatched in the membership's first
                 // moments, is announced to the worker before it is acknowledged, so a request routed right after it waits instead of a 409.
                 OnNode = host.Observe,
