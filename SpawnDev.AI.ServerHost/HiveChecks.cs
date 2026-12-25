@@ -555,6 +555,11 @@ internal static class HiveChecks
             Check(ra.Status == 200 && ra.Json is { } raj && raj.GetProperty("loaded").GetString() == idC && Resident(idC) && !Resident(idA) && Resident(idB)
                 && evA.Length == 1 && evA[0] is { Reason: ModelEvictionReason.MakeRoom } && evA[0].Id == idA && evA[0].For == idC,
                 $"(a) POST /ai/hive/load mayEvict [A] drops exactly A for C and B stays, though B is least recently used (status {ra.Status}; dropped {showEv(evA)}; resident {Show()})");
+            // A hive that gives a model's place to another sends one Load, without an Unload before it: a late request for the old model must not bring it back
+            ModelNotAssignedException? late = null;
+            try { await chat.ChatAsync(hi); } catch (ModelNotAssignedException ex) { late = ex; }
+            Check(late != null && !Resident(idA) && Resident(idC) && evictionsSince(mark).Length == 1,
+                $"(a) a late request for A is refused as not assigned and loads nothing ({late?.Message ?? "it was answered"}; resident {Show()})");
 
             // ---- (b) free 0 and a reserve A's bytes cannot cover: mayEvict [A] cannot make room; 409 with needs [B], nothing changed
             await ResetAsync();
