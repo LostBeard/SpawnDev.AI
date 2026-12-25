@@ -41,6 +41,9 @@ Notable changes per release. Stable from 1.1.0.
   new one, because the old hive's trust state was still there. (Found by Seven)
 - Docs and demo name the licence of every voice and speech model. **Cloned voices (ZipVoice) are not for commercial use:** the code of ZipVoice is under the Apache license, its model
   files are CC BY-NC, as its model card says since October. Kokoro's built-in voices are Apache 2.0. (Found by Worf)
+- `AiMeshEngine`: a 3D object (GLB, with colours, metal and roughness) from one picture, with TRELLIS.2. A picture with a see-through background is taken as it is, from any other the object is
+  cut out first (RMBG-1.4). One download of 11.2 GB for files of four repositories; nothing stays on the chip between two objects. In a worker: `AiWorkerClient.MakeMeshAsync`. Gated by
+  `mesh-test` (`none` and `cut` need little; `trellis2` needs a card with 4 GB or more). **RMBG-1.4 is not for commercial use**, and the part that looks at pictures has the DINOv3 License.
 - `AiVoiceEngine.ZipVoice`: the model for recorded voices as one download (184 MB) and one deletion. Its vocoder is of another repository (`HubModelOption.FilesElsewhere`), and it comes from
   the store now like every other file: until now a desktop fetched its 54 MB again at every load, and nothing worked offline. `VocoderArchiveUrl` and `VocoderMember` are obsolete.
   Gated by `own-voice-test`.

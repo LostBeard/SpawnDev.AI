@@ -67,6 +67,13 @@ if (args.Length > 0 && args[0] == "voice-pull-test")
     return;
 }
 
+// Gate: `mesh-test [none|cut|trellis2] [cuda|opencl|cpu] [folder] [picture.png]` - AiMeshEngine makes 3D objects from pictures (MeshChecks.cs). `none` needs no download.
+if (args.Length > 0 && args[0] == "mesh-test")
+{
+    Environment.ExitCode = await MeshChecks.RunAsync(args);
+    return;
+}
+
 // Gate: `video-test [none|ltx-video] [cuda|opencl|cpu] [folder]` - AiVideoEngine makes videos from words and pictures (VideoChecks.cs). `none` needs no download.
 if (args.Length > 0 && args[0] == "video-test")
 {

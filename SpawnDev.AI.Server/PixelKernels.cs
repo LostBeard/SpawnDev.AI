@@ -11,6 +11,7 @@ internal sealed class PixelKernels(Accelerator chip) : IDisposable
 {
     private Action<Index1D, ArrayView1D<int, Stride1D.Dense>, ArrayView1D<float, Stride1D.Dense>, ArrayView1D<float, Stride1D.Dense>>? _unpack;
     private Action<Index1D, ArrayView1D<float, Stride1D.Dense>, ArrayView1D<int, Stride1D.Dense>>? _pack;
+    private Action<Index1D, ArrayView1D<int, Stride1D.Dense>, ArrayView1D<int, Stride1D.Dense>, int>? _look;
     // What each byte is as a float. WebGPU allows a division on the chip to be off by a little, and the picture would then not be the one that is drawn from the bytes.
     private MemoryBuffer1D<float, Stride1D.Dense>? _values;
 
@@ -43,6 +44,32 @@ internal sealed class PixelKernels(Accelerator chip) : IDisposable
     {
         _pack ??= chip.LoadAutoGroupedStreamKernel<Index1D, ArrayView1D<float, Stride1D.Dense>, ArrayView1D<int, Stride1D.Dense>>(PackImpl);
         _pack((int)packed.Length, picture, packed);
+    }
+
+    private const int Threads = 1024;
+
+    private static void LookImpl(Index1D p, ArrayView1D<int, Stride1D.Dense> packed, ArrayView1D<int, Stride1D.Dense> counts, int pixels)
+    {
+        int clear = 0, solid = 0;
+        for (int i = p; i < pixels; i += Threads)
+        {
+            int alpha = (packed[i] >> 24) & 0xFF;
+            if (alpha < 255) clear++;
+            if (alpha > 127) solid++;
+        }
+        counts[2 * p] = clear;
+        counts[2 * p + 1] = solid;
+    }
+
+    /// <summary>How many pixels are at least a little see-through, and how many hide more than half of what is behind them.</summary>
+    public async Task<(int Clear, int Solid)> LookAsync(ArrayView1D<int, Stride1D.Dense> packed)
+    {
+        using var counts = chip.Allocate1D<int>(2 * Threads);
+        _look ??= chip.LoadAutoGroupedStreamKernel<Index1D, ArrayView1D<int, Stride1D.Dense>, ArrayView1D<int, Stride1D.Dense>, int>(LookImpl);
+        _look(Threads, packed, counts.View, (int)packed.Length);
+        await chip.SynchronizeAsync().ConfigureAwait(false);
+        var all = await SpawnDev.ILGPU.SpawnDevContextExtensions.CopyToHostAsync(counts.View).ConfigureAwait(false);
+        return (all.Where((_, i) => i % 2 == 0).Sum(), all.Where((_, i) => i % 2 == 1).Sum());
     }
 
     public void Dispose() => _values?.Dispose();

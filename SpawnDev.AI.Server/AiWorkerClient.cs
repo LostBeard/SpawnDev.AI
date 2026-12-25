@@ -243,6 +243,28 @@ public sealed class AiWorkerClient : IAiFrameChannel
             made.GetProperty("seed").GetInt32(), made.GetProperty("model").GetString()!, made.GetProperty("inferenceMs").GetDouble());
     }
 
+    /// <summary>Makes a 3D object from a picture. Its GLB file stays in JavaScript's memory.</summary>
+    /// <param name="request">What to make. Only the size of its picture counts here.</param>
+    /// <param name="picture">The pixels of the picture, four bytes for each. They are moved to the worker.</param>
+    /// <param name="ct">Stops it, at the latest when the next part of the model would be loaded.</param>
+    public async Task<(ArrayBuffer Glb, int Seed, string Model, double InferenceMs)> MakeMeshAsync(AiMeshRequest request, ArrayBuffer picture, CancellationToken ct = default)
+    {
+        if (_worker == null) await InitAsync();
+        using var sent = picture;
+        var body = JsonSerializer.Serialize(request with { Picture = request.Picture with { Rgba = [] } }, AiWorkerServer.Pictures);
+        var made = default(JsonElement);
+        Action<string> hear = told =>
+        {
+            var said = JsonDocument.Parse(told).RootElement;
+            if (said.TryGetProperty("stage", out var stage)) request.Progress?.Invoke((AiMeshStage)stage.GetInt32());
+            else made = said;
+        };
+        ArrayBuffer file;
+        try { file = await _worker!.Run<IAiWorkerApi, ArrayBuffer>(s => s.MakeMeshAsync(sent, body, hear, ct)); }
+        catch (Exception) when (ct.IsCancellationRequested) { throw new OperationCanceledException(ct); }
+        return (file, made.GetProperty("seed").GetInt32(), made.GetProperty("model").GetString()!, made.GetProperty("inferenceMs").GetDouble());
+    }
+
     /// <summary>List the worker's image models: (defaultName, [(name, note)]).</summary>
     public async Task<(string Default, List<(string Name, string Note)> Models)> ListImageModelsAsync()
     {

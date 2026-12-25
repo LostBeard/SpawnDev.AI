@@ -90,6 +90,14 @@ public interface IAiWorkerApi
     [return: WorkerTransfer(true)]
     Task<ArrayBuffer> MakeVideoAsync([WorkerTransfer] ArrayBuffer pictures, string bodyJson, Action<string> onTell, CancellationToken ct = default);
 
+    /// <summary>Makes a 3D object from a picture (<see cref="AiMeshEngine"/>) and hands its GLB file over.</summary>
+    /// <param name="picture">The pixels of the picture, four bytes for each.</param>
+    /// <param name="bodyJson">An <see cref="AiMeshRequest"/> as JSON, with the size of the picture.</param>
+    /// <param name="onTell"><c>{ stage }</c> for each <see cref="AiMeshStage"/> that begins, and at the end what was made: seed, model, inferenceMs.</param>
+    /// <param name="ct">Stops it, at the latest when the next part of the model would be loaded.</param>
+    [return: WorkerTransfer(true)]
+    Task<ArrayBuffer> MakeMeshAsync([WorkerTransfer] ArrayBuffer picture, string bodyJson, Action<string> onTell, CancellationToken ct = default);
+
     /// <summary>
     /// Feed VAD with transferable float32 PCM. Meta JSON: <c>{ reset?, flush? }</c>.
     /// Returns the same JSON shape as <c>POST /api/vad</c>.
@@ -193,6 +201,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     private AiApiRouter? _router;
     private AiImageEngine? _images;
     private AiVideoEngine? _videos;
+    private AiMeshEngine? _meshes;
     private readonly IAiVideoEncoder? _encoder;
     /// <summary>
     /// What our models may hold on the GPU in the browser, in bytes.
@@ -327,6 +336,20 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             made?.File.Outside?.Dispose();
             throw;
         }
+    }
+
+    /// <inheritdoc/>
+    [return: WorkerTransfer(true)]
+    public async Task<ArrayBuffer> MakeMeshAsync([WorkerTransfer] ArrayBuffer picture, string bodyJson, Action<string> onTell, CancellationToken ct = default)
+    {
+        await EnsureInitializedAsync().ConfigureAwait(false);
+        var wish = JsonSerializer.Deserialize<AiMeshRequest>(bodyJson, Pictures) ?? throw new ArgumentException("There is nothing to make.");
+        using var given = picture;
+        using var all = new Uint8Array(given);
+        var made = await _meshes!.GenerateAsync(wish with { Picture = Outside(all, [wish.Picture])[0], Progress = stage => onTell(JsonSerializer.Serialize(new { stage }, Pictures)) }, ct).ConfigureAwait(false);
+        onTell(JsonSerializer.Serialize(new { made.Seed, made.Model, made.InferenceMs }, Pictures));
+        using var bytes = new Uint8Array(made.Glb);
+        return bytes.Buffer;
     }
 
     /// <inheritdoc/>
@@ -600,6 +623,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             // frames - the public page's chat can paint.
             _images = new AiImageEngine(_source, _http, _accelerator);
             _videos = new AiVideoEngine(_source, _accelerator, _encoder);
+            _meshes = new AiMeshEngine(_source, _accelerator);
             // One large GPU model resident per device: each kind evicts the other before it loads/runs, so
             // the LLM and SD-Turbo never co-reside (co-residence OOM'd the WebGPU device -> page crash).
             _speech = new AiSpeechEngine(_source, _http, _accelerator);
@@ -643,6 +667,8 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
                 async () => { await _images!.EvictAsync().ConfigureAwait(false); return true; });
             _residency.Register("video", () => _videos!.IsLoaded, () => _videos!.NeededBytes,
                 async () => { await _videos!.EvictAsync().ConfigureAwait(false); return true; });
+            _residency.Register("mesh", () => _meshes!.IsLoaded, () => _meshes!.NeededBytes,
+                async () => { await _meshes!.EvictAsync().ConfigureAwait(false); return true; });
             _residency.Register("chat", () => _registry!.IsLoaded, () => 1_400L * 1024 * 1024,
                 async () => { await _registry!.EvictAsync().ConfigureAwait(false); return true; });
             _residency.Register("speech", () => _speech!.IsLoaded, () => _speech!.NeededBytes,
@@ -655,6 +681,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
 
             _images.EvictOtherKind = () => _residency.EnsureRoomForAsync("image");
             _videos.EvictOtherKind = () => _residency.EnsureRoomForAsync("video");
+            _meshes.EvictOtherKind = () => _residency.EnsureRoomForAsync("mesh");
             _registry.EvictOtherKind = () => _residency.EnsureRoomForAsync("chat");
             _speech.EvictOtherKind = () => _residency.EnsureRoomForAsync("speech");
             _voice.EvictOtherKind = () => _residency.EnsureRoomForAsync("voice");
@@ -711,6 +738,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     {
         _images?.Dispose();
         _videos?.Dispose();
+        _meshes?.Dispose();
         if (_registry != null) await _registry.DisposeAsync().ConfigureAwait(false);
         _speech?.Dispose();
         _voice?.Dispose();
