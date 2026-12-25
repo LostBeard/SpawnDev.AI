@@ -143,7 +143,10 @@ public sealed partial class AiVoiceEngine : IDisposable
         _accelerator = accelerator;
     }
 
-    /// <summary>HuggingFace repo holding ZipVoice's encoder, decoder and token table.</summary>
+    /// <summary>
+    /// HuggingFace repo holding ZipVoice's encoder, decoder and token table, for cloned voices. These files are under CC BY-NC: not for commercial use (the model card says so; the
+    /// Apache license is that of ZipVoice's code). Say so before a user downloads them. The built-in Kokoro voices are Apache 2.0.
+    /// </summary>
     public string ModelRepo { get; set; } = "k2-fsa/ZipVoice";
 
     /// <summary>Friendly name reported back to callers.</summary>
