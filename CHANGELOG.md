@@ -70,6 +70,9 @@ Notable changes per release. Stable from 1.1.0.
 - In a browser, the pixels of `flux2-klein` go from the page to the chip and back, and never into .NET. `AiImageInput.Put` and `AiImageRequest.Take` do it for any host: the engine calls them
   while the model is its own, and `NeededBytes` counts the pictures while room is made for the model. Together they have 4096x4096 pixels at most. `sd-turbo` still hands out bytes: its pipeline has nothing else. Gated by `picture-test`.
 - `/v1/images/generations` heeds `size`. It was ignored; a size the model cannot draw is a 400 now.
+- Videos with LTX-Video 2B (`AiVideoEngine`): from words, and beginning or ending with a picture, up to 704x480 and 121 frames, the same again with the same seed. The host brings what makes a
+  file of the frames (`IAiVideoEncoder`), so this library depends on no codec. The frames stay on the chip, and nothing of the model between two videos. In a worker:
+  `AddSingleton<IAiVideoEncoder, ...>()` and `AiWorkerClient.MakeVideoAsync`. Its licence (LTXV Open Weights) has limits, see `VideoModelOption.License`. Gated by `video-test`.
 - Room is made for what the picture model takes (`AiImageEngine.NeededBytes`), not for 2.6 GB whichever it is.
 
 ## SpawnDev.AI.Server 1.5.6 + SpawnDev.AI 1.5.2 - 2026-12-23 - Ollama's own clients, Claude Code, the models of other programs
