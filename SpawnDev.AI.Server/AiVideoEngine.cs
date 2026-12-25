@@ -122,6 +122,7 @@ public sealed class AiVideoEngine(IModelSource source, Accelerator accelerator, 
     private LtxPipeline? _pipe;
     private VideoModelOption? _last; // whose files _pipe reads. It keeps the last prompts it has read, and no weights
     private volatile VideoModelOption? _current;
+    private volatile bool _loaded;
 
     /// <summary>LTX-Video 2B with 8-bit weights as one download, with the part that reads pictures.</summary>
     public static HubModelOption LtxVideo { get; } = Ltx();
@@ -157,7 +158,7 @@ public sealed class AiVideoEngine(IModelSource source, Accelerator accelerator, 
     public string DefaultModel { get; set; } = "ltx-video";
 
     /// <summary>Whether a video is being made: only then something is on the chip.</summary>
-    public bool IsLoaded => _current != null;
+    public bool IsLoaded => _loaded;
 
     /// <summary>Graphics memory that the model takes which is at work.</summary>
     public long NeededBytes => (_current ?? Resolve(null) ?? Models[0]).NeededBytes;
@@ -190,11 +191,13 @@ public sealed class AiVideoEngine(IModelSource source, Accelerator accelerator, 
             if (_pipe == null || _last != option)
             {
                 _pipe?.Dispose();
+                (_pipe, _last) = (null, null); // if there is no new one, the old one is not used again
                 (_pipe, _last) = (new(accelerator, source, option.RepoId, Files), option);
             }
-            // Room is made before this counts as loaded: for one that does, none would be made.
-            if (EvictOtherKind != null) await EvictOtherKind().ConfigureAwait(false);
+            // Room is made for this one, and before it counts as loaded: for one that does, none would be made.
             _current = option;
+            if (EvictOtherKind != null) await EvictOtherKind().ConfigureAwait(false);
+            _loaded = true;
             var seed = request.Seed ?? Random.Shared.Next();
             var clock = System.Diagnostics.Stopwatch.StartNew();
             var pictures = new List<LtxCondition>();
@@ -216,7 +219,7 @@ public sealed class AiVideoEngine(IModelSource source, Accelerator accelerator, 
             // After a failure the chip may still be at work on them. If it is the chip that failed, that is said already.
             if (given.Count > 0) try { await accelerator.SynchronizeAsync().ConfigureAwait(false); } catch (Exception) { }
             foreach (var picture in given) picture.Dispose();
-            _current = null;
+            (_loaded, _current) = (false, null);
             _gate.Release();
         }
     }
