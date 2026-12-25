@@ -41,6 +41,13 @@ Notable changes per release. Stable from 1.1.0.
   new one, because the old hive's trust state was still there. (Found by Seven)
 - Docs and demo name the licence of every voice and speech model. **Cloned voices (ZipVoice) are not for commercial use:** the code of ZipVoice is under the Apache license, its model
   files are CC BY-NC, as its model card says since October. Kokoro's built-in voices are Apache 2.0. (Found by Worf)
+- `AiVoiceEngine.ZipVoice`: the model for recorded voices as one download (184 MB) and one deletion. Its vocoder is of another repository (`HubModelOption.FilesElsewhere`), and it comes from
+  the store now like every other file: until now a desktop fetched its 54 MB again at every load, and nothing worked offline. `VocoderArchiveUrl` and `VocoderMember` are obsolete.
+  Gated by `own-voice-test`.
+- A recorded voice says a long text in parts (`SpeakWithVoiceAsync`), as `SpeakAsync` did: past 250 characters it lost words. With `transcribe` it is heard, and a part with the wrong words is
+  said again, at most twice; `AiSpeech.WordErrorRate` tells. In a worker: `listenBack` of `SpeakInVoicePcmJsAsync`.
+- `AiWorkerClient.PrepareVoiceAsync(..., Float32Array, ...)` moves a recording to the worker (it went as JSON numbers), and `ForgetVoiceAsync` drops a voice there.
+- `AiVoiceEngine.MakeRoomForRecorded`, `IsRecordedLoaded`, `IsBuiltInLoaded`, `EvictRecordedAsync` and `EvictBuiltInAsync`: a host with little memory counts the two voice models one by one.
 - `AiVoiceEngine.Kokoro`: the Kokoro voice model with its 28 English voices as one download (340 MB) and one deletion. `HubModelOption.Speaks` marks a model that speaks, which no list
   offers to be asked. Gated by `voice-pull-test`.
 - Fixed: a model of several files counted as installed when its main file was there: one of the others that was missing was never fetched again, and the size was that of the main file.

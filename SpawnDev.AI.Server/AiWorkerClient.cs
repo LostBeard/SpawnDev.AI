@@ -715,6 +715,29 @@ public sealed class AiWorkerClient : IAiFrameChannel
             root.TryGetProperty("reference_seconds", out var rsEl) ? rsEl.GetDouble() : 0);
     }
 
+    /// <summary>
+    /// Prepare a recorded voice from samples that are already in JavaScript: they are moved to the worker, and <paramref name="samples"/> is empty afterwards.
+    /// </summary>
+    /// <param name="referenceText">What is said in the recording, word for word.</param>
+    /// <returns>How many seconds were recorded, and how many of them are speech.</returns>
+    public async Task<(double Seconds, double SpeechSeconds)> PrepareVoiceAsync(string voiceId, string displayName, string referenceText, Float32Array samples, int sampleRate, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(samples);
+        if (_worker == null) await InitAsync();
+        var meta = JsonSerializer.Serialize(new AiWorkerServer.VoiceToPrepare(voiceId, displayName, referenceText, sampleRate), AiWorkerServer.Voices);
+        var buffer = samples.Buffer;
+        var json = await _worker!.Run<IAiWorkerApi, string>(s => s.PrepareVoicePcmAsync(buffer, meta, ct));
+        var about = JsonSerializer.Deserialize<AiWorkerServer.PreparedAbout>(json, AiWorkerServer.Voices)!;
+        return (about.ReferenceSeconds, about.ReferenceSpeechSeconds);
+    }
+
+    /// <summary>Forget a recorded voice. False: there was none of that id.</summary>
+    public async Task<bool> ForgetVoiceAsync(string voiceId)
+    {
+        if (_worker == null) await InitAsync();
+        return await _worker!.Run<IAiWorkerApi, bool>(s => s.ForgetVoiceAsync(voiceId));
+    }
+
     /// <summary>The voices already prepared in the worker.</summary>
     public async Task<string[]> GetVoicesAsync()
     {
@@ -730,9 +753,10 @@ public sealed class AiWorkerClient : IAiFrameChannel
     /// Returns a JS <see cref="Float32Array"/> the caller owns and must dispose — no managed
     /// <c>float[]</c> lap before playback.
     /// </summary>
+    /// <param name="listenBack">For a recorded voice: the recogniser hears what was said, and a part with the wrong words is said again.</param>
     public async Task<(Float32Array Samples, int SampleRate, string Model, double InferenceMs, string SpokenText)>
         SpeakInVoicePcmJsAsync(string text, string voiceId, int? maxSpokenCharacters = null,
-        int? noiseSeed = null, CancellationToken ct = default)
+        int? noiseSeed = null, bool listenBack = false, CancellationToken ct = default)
     {
         if (_worker == null) await InitAsync();
         var body = JsonSerializer.Serialize(new
@@ -741,6 +765,7 @@ public sealed class AiWorkerClient : IAiFrameChannel
             voice_id = voiceId,
             max_spoken_characters = maxSpokenCharacters,
             noise_seed = noiseSeed,
+            listen_back = listenBack,
         }, J);
 
         var meta = new List<string>(1);
@@ -773,7 +798,7 @@ public sealed class AiWorkerClient : IAiFrameChannel
         int? noiseSeed = null, CancellationToken ct = default)
     {
         var (js, rate, model, ms, spoken) = await SpeakInVoicePcmJsAsync(
-            text, voiceId, maxSpokenCharacters, noiseSeed, ct).ConfigureAwait(false);
+            text, voiceId, maxSpokenCharacters, noiseSeed, ct: ct).ConfigureAwait(false);
         using (js)
         {
             return (js.ToArray(), rate, model, ms, spoken);

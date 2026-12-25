@@ -64,6 +64,15 @@ public interface IAiWorkerApi
     Task<ArrayBuffer> SpeakPcmAsync(string bodyJson, Action<string> onMeta, CancellationToken ct = default);
 
     /// <summary>
+    /// Prepare a recorded voice from transferable float32 PCM. Meta JSON: <c>{ voice_id, display_name?, reference_text, sample_rate }</c>.
+    /// Gives how many seconds were recorded, and how many of them are speech, as <c>{ reference_seconds, reference_speech_seconds }</c>.
+    /// </summary>
+    Task<string> PrepareVoicePcmAsync([WorkerTransfer] ArrayBuffer samples, string metaJson, CancellationToken ct = default);
+
+    /// <summary>Forget a recorded voice. False: there was none of that id.</summary>
+    Task<bool> ForgetVoiceAsync(string voiceId);
+
+    /// <summary>
     /// Draws a picture (<see cref="AiImageEngine"/>) and hands its pixels over, four bytes for each: the browser itself packs them into a file, with a canvas.
     /// </summary>
     /// <param name="pictures">The pixels of the pictures to change, one after the other. Empty without any.</param>
@@ -305,8 +314,10 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             if (!_voice!.HasVoice(voiceId))
                 throw new InvalidOperationException(
                     $"voice '{voiceId}' is not prepared - prepare it before speaking in it.");
-            result = await _voice.SpeakWithVoiceAsync(text: Str("text"), voiceId, maxSpoken, noiseSeed)
-                .ConfigureAwait(false);
+            // Listening to what a recorded voice has said takes a recogniser and its time, so only who asks for it gets it.
+            var listens = _speech != null && !AiVoiceEngine.IsKokoroVoice(voiceId) && body.TryGetProperty("listen_back", out var lEl) && lEl.ValueKind == JsonValueKind.True;
+            result = await _voice.SpeakWithVoiceAsync(Str("text"), voiceId, maxSpoken, noiseSeed,
+                listens ? async (sound, rate) => (await _speech!.TranscribeAsync(sound, rate, ct).ConfigureAwait(false)).Text : null, ct).ConfigureAwait(false);
         }
         else
         {
@@ -331,6 +342,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             inference_ms = result.InferenceMs,
             duration_seconds = result.DurationSeconds,
             spoken_text = result.SpokenText,
+            word_error_rate = result.WordErrorRate,
             samples = result.Samples.Length,
         }));
 
@@ -341,6 +353,27 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
         using var typed = new Float32Array(result.Samples);
         return typed.Buffer;
     }
+
+    /// <inheritdoc/>
+    public async Task<string> PrepareVoicePcmAsync([WorkerTransfer] ArrayBuffer samples, string metaJson, CancellationToken ct = default)
+    {
+        await EnsureInitializedAsync().ConfigureAwait(false);
+        var about = JsonSerializer.Deserialize<VoiceToPrepare>(metaJson, Voices) ?? throw new ArgumentException("what the voice is called and what it says is missing", nameof(metaJson));
+        using var view = new Float32Array(samples);
+        var voice = await _voice!.PrepareVoiceAsync(about.VoiceId, about.DisplayName ?? "", about.ReferenceText, view.ToArray(), about.SampleRate, ct).ConfigureAwait(false);
+        return JsonSerializer.Serialize(new PreparedAbout(voice.ReferenceSeconds, voice.ReferenceSpeechSeconds), Voices);
+    }
+
+    /// <inheritdoc/>
+    public async Task<bool> ForgetVoiceAsync(string voiceId)
+    {
+        await EnsureInitializedAsync().ConfigureAwait(false);
+        return _voice!.ForgetVoice(voiceId);
+    }
+
+    internal static readonly JsonSerializerOptions Voices = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
+    internal sealed record VoiceToPrepare(string VoiceId, string? DisplayName, string ReferenceText, int SampleRate);
+    internal sealed record PreparedAbout(double ReferenceSeconds, double ReferenceSpeechSeconds);
 
     /// <inheritdoc/>
     public async Task<string> VadPcmAsync([WorkerTransfer] ArrayBuffer samples, string metaJson,
