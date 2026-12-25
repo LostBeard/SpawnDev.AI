@@ -7,7 +7,12 @@ namespace SpawnDev.AI.Server;
 
 /// <summary>A part of an example as the model gets it. Special tokens are written out.</summary>
 /// <param name="Learned">The model learns to say this.</param>
-public sealed record AiTrainingPiece(string Text, bool Learned);
+public sealed record AiTrainingPiece(string Text, bool Learned)
+{
+    /// <summary>The tokens of it.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<int> Ids { get; init; } = [];
+}
 
 /// <summary>An example as the model gets it.</summary>
 /// <param name="Tokens">All of it.</param>
@@ -66,6 +71,12 @@ public sealed record AiTrainingRequest(string Model, IReadOnlyList<AiTrainingExa
     /// <summary>An adapter to go on from. Its rank counts then, and not <see cref="Rank"/>. Null: a new one.</summary>
     public AiAdapterFiles? From { get; init; }
 
+    /// <summary>
+    /// An adapter that is in use now, of the same rank. It answers <see cref="KeptAside"/> once, before the training, so that <see cref="AiTrainedAdapter.Rival"/> shows whether the new one is better. That is
+    /// a fair question only if it has not learned from them either.
+    /// </summary>
+    public AiAdapterFiles? Rival { get; init; }
+
     /// <summary>Told while it works, from the thread that does.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public Action<AiTrainingProgress>? Progress { get; init; }
@@ -87,7 +98,11 @@ public sealed record AiAdapterFiles(byte[] Weights, string Config);
 /// <param name="Round">After which round the adapter was taken. 0: it never got better than it was, so this is the one it began with.</param>
 /// <param name="Steps">Taken until the end.</param>
 /// <param name="LeftOut">Examples it could not learn from.</param>
-public sealed record AiTrainedAdapter(AiAdapterFiles Adapter, double? Before, double? After, int Round, int Steps, int Learned, int LeftOut, double Milliseconds);
+public sealed record AiTrainedAdapter(AiAdapterFiles Adapter, double? Before, double? After, int Round, int Steps, int Learned, int LeftOut, double Milliseconds)
+{
+    /// <summary>The loss of the examples kept aside with <see cref="AiTrainingRequest.Rival"/>. Null: there was none, or no examples.</summary>
+    public double? Rival { get; init; }
+}
 
 /// <summary>
 /// Teaches a chat model with LoRA: the model stays as it is, and what it learns goes into an adapter of a few megabytes beside it. The examples become tokens with the same code as a chat, because
@@ -133,7 +148,7 @@ public sealed class AiTrainingEngine(Func<string, CancellationToken, Task<Stream
                     // What is learned at a position is the token after it.
                     bool Learned(int i) => i > 0 && part.Labels[i - 1] != Ignore;
                     for (end = at + 1; end < part.Ids.Length && Learned(end) == Learned(at); end++) { }
-                    pieces.Add(new(tokens.Decode(part.Ids[at..end]), Learned(at)));
+                    pieces.Add(new(tokens.Decode(part.Ids[at..end]), Learned(at)) { Ids = part.Ids[at..end] });
                 }
             return new AiTrainingPreview(pieces, parts.Sum(p => p.Ids.Length), parts.Sum(p => p.Labels.Count(l => l != Ignore)), problem);
         })];
@@ -168,6 +183,8 @@ public sealed class AiTrainingEngine(Func<string, CancellationToken, Task<Stream
 
             Tell(AiTrainingStage.Loading, 0, 0, 1);
             var (rank, alpha, values) = request.From is { } from ? Read(from) : (request.Rank, 2f * request.Rank, null);
+            var rival = request.Rival is { } other ? Read(other) : default;
+            if (rival.Values != null && (rival.Rank, rival.Alpha) != (rank, alpha)) throw new ArgumentException($"the adapter to compare with has the rank {rival.Rank}, and the new one {rank}. Both have to be of one size.");
             Interlocked.Exchange(ref _needed, Estimate(file.Length, header, tokens.VocabSize, rank, learn.Concat(aside).Max(s => s.Ids.Length), learn.Concat(aside).Max(s => s.Labels.Count(l => l != Ignore))));
             if (EvictOtherKind != null) await EvictOtherKind().ConfigureAwait(false);
             _loaded = true;
@@ -178,6 +195,14 @@ public sealed class AiTrainingEngine(Func<string, CancellationToken, Task<Stream
             }, ct).ConfigureAwait(false);
 
             var before = await CheckAsync(0).ConfigureAwait(false);
+            double? others = null;
+            if (rival.Values != null && aside.Count > 0)
+            {
+                var own = await trainer.GetAdaptersAsync().ConfigureAwait(false);
+                await trainer.SetAdaptersAsync(rival.Values).ConfigureAwait(false);
+                others = await CheckAsync(0, tell: false).ConfigureAwait(false);
+                await trainer.SetAdaptersAsync(own).ConfigureAwait(false);
+            }
             var (best, bestRound, kept, order) = (before, 0, await FilesAsync().ConfigureAwait(false), new Random(request.Seed));
             for (var round = 1; round <= request.Rounds && !request.Enough.IsCancellationRequested; round++)
             {
@@ -202,9 +227,9 @@ public sealed class AiTrainingEngine(Func<string, CancellationToken, Task<Stream
                 var now = await CheckAsync(round).ConfigureAwait(false);
                 if (now == null || now < best) (best, bestRound, kept) = (now, round, await FilesAsync().ConfigureAwait(false));
             }
-            return new(kept, before, best, bestRound, trainer.Step, learn.Count, leftOut, clock.Elapsed.TotalMilliseconds);
+            return new(kept, before, best, bestRound, trainer.Step, learn.Count, leftOut, clock.Elapsed.TotalMilliseconds) { Rival = others };
 
-            async Task<double?> CheckAsync(int round)
+            async Task<double?> CheckAsync(int round, bool tell = true)
             {
                 if (aside.Count == 0) return null;
                 var sum = 0.0;
@@ -213,7 +238,7 @@ public sealed class AiTrainingEngine(Func<string, CancellationToken, Task<Stream
                 {
                     ct.ThrowIfCancellationRequested();
                     sum += Good(await trainer.StepAsync(aside[i].Ids, aside[i].Labels, update: false).ConfigureAwait(false));
-                    Tell(AiTrainingStage.Checking, round, i + 1, aside.Count, i == aside.Count - 1 ? sum / aside.Count : null);
+                    Tell(AiTrainingStage.Checking, round, i + 1, aside.Count, tell && i == aside.Count - 1 ? sum / aside.Count : null);
                 }
                 return sum / aside.Count;
             }
@@ -266,11 +291,13 @@ public sealed class AiTrainingEngine(Func<string, CancellationToken, Task<Stream
         for (var at = 0; at < example.Messages.Count; at++)
         {
             var message = example.Messages[at];
-            if (message.Role != "assistant") continue;
+            if (message.Role != "assistant" || example.OnlyShown.Contains(at)) continue;
             var answer = message.Content.Trim();
             if (answer.Length == 0) return ([], "One of its answers is empty.");
             if (at == 0 || example.Messages.Take(at).All(m => m.Role == "system")) return ([], "It begins with an answer. There has to be a question before it.");
-            var (prompt, stops) = ChatTemplates.BuildChatPrompt(header, tokens, [.. example.Messages.Take(at).Select(m => (m.Role, m.Role == "assistant" ? m.Content.Trim() : m.Content))], thinking: false);
+            var (prompt, stops) = ChatTemplates.BuildChatPrompt(header, tokens, [.. example.Messages.Take(at).Select((m, i) => (m.Role, m.Role == "assistant" && !example.OnlyShown.Contains(i) ? m.Content.Trim() : m.Content))],
+                thinking: example.Think, toolsJson: example.ToolsJson);
+            if (!example.Think) prompt = AiChatEngine.WithThinkingSuppressed(prompt, tokens, out _); // as a chat does it
             var end = stops.Length > 0 ? stops[0] : tokens.EosId; // a chat stops at either
             if (end < 0) return ([], "This model does not say how it ends an answer.");
             if (!prompt.AsSpan().StartsWith(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(ids))) Finish();

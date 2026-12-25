@@ -49,6 +49,9 @@ Notable changes per release. Stable from 1.1.0.
   so far (`AiTrainingRequest.Enough`), and gives the same adapter for the same seed. `PreviewAsync` shows what the model sees of an example and which part it learns, without a chip.
   Seen to learn: Llama's kind (SmolLM2 360M: 36 steps in 92 s on a GeForce 940MX with 2 GB) and Qwen3 (0.6B: 168 s there). From a file on a disk only, so not in a browser yet.
   `AiTrainingData` reads what people have: JSON Lines, JSON and CSV, as OpenAI, ShareGPT and Alpaca write them, and says by line what is wrong. Gated by `train-test`.
+- Models learn from real chats: an example can have the assistant's tools (`AiTrainingExample.ToolsJson`), answers that are only shown (`OnlyShown`, OpenAI's `weight` 0) and thoughts (`Think`), and
+  `AiTrainingData` reads and writes all three. `AiTrainingRequest.Rival` is the adapter in use now: it is tried on the same examples kept aside, so a host can refuse a new one that is worse. The new
+  `train-test qwen3 cuda tokens` compares the token ids of real chats with those of a training. Answers with thoughts need ILGPU.ML 5.8.85: up to 5.8.84 `<think>` in a text is read as three tokens.
 - `HubModelProvider.OpenAsync` opens the file of a chat model, and `HubModelOption.FilesOf` names the model whose files another one shares: deleting the second leaves the first its file.
 - Fixed: the adapter of a chat model that was deleted could not be taken back (`ModelRegistry.SetAdapterAsync(name, null)`), and the next model with its name would have had it. Gated by `train-test`.
 - `AiVoiceEngine.ZipVoice`: the model for recorded voices as one download (184 MB) and one deletion. Its vocoder is of another repository (`HubModelOption.FilesElsewhere`), and it comes from

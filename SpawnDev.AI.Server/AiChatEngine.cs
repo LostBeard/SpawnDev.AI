@@ -816,7 +816,7 @@ public sealed class AiChatEngine : IAiChatService
     /// not a reasoning model, and is left completely alone.
     /// </para>
     /// </remarks>
-    private static int[] WithThinkingSuppressed(int[] promptIds, SentencePieceTokenizer tokenizer, out string how)
+    internal static int[] WithThinkingSuppressed(int[] promptIds, SentencePieceTokenizer tokenizer, out string how)
     {
         if (!tokenizer.TryGetId("<think>", out var open) || !tokenizer.TryGetId("</think>", out var close))
         {

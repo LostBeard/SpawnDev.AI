@@ -74,7 +74,7 @@ internal static class TrainingChecks
             {"messages": [{"role": "user", "content": "8"}, {"role": "assistant", "content": "8", "weight": 0}]}
             {"messages": [{"role": "assistant", "content": "9"}]}
             {"prompt": "10", "completion": "ten"}
-            """, "JSON Lines: u=1, a=one / u=10, a=ten ! 8: Line 2: this is not valid JSON. Line 3: it has no answer (\"completion\", \"output\", \"response\", \"answer\"). Line 4: an answer in it is empty. Line 5: a message in it is from \"tool\". Only \"system\", \"user\" and \"assistant\" can be learned from. Line 6: the assistant uses a tool in it. That cannot be learned yet. Line 7: a message in it has a picture or something else that is no text. Line 8: a message in it has a \"weight\". That is not supported. Line 9: it begins with an answer. There has to be a question before it.");
+            """, "JSON Lines: u=1, a=one / u=10, a=ten ! 8: Line 2: this is not valid JSON. Line 3: it has no answer (\"completion\", \"output\", \"response\", \"answer\"). Line 4: an answer in it is empty. Line 5: there is no answer in it. Line 6: a message in it is empty. Line 7: a message in it has a picture or something else that is no text. Line 8: all of its answers have the weight 0, so there is nothing to learn. Line 9: it begins with an answer. There has to be a question before it.");
         await Same("the first line is broken", "{\"prompt\": 1, }\n{\"prompt\": \"2\", \"completion\": \"two\"}", "JSON Lines: u=2, a=two ! 1: Line 1: this is not valid JSON.");
         await Same("a table with wrong rows", "prompt,completion\nQ,A\nQ\n\"a\nb\",B\nQ,A,3\nQ,\"never closed\nQ,A", "CSV: u=Q, a=A / u=a~b, a=B ! 3: Line 3: it has 1 columns, and the first line has 2. Line 6: it has 3 columns, and the first line has 2. Line 7: a quotation mark is opened here and never closed.");
         await Same("nothing", " \n\n", "refused: The file is empty.");
@@ -91,6 +91,25 @@ internal static class TrainingChecks
         file.Position = 0;
         var back = await AiTrainingData.ReadAsync(file);
         check(back.LeftOut == 0 && back.Examples.Zip(whole).All(p => p.First.Messages.SequenceEqual(p.Second.Messages)) && back.Examples.Count == 2 && text.Contains("<b>") && text.Contains('Ä'), "what it writes it reads again");
+
+        // Tools, and answers that are only there because of others.
+        await Same("a tool is used in it, as OpenAI writes that", """
+            {"messages": [{"role": "user", "content": "Rain?"}, {"role": "assistant", "content": null, "tool_calls": [{"id": "1", "type": "function", "function": {"name": "sky", "arguments": "{\"at\": \"Lund\"}"}}]}, {"role": "tool", "tool_call_id": "1", "content": "wet"}, {"role": "assistant", "content": "Yes."}]}
+            {"messages": [{"role": "user", "content": "Rain?"}, {"role": "assistant", "content": "I look.", "tool_calls": [{"function": {"name": "sky", "arguments": {"at": 1}}}, {"function": {"name": "sea"}}]}]}
+            {"messages": [{"role": "user", "content": "Rain?"}, {"role": "assistant", "tool_calls": [{"id": "1"}]}]}
+            {"messages": [{"role": "user", "content": "Rain?"}, {"role": "assistant", "content": "x", "function_call": {"name": "sky"}}]}
+            {"messages": [{"role": "user", "content": "Rain?", "weight": 1}, {"role": "assistant", "content": "x"}]}
+            {"messages": [{"role": "user", "content": "Rain?"}, {"role": "assistant", "content": "x"}], "tools": ["sky"]}
+            """, "JSON Lines: u=Rain?, a=<tool_call>~{\"name\": \"sky\", \"arguments\": {\"at\": \"Lund\"}}~</tool_call>, u=<tool_response>~wet~</tool_response>, a=Yes. / u=Rain?, a=I look.~<tool_call>~{\"name\": \"sky\", \"arguments\": {\"at\": 1}}~</tool_call>~<tool_call>~{\"name\": \"sea\", \"arguments\": {}}~</tool_call>"
+                + " ! 4: Line 3: a \"tool_calls\" in it does not say which function is used. Line 4: the assistant uses a tool in it in the old way (\"function_call\"). \"tool_calls\" can be read. Line 5: a \"weight\" in it is not 0 or 1, or not that of an answer. Line 6: its \"tools\" are no list of tools.");
+        const string Sky = """{"type": "function", "function": {"name": "sky", "description": "Tells <b>the weather</b>.", "parameters": {"type": "object"}}}""";
+        var rich = (await AiTrainingData.ReadAsync(new MemoryStream(System.Text.Encoding.UTF8.GetBytes($$"""{"tools": [{{Sky}}], "chat_template_kwargs": {"enable_thinking": true}, "messages": [{"role": "user", "content": "1"}, {"role": "assistant", "content": "one", "weight": 0}, {"role": "user", "content": "2"}, {"role": "assistant", "content": "two", "weight": 1}]}""")))).Examples[0];
+        check(rich.OnlyShown.SequenceEqual([1]) && rich.ToolsJson!.SequenceEqual([Sky]) && rich.Think && back.Examples[0] is { ToolsJson: null, Think: false, OnlyShown.Count: 0 }, "the tools it has, an answer that is only shown, and whether it thinks");
+        using var again = new MemoryStream();
+        await AiTrainingData.WriteAsync(again, [rich, whole[0]]);
+        again.Position = 0;
+        var kept = await AiTrainingData.ReadAsync(again);
+        check(kept.LeftOut == 0 && kept.Examples[0].OnlyShown.SequenceEqual([1]) && kept.Examples[0].ToolsJson!.SequenceEqual([Sky]) && kept.Examples[0].Think && kept.Examples[0].Messages.SequenceEqual(rich.Messages) && kept.Examples[1] is { ToolsJson: null, Think: false, OnlyShown.Count: 0 }, "and that is written and read, too");
     }
 
     private static async Task RunAsync(string what, string chip, string? folder, Action<bool, string> check)
@@ -139,6 +158,54 @@ internal static class TrainingChecks
             return;
         }
 
+        if (folder == "tokens")
+        {
+            // What a training makes of a chat has to be, token for token, what the model read and wrote in that chat. Otherwise it learns something that it never meets.
+            await using var same = new ModelRegistry(provider, acc, maxSeqLen: 2048);
+            var (talk, passes) = (new AiChatEngine(same), new List<AiChatPass>());
+            talk.PassObserver = passes.Add;
+            const string Sky = """{"type":"function","function":{"name":"sky","description":"Tells the weather at a place, now.","parameters":{"type":"object","properties":{"place":{"type":"string"}},"required":["place"]}}}""";
+            async Task<string> SayAsync(List<AiChatMessage> messages, bool tools, bool think)
+            {
+                await talk.ChatAsync(new AiChatRequest { Model = what, Messages = [.. messages], Options = new() { Strategy = "greedy", Temperature = 0, MaxOutputTokens = 400 }, Think = think, ToolsJson = tools ? [Sky] : null });
+                messages.Add(new("assistant", passes[^1].RawOutput.Trim()));
+                return messages[^1].Content;
+            }
+            async Task CompareAsync(string name, List<AiChatMessage> messages, bool tools, bool think, int shownOnly = -1)
+            {
+                var example = new AiTrainingExample(messages) { ToolsJson = tools ? [Sky] : null, Think = think, OnlyShown = shownOnly < 0 ? new HashSet<int>() : new HashSet<int> { shownOnly } };
+                await using var file = await provider.OpenAsync(what);
+                var words = SpawnDev.ILGPU.ML.Preprocessing.SentencePieceTokenizer.FromGGUF(await SpawnDev.ILGPU.ML.GGUF.GGUFParser.ParseHeaderAsync(file))!;
+                var preview = (await AiTrainingEngine.PreviewAsync(file, [example], 100_000))[0];
+                var (ids, pass) = (preview.Pieces.SelectMany(p => p.Ids).ToArray(), passes[^1]);
+                int[] chatted = [.. pass.PromptTokenIds, .. pass.GeneratedTokenIds];
+                var end = ids[Math.Max(0, ids.Length - chatted.Length)..]; // an earlier answer may be a sequence of its own, before this one
+                var at = end.Zip(chatted).TakeWhile(p => p.First == p.Second).Count();
+                string Show(IEnumerable<int> of) => string.Join(" ", of.Select(i => $"{i}={words.Decode([i])}")).ReplaceLineEndings("~");
+                Console.WriteLine($"  says {Show(pass.GeneratedTokenIds.Take(12))} ... {Show(pass.GeneratedTokenIds.TakeLast(6))}, and learns {Show(preview.Pieces[^1].Ids.Take(12))} ... {Show(preview.Pieces[^1].Ids.TakeLast(6))}");
+                check(end.SequenceEqual(chatted), $"{name}: a training sees the {chatted.Length} tokens of the chat{(end.SequenceEqual(chatted) ? "" : $", but from the {at}. on they are {string.Join(" ", end.Skip(at).Take(8).Select(i => $"{i}={words.Decode([i])}"))} and not {string.Join(" ", chatted.Skip(at).Take(8).Select(i => $"{i}={words.Decode([i])}"))}")}".ReplaceLineEndings("~"));
+                check(preview.Pieces[^1].Learned && preview.Pieces[^1].Ids.SequenceEqual(pass.GeneratedTokenIds) && (shownOnly < 0 || preview.Pieces.Count(p => p.Learned) == 1), $"{name}: and learns what it said");
+            }
+            List<AiChatMessage> talked = [new("system", "Your name is Ada. Answer in one sentence."), new("user", "Which is the largest planet?")];
+            Console.WriteLine(await SayAsync(talked, false, false));
+            await CompareAsync("a first answer", talked, false, false);
+            talked.Add(new("user", "And the smallest?"));
+            Console.WriteLine(await SayAsync(talked, false, false));
+            await CompareAsync("a second one", talked, false, false);
+            await CompareAsync("a second one, and the first is only shown", talked, false, false, 2);
+            if (what != "qwen3") return;
+            List<AiChatMessage> used = [new("system", "Your name is Ada. Answer in one sentence."), new("user", "Look up what the weather in Lund is like now.")];
+            Console.WriteLine(await SayAsync(used, true, false));
+            await CompareAsync("a tool is used", used, true, false);
+            used.Add(new("user", "<tool_response>\n12 degrees, rain\n</tool_response>"));
+            Console.WriteLine(await SayAsync(used, true, false));
+            await CompareAsync("and answers with what came of it", used, true, false);
+            List<AiChatMessage> thought = [new("system", "Your name is Ada. Answer in one sentence."), new("user", "What is 2 and 2?")];
+            Console.WriteLine(await SayAsync(thought, false, true));
+            await CompareAsync("it thinks first", thought, false, true);
+            return;
+        }
+
         // What is shown before.
         var whole = Ask(Facts[0], Facts[1]);
         var shown = await Preview([whole, Ask((Facts[0].Question, " ")), new([new("assistant", "Hello")]), new([new("user", "Hello")]), whole], 1024);
@@ -184,6 +251,10 @@ internal static class TrainingChecks
         var other = await engine.TrainAsync(request with { Rounds = 2, Progress = null });
         check(twin.After == other.After && twin.Adapter.Weights.AsSpan().SequenceEqual(other.Adapter.Weights), $"the same seed gives the same adapter ({twin.After:F6} and {other.After:F6})");
         var on = await engine.TrainAsync(request with { Rounds = 1, From = made.Adapter, Rank = 4, Progress = null });
+        var asked = new List<AiTrainingProgress>();
+        var against = await engine.TrainAsync(request with { Rounds = 2, Rival = made.Adapter, Progress = asked.Add });
+        check(Math.Abs(against.Rival!.Value - made.After!.Value) < 1e-3 && against.After == twin.After && against.Adapter.Weights.AsSpan().SequenceEqual(twin.Adapter.Weights) && made.Rival == null, $"another adapter can be asked the same before, and changes nothing ({against.Rival:F5}; {against.After:F6})");
+        check(asked.Count(p => p is { Stage: AiTrainingStage.Checking, Loss: not null }) == 3 && (await Refused(request with { Rank = 4, Rival = made.Adapter })).StartsWith("ArgumentException"), "its loss is not told as that of the new one, and it has to have the same size");
         check(Math.Abs(on.Before!.Value - made.After!.Value) < 1e-3, $"it goes on from an adapter ({made.After:F5}, then {on.Before:F5})");
 
         // Stopped: with what was learned, and without.
