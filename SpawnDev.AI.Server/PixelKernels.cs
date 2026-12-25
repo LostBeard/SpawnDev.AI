@@ -12,6 +12,7 @@ internal sealed class PixelKernels(Accelerator chip) : IDisposable
     private Action<Index1D, ArrayView1D<int, Stride1D.Dense>, ArrayView1D<float, Stride1D.Dense>, ArrayView1D<float, Stride1D.Dense>>? _unpack;
     private Action<Index1D, ArrayView1D<float, Stride1D.Dense>, ArrayView1D<int, Stride1D.Dense>>? _pack;
     private Action<Index1D, ArrayView1D<int, Stride1D.Dense>, ArrayView1D<int, Stride1D.Dense>, int>? _look;
+    private Action<Index1D, ArrayView1D<int, Stride1D.Dense>, int>? _clear;
     // What each byte is as a float. WebGPU allows a division on the chip to be off by a little, and the picture would then not be the one that is drawn from the bytes.
     private MemoryBuffer1D<float, Stride1D.Dense>? _values;
 
@@ -70,6 +71,18 @@ internal sealed class PixelKernels(Accelerator chip) : IDisposable
         await chip.SynchronizeAsync().ConfigureAwait(false);
         var all = await SpawnDev.ILGPU.SpawnDevContextExtensions.CopyToHostAsync(counts.View).ConfigureAwait(false);
         return (all.Where((_, i) => i % 2 == 0).Sum(), all.Where((_, i) => i % 2 == 1).Sum());
+    }
+
+    private static void ClearImpl(Index1D i, ArrayView1D<int, Stride1D.Dense> packed, int below)
+    {
+        if (((packed[i] >> 24) & 0xFF) < below) packed[i] = packed[i] & 0xFFFFFF;
+    }
+
+    /// <summary>Pixels that hide less than this (of 255) of what is behind them become wholly see-through.</summary>
+    public void Clear(ArrayView1D<int, Stride1D.Dense> packed, int below)
+    {
+        _clear ??= chip.LoadAutoGroupedStreamKernel<Index1D, ArrayView1D<int, Stride1D.Dense>, int>(ClearImpl);
+        _clear((int)packed.Length, packed, below);
     }
 
     public void Dispose() => _values?.Dispose();
