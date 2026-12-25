@@ -51,8 +51,10 @@ Notable changes per release. Stable from 1.1.0.
   `AiTrainingData` reads what people have: JSON Lines, JSON and CSV, as OpenAI, ShareGPT and Alpaca write them, and says by line what is wrong. Gated by `train-test`.
 - Models learn from real chats: an example can have the assistant's tools (`AiTrainingExample.ToolsJson`), answers that are only shown (`OnlyShown`, OpenAI's `weight` 0) and thoughts (`Think`), and
   `AiTrainingData` reads and writes all three. `AiTrainingRequest.Rival` is the adapter in use now: it is tried on the same examples kept aside, so a host can refuse a new one that is worse. The new
-  `train-test qwen3 cuda tokens` compares the token ids of real chats with those of a training. Answers with thoughts need ILGPU.ML 5.8.85: up to 5.8.84 `<think>` in a text is read as three tokens.
+  `train-test qwen3 cuda tokens` compares the token ids of real chats with those of a training. Answers with thoughts need the ILGPU.ML after 5.8.85: up to that one `<think>` in a text is read as three tokens.
 - `HubModelProvider.OpenAsync` opens the file of a chat model, and `HubModelOption.FilesOf` names the model whose files another one shares: deleting the second leaves the first its file.
+- `AiApiRouter.Offers`: a host says which chat models a router answers for. The others are on none of its lists, and a request for one is a 404. For what a model has learned from private chats, which it
+  could repeat to other programs. Gated by `local-models-test`.
 - Fixed: the adapter of a chat model that was deleted could not be taken back (`ModelRegistry.SetAdapterAsync(name, null)`), and the next model with its name would have had it. Gated by `train-test`.
 - `AiVoiceEngine.ZipVoice`: the model for recorded voices as one download (184 MB) and one deletion. Its vocoder is of another repository (`HubModelOption.FilesElsewhere`), and it comes from
   the store now like every other file: until now a desktop fetched its 54 MB again at every load, and nothing worked offline. `VocoderArchiveUrl` and `VocoderMember` are obsolete.

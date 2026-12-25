@@ -84,6 +84,12 @@ public sealed partial class AiApiRouter
     /// </summary>
     public bool InstalledModelsOnly { get; set; }
 
+    /// <summary>
+    /// Says of each chat model, by its name, whether this router answers for it. One that it does not is on no list, and a request for it is a 404, as if it did not exist. Null: for all.
+    /// For a host with several routers, whose callers may not all have the same: an adapter that learned from private chats could repeat some of them to anyone who asks.
+    /// </summary>
+    public Func<string, bool>? Offers { get; set; }
+
     /// <summary>Server version string reported by /api/version.</summary>
     public string Version { get; set; } = "0.1.0-spawndev";
 
@@ -751,7 +757,7 @@ public sealed partial class AiApiRouter
     private async Task ApiPs(IAiServerTransport t)
     {
         var models = new List<object>();
-        foreach (var (id, bytes, info, contextLength) in _engine.Registry.Loaded())
+        foreach (var (id, bytes, info, contextLength) in _engine.Registry.Loaded().Where(l => Offers?.Invoke(l.Info?.Name ?? l.Id) != false))
             models.Add(new
             {
                 name = id,
@@ -814,6 +820,7 @@ public sealed partial class AiApiRouter
         if (await ModelChangesRefusedAsync(t)) return;
         string name = ModelName(req);
         if (name.Length == 0) { await OllamaError(t, "model is required", 400); return; }
+        if (Offers != null && await ServedAsync(name, t.Aborted) == null) { await OllamaError(t, $"model '{name}' not found", 404); return; }
         await _engine.Registry.EvictAsync(name, t.Aborted);
         bool deleted;
         try { deleted = await _engine.Registry.Provider.DeleteAsync(name, t.Aborted); }
@@ -847,14 +854,17 @@ public sealed partial class AiApiRouter
         foreach (var m in await _engine.ListModelsAsync(ct))
         {
             var here = await _engine.Registry.Provider.InstalledAsync(m.Name, ct);
-            if (here != null || !InstalledModelsOnly) served.Add((m, here));
+            if ((here != null || !InstalledModelsOnly) && Offers?.Invoke(m.Name) != false) served.Add((m, here));
         }
         return served;
     }
 
-    // One model as this server answers for it, or null: unknown, or not on this device when only those count.
+    // One model as this server answers for it, or null: unknown, not offered, or not on this device when only those count. Offers is asked with the name on the list, however the caller spells it.
     private async Task<AiModelInfo?> ServedAsync(string name, CancellationToken ct)
-        => InstalledModelsOnly && await _engine.Registry.Provider.InstalledAsync(name, ct) == null ? null : await _engine.ShowModelAsync(name, ct);
+        => InstalledModelsOnly && await _engine.Registry.Provider.InstalledAsync(name, ct) == null || await _engine.ShowModelAsync(name, ct) is not { } model || Offers?.Invoke(model.Name) == false ? null : model;
+
+    // Chosen models only, so a name has to be looked up before anything else is done with it.
+    private bool IsChoosy => InstalledModelsOnly || Offers != null;
 
     // Ollama's clients send "model", older ones "name", and its command line both, one of them empty.
     private static string ModelName(JsonElement req) => GetString(req, "model") is { Length: > 0 } model ? model : GetString(req, "name") ?? "";
@@ -1079,7 +1089,7 @@ public sealed partial class AiApiRouter
     private async Task V1CountTokens(JsonElement req, IAiServerTransport t)
     {
         string model = GetString(req, "model") ?? "";
-        if (InstalledModelsOnly && await ServedAsync(model, t.Aborted) == null) { await AnthropicError(t, $"model '{model}' not found", 404); return; }
+        if (IsChoosy && await ServedAsync(model, t.Aborted) == null) { await AnthropicError(t, $"model '{model}' not found", 404); return; }
         var messages = AnthropicMessages(req);
         int n = await _engine.CountTokensAsync(model, messages, GetTools(req), t.Aborted);
         await t.WriteJsonAsync(200, new { input_tokens = n });
@@ -1502,7 +1512,7 @@ public sealed partial class AiApiRouter
                         var model = GetString(body, "model");
                         if (string.IsNullOrWhiteSpace(model))
                             failed.Add(new { kind, error = "warming \"chat\" requires a \"model\" in the body" });
-                        else if (InstalledModelsOnly && await ServedAsync(model, t.Aborted) == null)
+                        else if (IsChoosy && await ServedAsync(model, t.Aborted) == null)
                             failed.Add(new { kind, error = $"model '{model}' not found" });
                         else { await _engine.EnsureReadyAsync(model, t.Aborted); warmed.Add("chat"); }
                         break;

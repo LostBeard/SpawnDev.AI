@@ -116,6 +116,26 @@ static class LocalModelChecks
             var refused = new Recorder();
             await router.TryHandleAsync("DELETE", "/api/delete", System.Text.Json.JsonSerializer.SerializeToElement(new { model = hf[0].Name }), refused);
             Check(refused.Status == 403 && refused.Body.Contains("belongs to another program"), $"deleting another program's model: {refused.Status} {refused.Body}");
+            // A model that is not offered: as if it were not there, also while it is loaded, and whatever way its name is written.
+            var secret = hf[0].Name;
+            var choosy = new AiApiRouter(engine) { AllowModelChanges = true, InstalledModelsOnly = true, Offers = name => name != secret };
+            async Task<Recorder> Tell(string method, string path, object? body = null, AiApiRouter? by = null)
+            {
+                var told = new Recorder();
+                await (by ?? choosy).TryHandleAsync(method, path, body is null ? null : System.Text.Json.JsonSerializer.SerializeToElement(body), told);
+                return told;
+            }
+            var question = new[] { new { role = "user", content = "Once upon a time" } };
+            await Ask(secret);
+            var lists = new List<(string Path, bool All, bool Choosy)>();
+            foreach (var path in new[] { "/api/tags", "/v1/models", "/api/ps" }) lists.Add((path, (await Tell("GET", path, by: router)).Body.Contains(secret), (await Tell("GET", path)).Body.Contains(secret)));
+            Check(lists.TrueForAll(l => l is { All: true, Choosy: false }), $"a model that is not offered is on no list: {string.Join(", ", lists)}");
+            var asked = new List<int>();
+            foreach (var name in new[] { secret, secret.ToUpperInvariant() })
+                foreach (var (method, path, body) in new (string, string, object)[] { ("POST", "/api/chat", new { model = name, messages = question, stream = false }), ("POST", "/api/generate", new { model = name, prompt = "Once", stream = false }), ("POST", "/api/show", new { model = name }), ("DELETE", "/api/delete", new { model = name }),
+                    ("POST", "/v1/chat/completions", new { model = name, messages = question }), ("POST", "/v1/messages", new { model = name, max_tokens = 8, messages = question }), ("POST", "/v1/messages/count_tokens", new { model = name, messages = question }) }) asked.Add((await Tell(method, path, body)).Status);
+            Check(asked.TrueForAll(s => s == 404), $"and a question about it is a 404: {string.Join(" ", asked)}");
+            Check((await Tell("POST", "/api/chat", new { model = Toy, messages = question, stream = false, options = new { num_predict = 4 } })).Status == 200, "the others answer");
             Check(before.SequenceEqual(Hashes(folder)), "no file has been changed or removed");
 
             // The other program removes a model that is loaded here
