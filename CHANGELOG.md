@@ -4,6 +4,7 @@ Notable changes per release. Stable from 1.1.0.
 
 ## Unreleased (after 1.5.6)
 
+- Fixed: the adapter of a chat model that was deleted could not be taken back (`ModelRegistry.SetAdapterAsync(name, null)`), and the next model with its name would have had it. Gated by `hive-unit`.
 - GGUF models on Hugging Face, gated by `hugging-face-test` (the real site):
   - `HuggingFaceModels`: search, the files of a repository, the file a name means (`hf.co/owner/repo:Q4_K_M`, as with Ollama), and `StartOfAsync`: architecture, longest chat and
     cost of a chat from the first 128 KB of a file, before a download.

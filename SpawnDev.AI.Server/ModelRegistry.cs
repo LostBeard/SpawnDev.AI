@@ -366,7 +366,7 @@ public sealed partial class ModelRegistry : IAsyncDisposable
         try
         {
             var canonical = await _provider.ResolveAsync(modelName, ct).ConfigureAwait(false)
-                ?? throw new FileNotFoundException($"Model '{modelName}' is not available from this provider.");
+                ?? (adapter == null ? modelName : throw new FileNotFoundException($"Model '{modelName}' is not available from this provider.")); // one that is gone can still lose its adapter
             // lock(_adapters): written under the gate, also read gate-free by CheckServableAsync's adapter check
             lock (_adapters)
             {

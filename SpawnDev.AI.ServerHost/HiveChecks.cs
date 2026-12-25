@@ -951,6 +951,8 @@ internal static class HiveChecks
             var both = (await registry.GetStateAsync()).Cached;
             Check(both != null && both.SequenceEqual(new[] { "hivecached:v1", "hivemissing:v1" }),
                 $"red-check: once the missing blob is on disk, that model is listed too ({string.Join(", ", both ?? Array.Empty<string>())})");
+            Exception? dropped = null; try { await registry.SetAdapterAsync("hivegone:v1", (string?)null); } catch (Exception ex) { dropped = ex; }
+            Check(dropped == null, $"a model that is gone can still lose its adapter, or the next one with its name would have it{(dropped == null ? "" : $" ({dropped.Message})")}");
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
         return failures;
