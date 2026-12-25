@@ -62,18 +62,22 @@ superseded.
 
 YuNet finds faces, SFace embeds each one, and a registry of introduced faces says whose it is (`LookAsync`, `Enroll`,
 `Registry.Forget`). A face nobody has named is filed under a provisional guest that expires (`GuestLifetime`). Face embeddings are personal data: the engine sends them
-nowhere, and the registry can forget one person or everyone.
+nowhere, and the registry can forget one person or everyone. Licences: YuNet MIT, SFace Apache 2.0.
 
 ## Voices and speech
 
-| Engine | Model | What it does |
-|---|---|---|
-| `AiSpeechEngine` | Whisper (default `whisper-tiny`) or Parakeet TDT 0.6B v3 (set `ModelRepo`) | Transcribes a finished utterance. Parakeet: 3.75% WER on 60 LibriSpeech clips at a 168 ms median (Whisper tiny: 11.53%). |
-| `AiStreamingSpeechEngine` | NVIDIA Nemotron Speech Streaming 0.6B | Words while they are spoken: `BeginAsync()`, feed 16 kHz audio to the stream, `FinishAsync()`. 5.63% WER; a 160 ms chunk in ~70 ms. One stream at a time. |
-| `AiVadEngine` | Silero | Where an utterance starts and stops; returns spans into the caller's own stream, not audio. |
-| `AiTurnEngine` | Smart Turn v3.2 | How likely the speaker is finished, judged from the last 8 s of audio. |
-| `AiSpeakerEngine` | ReDimNet2 | Who is speaking (`IdentifyAsync`, `ObserveAsync`, `EnrollAsync`). 99.2% closed-set identification, EER 1.2% on 40 LibriSpeech speakers. `ReleaseWorkingMemoryAsync()` frees its working pool (~0.7 GB with SpawnDev.ILGPU.ML 5.8.1+). |
-| `AiVoiceEngine` | Kokoro (built-in voices), ZipVoice (cloning) | Text to speech. The voice id picks the model: Kokoro renders faster than realtime in a browser; ZipVoice speaks in a recorded voice but is slower than realtime. |
+| Engine | Model | What it does | Licence of the model |
+|---|---|---|---|
+| `AiSpeechEngine` | Whisper (default `whisper-tiny`) or Parakeet TDT 0.6B v3 (set `ModelRepo`) | Transcribes a finished utterance. Parakeet: 3.75% WER on 60 LibriSpeech clips at a 168 ms median (Whisper tiny: 11.53%). | Whisper: Apache 2.0. Parakeet: CC BY 4.0 |
+| `AiStreamingSpeechEngine` | NVIDIA Nemotron Speech Streaming 0.6B | Words while they are spoken: `BeginAsync()`, feed 16 kHz audio to the stream, `FinishAsync()`. 5.63% WER; a 160 ms chunk in ~70 ms. One stream at a time. | [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/) |
+| `AiVadEngine` | Silero | Where an utterance starts and stops; returns spans into the caller's own stream, not audio. | MIT |
+| `AiTurnEngine` | Smart Turn v3.2 | How likely the speaker is finished, judged from the last 8 s of audio. | BSD 2-Clause |
+| `AiSpeakerEngine` | ReDimNet2 | Who is speaking (`IdentifyAsync`, `ObserveAsync`, `EnrollAsync`). 99.2% closed-set identification, EER 1.2% on 40 LibriSpeech speakers. `ReleaseWorkingMemoryAsync()` frees its working pool (~0.7 GB with SpawnDev.ILGPU.ML 5.8.1+). | MIT |
+| `AiVoiceEngine` | Kokoro (built-in voices), ZipVoice (cloning) | Text to speech. The voice id picks the model: Kokoro renders faster than realtime in a browser; ZipVoice speaks in a recorded voice but is slower than realtime. | Kokoro: Apache 2.0. **ZipVoice: CC BY-NC, not for commercial use** |
+
+**Cloned voices are not for commercial use.** ZipVoice's code is under the Apache license, but its model files are under CC BY-NC because of the recordings they were trained on
+([model card](https://huggingface.co/k2-fsa/ZipVoice), section 4). An application should say so before it downloads them, and clone a voice only with the consent of the person it belongs to.
+The built-in Kokoro voices are free of this. The licences above are those the model cards name; the models are not part of these packages.
 
 ## Images (`AiImageEngine`)
 

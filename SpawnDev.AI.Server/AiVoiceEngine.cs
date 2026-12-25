@@ -68,6 +68,9 @@ public sealed record AiSpeech(float[] Samples, int SampleRate, string Model, dou
     /// knows what it spoke; it returns it.
     /// </remarks>
     public string SpokenText { get; init; } = "";
+
+    /// <summary>How far the words that a recogniser heard were from the text, 0 to 1, in the worst part. Null: nobody listened.</summary>
+    public double? WordErrorRate { get; init; }
 }
 
 /// <summary>
@@ -132,8 +135,11 @@ public sealed partial class AiVoiceEngine : IDisposable
     private ZipVoiceTokenizer? _tokenizer;
     private string? _residentModel;
 
-    /// <summary>The vocoder's exact size. A different file here renders noise rather than failing.</summary>
-    private const int VocoderBytes = 54_157_409;
+    /// <summary>The vocoder. sherpa-onnx's vocos_24khz.onnx, which was used before, is this very file with a few notes at its end.</summary>
+    private const string VocoderRepo = "wetdog/vocos-mel-24khz-onnx", VocoderFile = "mel_spec_24khz.onnx";
+
+    /// <summary>Its exact size. A different file here renders noise rather than failing.</summary>
+    private const int VocoderBytes = 54_156_978;
 
     /// <summary>New instance.</summary>
     public AiVoiceEngine(IModelSource source, HttpClient http, Accelerator accelerator)
@@ -143,7 +149,10 @@ public sealed partial class AiVoiceEngine : IDisposable
         _accelerator = accelerator;
     }
 
-    /// <summary>HuggingFace repo holding ZipVoice's encoder, decoder and token table.</summary>
+    /// <summary>
+    /// HuggingFace repo holding ZipVoice's encoder, decoder and token table, for cloned voices. These files are under CC BY-NC: not for commercial use (the model card says so; the
+    /// Apache license is that of ZipVoice's code). Say so before a user downloads them. The built-in Kokoro voices are Apache 2.0.
+    /// </summary>
     public string ModelRepo { get; set; } = "k2-fsa/ZipVoice";
 
     /// <summary>Friendly name reported back to callers.</summary>
@@ -153,13 +162,31 @@ public sealed partial class AiVoiceEngine : IDisposable
     [Obsolete("The hub serves no files any more. The vocoder comes from ModelsHost.BaseUrl.")]
     public string HubBaseUrl { get; set; } = "https://hub.spawndev.com:44365";
 
-    /// <summary>The sherpa-onnx release archive that contains the vocoder.</summary>
+    /// <summary>Not used any more: the vocoder is a file of a repository, kept like the others.</summary>
+    [Obsolete("The vocoder is a file of a repository now, kept like the others.")]
     public string VocoderArchiveUrl { get; set; } =
         "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-zipvoice-distill-zh-en-emilia.tar.bz2";
 
-    /// <summary>Path of the vocoder inside that archive.</summary>
+    /// <summary>Not used any more, see <see cref="VocoderArchiveUrl"/>.</summary>
+    [Obsolete("The vocoder is a file of a repository now, kept like the others.")]
     public string VocoderMember { get; set; } =
         "sherpa-onnx-zipvoice-distill-zh-en-emilia/vocos_24khz.onnx";
+
+    /// <summary>
+    /// What a recorded voice needs, for a host that asks before a download, or shows and deletes models: with a <see cref="HubModelProvider"/> that knows it, one pull brings all of it.
+    /// CC BY-NC (https://huggingface.co/k2-fsa/ZipVoice, section 4): not for commercial use. The vocoder is under MIT.
+    /// </summary>
+    public static readonly HubModelOption ZipVoice = new("zipvoice-distill", "k2-fsa/ZipVoice", "zipvoice_distill/fm_decoder_int8.onnx",
+        124_657_100 + 5_570_211 + 2_570 + VocoderBytes, "Speaks with a recorded voice, in English.")
+    {
+        Speaks = true, MoreFiles = ["zipvoice_distill/text_encoder_int8.onnx", "zipvoice_distill/tokens.txt"], FilesElsewhere = [(VocoderRepo, VocoderFile)],
+    };
+
+    /// <summary>
+    /// What <see cref="ZipVoice"/> takes on the chip while it speaks, for a host's budget. Measured on CUDA (GeForce 940MX), with a recording of 8 s: 580 MB when the voice is prepared, 710 MB after
+    /// a short sentence. A part of <see cref="MaxRenderableCharacters"/> has not been measured there yet (ScatterND of ILGPU.ML 5.8.84 takes too long for that chip), so there is room left for it.
+    /// </summary>
+    public const long ZipVoiceNeededBytes = 1_000_000_000;
 
     /// <summary>Reports load progress as (stage, percent).</summary>
     public Action<string, int>? OnLoadProgress { get; set; }
@@ -176,6 +203,18 @@ public sealed partial class AiVoiceEngine : IDisposable
     /// budget: never counted against it, never evicted to make room for anything else.
     /// </remarks>
     public bool IsLoaded => _pipeline != null || _kokoro != null;
+
+    /// <summary>Whether the model for recorded voices is loaded. A host with little room counts it by itself, beside the built-in voices: see <see cref="MakeRoomForRecorded"/>.</summary>
+    public bool IsRecordedLoaded => _pipeline != null;
+
+    /// <summary>Whether the model of the built-in voices is loaded.</summary>
+    public bool IsBuiltInLoaded => _kokoro != null;
+
+    /// <summary>
+    /// Called instead of <see cref="EvictOtherKind"/> before the model for recorded voices is loaded, by a host that counts the two models one by one: with a single count for both,
+    /// the second one would be loaded beside the first without anybody asking whether there is room.
+    /// </summary>
+    public Func<Task>? MakeRoomForRecorded { get; set; }
 
     /// <summary>
     /// Log the per-synthesis shape diagnostics (decoder <c>If</c> branch census, Slice compile-time
@@ -452,7 +491,8 @@ public sealed partial class AiVoiceEngine : IDisposable
     // It also makes cloning a CHOICE instead of a per-question tax: a voice is added and prepared once
     // (a family member records a clip, or a bundled voice ships with the app), then selected by id.
     // ⚠️ Preparation needs the model loaded, because the feature geometry comes from the pipeline's Config.
-    private readonly Dictionary<string, PreparedVoice> _voices = new(StringComparer.OrdinalIgnoreCase);
+    // Requests come from more than one thread.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, PreparedVoice> _voices = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Ids of the voices prepared and ready to speak.</summary>
     // ⚠️ Built-in voices FIRST. This is what a picker renders in order, and the fast no-clone voices are
@@ -466,7 +506,7 @@ public sealed partial class AiVoiceEngine : IDisposable
         => voiceId != null && (IsKokoroVoice(voiceId) || _voices.ContainsKey(voiceId));
 
     /// <summary>Forget a prepared voice (the user removed it).</summary>
-    public bool ForgetVoice(string voiceId) => voiceId != null && _voices.Remove(voiceId);
+    public bool ForgetVoice(string voiceId) => voiceId != null && _voices.TryRemove(voiceId, out _);
 
     /// <summary>
     /// Derive a voice's reference features ONCE. This is the "train" step: everything here is what used to
@@ -531,10 +571,14 @@ public sealed partial class AiVoiceEngine : IDisposable
 
     /// <summary>
     /// Speak in an already-prepared voice. No trimming, no mel, no prompt rebuild - the reference work was
-    /// done by <see cref="PrepareVoiceAsync"/>.
+    /// done by <see cref="PrepareVoiceAsync"/>. A long text is said in parts, as in <see cref="SpeakAsync"/>.
     /// </summary>
+    /// <param name="transcribe">
+    /// Hears what a recorded voice has said (sound, samples per second). A part that does not have the right words is said again, at most twice, and the best one is kept: see
+    /// <see cref="SpeakAsync"/>. The model has finished with the chip by then, so a recogniser that needs its room may take it. Built-in voices do not need it.
+    /// </param>
     public async Task<AiSpeech> SpeakWithVoiceAsync(string text, string voiceId,
-        int? maxSpokenCharacters = null, int? noiseSeed = null, CancellationToken ct = default)
+        int? maxSpokenCharacters = null, int? noiseSeed = null, Func<float[], int, Task<string>>? transcribe = null, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(text)) throw new ArgumentException("nothing to say", nameof(text));
 
@@ -551,25 +595,47 @@ public sealed partial class AiVoiceEngine : IDisposable
                 + (_voices.Count == 0 ? "(none)" : string.Join(", ", _voices.Keys)));
 
         text = TrimToSpeakableLength(text, maxSpokenCharacters);
+        var parts = SplitIntoSpeakableChunks(text, MaxRenderableCharacters, clauseSplitOver: MaxRenderableCharacters);
+        if (parts.Count == 0) parts = [text];
 
-        await EnterCloneAsync(ct).ConfigureAwait(false);
-        try
+        var said = new List<ZipVoiceResult>();
+        var (ms, worst) = (0.0, 0.0);
+        foreach (var part in parts)
         {
-            var started = DateTime.UtcNow;
-            _pipeline!.NoiseSeed = noiseSeed;
-            var result = await _pipeline.SynthesizeFromFeaturesAsync(
-                _tokenizer!.Encode(text), voice.PromptTokens, voice.PromptFeatures, voice.PromptFrames)
-                .ConfigureAwait(false);
-            double ms = (DateTime.UtcNow - started).TotalMilliseconds;
-            return new AiSpeech(result.Audio, result.SampleRate, ModelName, ms)
+            var (best, error) = (default(ZipVoiceResult), double.MaxValue);
+            for (var attempt = 0; attempt < (transcribe == null ? 1 : 3) && error > 0.2; attempt++)
             {
-                ReferenceSeconds = voice.ReferenceSeconds,
-                ReferenceSpeechSeconds = voice.ReferenceSpeechSeconds,
-                DecoderMs = result.DecoderMs,
-                SpokenText = text,
-            };
+                var sound = await SayAsync(part, noiseSeed + attempt).ConfigureAwait(false);
+                var wrong = transcribe == null ? 0 : SpokenTextCheck.WordErrorRate(part, await transcribe(sound.Audio, sound.SampleRate).ConfigureAwait(false));
+                if (wrong < error) (best, error) = (sound, wrong);
+                ct.ThrowIfCancellationRequested();
+            }
+            said.Add(best!);
+            worst = Math.Max(worst, error);
         }
-        finally { _inferGate.Release(); }
+        return new AiSpeech(said.Count == 1 ? said[0].Audio : [.. said.SelectMany(s => s.Audio)], said[0].SampleRate, ModelName, ms)
+        {
+            ReferenceSeconds = voice.ReferenceSeconds,
+            ReferenceSpeechSeconds = voice.ReferenceSpeechSeconds,
+            DecoderMs = said.Sum(s => s.DecoderMs),
+            DecoderFirstStepMs = said.Sum(s => s.DecoderFirstStepMs),
+            SpokenText = text,
+            WordErrorRate = transcribe == null ? null : worst,
+        };
+
+        async Task<ZipVoiceResult> SayAsync(string part, int? seed)
+        {
+            await EnterCloneAsync(ct).ConfigureAwait(false);
+            try
+            {
+                var started = DateTime.UtcNow;
+                _pipeline!.NoiseSeed = seed;
+                var result = await _pipeline.SynthesizeFromFeaturesAsync(_tokenizer!.Encode(part), voice.PromptTokens, voice.PromptFeatures, voice.PromptFrames).ConfigureAwait(false);
+                ms += (DateTime.UtcNow - started).TotalMilliseconds;
+                return result;
+            }
+            finally { _inferGate.Release(); }
+        }
     }
 
     /// <summary>Hard ceiling in characters. Only a single sentence longer than this is ever cut. Default 1200.</summary>
@@ -926,7 +992,7 @@ public sealed partial class AiVoiceEngine : IDisposable
             if (_pipeline != null && _residentModel == ModelRepo) return;
             // The one before goes first: while it is there, the kind counts as loaded, and no room would be made for a larger one
             await EngineGates.ReplaceAsync(_inferGate, DisposeSessions, ct).ConfigureAwait(false);
-            if (EvictOtherKind != null) await EvictOtherKind().ConfigureAwait(false);
+            if ((MakeRoomForRecorded ?? EvictOtherKind) is { } makeRoom) await makeRoom().ConfigureAwait(false);
 
             OnLoadProgress?.Invoke("text-encoder", 10);
             var encoder = await LoadSessionAsync("zipvoice_distill/text_encoder_int8.onnx", ct)
@@ -968,22 +1034,16 @@ public sealed partial class AiVoiceEngine : IDisposable
                 .ConfigureAwait(false);
     }
 
-    /// <summary>Load the vocoder, a file of the sherpa-onnx archive, from the models host.</summary>
+    /// <summary>Load the vocoder. It is kept like the other two graphs, so that a voice speaks without a network, too.</summary>
     private async Task<InferenceSession> LoadVocoderAsync(CancellationToken ct)
     {
-        var url = ModelsHost.GetArchiveMemberUrl(VocoderArchiveUrl, VocoderMember);
-        if (_source is HubModelSource browser)
+        var stream = await _source.OpenAsync(VocoderRepo, VocoderFile, ct).ConfigureAwait(false);
+        await using (stream)
         {
-            // Kept in the browser's storage like the other two graphs, and its bytes never enter the .NET heap.
-            var stream = await browser.OpenUrlAsync(url, "archive_" + VocoderMember.Replace('/', '_'), VocoderBytes, cancellationToken: ct).ConfigureAwait(false);
-            await using (stream)
-                return await InferenceSession.CreateFromOnnxStreamAsync(_accelerator, stream, ct: ct).ConfigureAwait(false);
+            if (stream.Length != VocoderBytes)
+                throw new Exception($"the vocoder is {stream.Length:N0} bytes, expected {VocoderBytes:N0}. A different file here does not fail loudly - it renders noise.");
+            return await InferenceSession.CreateFromOnnxStreamAsync(_accelerator, stream, ct: ct).ConfigureAwait(false);
         }
-        var bytes = await InferenceSession.DownloadBytesChunkedAsync(_http, url).ConfigureAwait(false);
-        if (bytes.Length != VocoderBytes)
-            throw new Exception($"the vocoder is {bytes.Length} bytes, expected {VocoderBytes:N0}. A "
-                              + "different file here does not fail loudly - it renders noise.");
-        return InferenceSession.CreateFromFile(_accelerator, bytes);
     }
 
     /// <summary>Open a repo file as a seekable stream via the hub - plain HTTP, cached in OPFS.</summary>
@@ -1006,12 +1066,18 @@ public sealed partial class AiVoiceEngine : IDisposable
     /// <summary>Release the resident voice models, once they have finished what they are saying. One that is just being loaded stays: somebody waits for it.</summary>
     public async Task EvictAsync()
     {
-        await EngineGates.EvictAsync(_inferGate, _gate, DisposeSessions).ConfigureAwait(false);
+        await EvictRecordedAsync().ConfigureAwait(false);
         // ⚠️ UnloadKokoro, not DisposeKokoro: an evict must leave the engine USABLE. Disposing the load
         // gate here would make the next reply throw ObjectDisposedException from the reload, which is a
         // dead engine rather than a freed one.
-        await EngineGates.EvictAsync(_inferGate, _kokoroGate, UnloadKokoro).ConfigureAwait(false);
+        await EvictBuiltInAsync().ConfigureAwait(false);
     }
+
+    /// <summary>Release the model for recorded voices only. The prepared voices stay, and speak again once somebody asks.</summary>
+    public Task EvictRecordedAsync() => EngineGates.EvictAsync(_inferGate, _gate, DisposeSessions);
+
+    /// <summary>Release the model of the built-in voices only.</summary>
+    public Task EvictBuiltInAsync() => EngineGates.EvictAsync(_inferGate, _kokoroGate, UnloadKokoro);
 
     private void DisposeSessions()
     {

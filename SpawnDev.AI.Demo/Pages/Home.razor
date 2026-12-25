@@ -132,7 +132,7 @@
             </optgroup>
             @* Included CLIPS, which are cloned like any other recording - they exist so the cloning
                path is usable on a fresh install. Each carries its licence in BundledVoices.cs. *@
-            <optgroup label="Cloned from a clip — slower">
+            <optgroup label="Cloned from a clip — slower, not for commercial use">
             @foreach (var v in BundledVoices.All)
             {
                 <option value="@v.Id" selected="@(_voiceId == v.Id)" title="@($"{v.Licence} — {v.Attribution}")">
@@ -145,6 +145,10 @@
             }
             </optgroup>
         </select>
+        @* Before the first cloned voice is chosen, because choosing one downloads the model. *@
+        <span class="sethint">
+            Cloned voices are made with <a href="https://huggingface.co/k2-fsa/ZipVoice" target="_blank" rel="noopener">ZipVoice</a>, whose model files are not for commercial use (CC BY-NC). Clone only a voice you may use.
+        </span>
         @* 🔴 THE RECORDING PATH HAS TO BE VISIBLE BEFORE IT IS USABLE. Captain: "i still do not see
            where a user goes to record voices for tts use." It was here all along - but only rendered
            once `_lastHeardSamples` had something in it, so the only way to discover how to save a voice

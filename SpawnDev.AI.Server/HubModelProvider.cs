@@ -49,7 +49,10 @@ public sealed record HubModelOption(string Name, string Repo, string File, long 
     /// </summary>
     public IReadOnlyList<string> MoreFiles { get; init; } = [];
 
-    internal IEnumerable<string> Others => Embedding is { } made ? MoreFiles.Append(made.TokenizerFile) : MoreFiles;
+    /// <summary>Files of other repositories that belong to it. They are pulled, counted and deleted like <see cref="MoreFiles"/>.</summary>
+    public IReadOnlyList<(string Repo, string File)> FilesElsewhere { get; init; } = [];
+
+    internal IEnumerable<(string Repo, string File)> Others => (Embedding is { } made ? MoreFiles.Append(made.TokenizerFile) : MoreFiles).Select(file => (Repo, file)).Concat(FilesElsewhere);
 
     /// <summary>True when this model comes from the ollama registry rather than Hugging Face.</summary>
     public bool IsOllama => !string.IsNullOrEmpty(OllamaModel);
@@ -268,7 +271,7 @@ public sealed class HubModelProvider : IAiModelProvider
         await report(new(digest, 0, opt.ApproxSizeBytes)).ConfigureAwait(false);
         // The large file last: when that is complete, the model is.
         long before = 0;
-        foreach (var other in opt.Others) before += await FetchAsync(caching.CacheKey(opt.Repo, other), token => _source.OpenAsync(opt.Repo, other, token)).ConfigureAwait(false);
+        foreach (var (repo, file) in opt.Others) before += await FetchAsync(caching.CacheKey(repo, file), token => _source.OpenAsync(repo, file, token)).ConfigureAwait(false);
         before += await FetchAsync(key, token => OpenModelAsync(opt, token)).ConfigureAwait(false);
         await report(new(digest, before, before)).ConfigureAwait(false);
 
@@ -294,7 +297,7 @@ public sealed class HubModelProvider : IAiModelProvider
         }
     }
 
-    private static List<string> KeysOf(HubModelOption opt, ICachingModelSource caching) => [.. opt.Others.Select(f => caching.CacheKey(opt.Repo, f)), StoreKey(opt, caching)];
+    private static List<string> KeysOf(HubModelOption opt, ICachingModelSource caching) => [.. opt.Others.Select(f => caching.CacheKey(f.Repo, f.File)), StoreKey(opt, caching)];
 
     /// <inheritdoc />
     public async Task<bool> DeleteAsync(string name, CancellationToken ct = default)

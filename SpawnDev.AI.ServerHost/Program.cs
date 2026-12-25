@@ -81,6 +81,13 @@ if (args.Length > 0 && args[0] == "picture-test")
     return;
 }
 
+// Gate: `own-voice-test [cuda|opencl|cpu]` - one pull brings all that a recorded voice needs, and it says other words without a network (OwnVoiceChecks.cs).
+if (args.Length > 0 && args[0] == "own-voice-test")
+{
+    Environment.ExitCode = await OwnVoiceChecks.RunAsync(args);
+    return;
+}
+
 // Gate: `speech-pull-test [cuda|opencl|cpu]` - one pull brings all files of whisper-tiny, and a delete removes them (SpeechPullChecks.cs).
 if (args.Length > 0 && args[0] == "speech-pull-test")
 {
