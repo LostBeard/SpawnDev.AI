@@ -94,6 +94,8 @@ internal static class MeshChecks
             var bytes = System.Runtime.InteropServices.MemoryMarshal.AsBytes<int>(await SpawnDev.ILGPU.SpawnDevContextExtensions.CopyToHostAsync(cut.View)).ToArray();
             Console.WriteLine($"cut out after {clock.Elapsed.TotalSeconds:F1} s with loading, {Free()}");
             if (folder is { Length: > 0 }) await File.WriteAllBytesAsync(Path.Combine(Directory.CreateDirectory(folder).FullName, $"cut-{chip}.png"), PngEncoder.EncodeRgba(bytes, given.Width, given.Height));
+            var faint = Enumerable.Range(0, bytes.Length / 4).Count(i => bytes[i * 4 + 3] is > 0 and < 26);
+            check(faint == 0, $"no faint rest of its shadow or the ground is left ({faint} pixels)");
             if (file is not { Length: > 0 })
             {
                 var truth = Ball(true).Rgba;

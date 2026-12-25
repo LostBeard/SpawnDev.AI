@@ -176,6 +176,9 @@ public sealed class AiMeshEngine(IModelSource source, Accelerator accelerator) :
         }
     }
 
+    // The model leaves a breath of the background, up to 13 of 255 where a shadow lies on the ground. It is no part of the object.
+    private const int Faint = 26;
+
     /// <summary>The picture with a see-through background. The caller disposes it.</summary>
     internal async Task<MemoryBuffer1D<int, Stride1D.Dense>> CutOutAsync(MemoryBuffer1D<int, Stride1D.Dense> picture, int width, int height, CancellationToken ct)
     {
@@ -183,7 +186,10 @@ public sealed class AiMeshEngine(IModelSource source, Accelerator accelerator) :
         // It goes after each use: its working memory is larger than what comes next can spare.
         using var cutter = new BackgroundRemovalPipeline(await InferenceSession.CreateFromStreamAsync(accelerator, file).ConfigureAwait(false), accelerator);
         ct.ThrowIfCancellationRequested();
-        return await cutter.RemoveBackgroundToDeviceAsync(picture.View, width, height).ConfigureAwait(false);
+        var cut = await cutter.RemoveBackgroundToDeviceAsync(picture.View, width, height).ConfigureAwait(false);
+        _pixels.Clear(cut.View, Faint);
+        await accelerator.SynchronizeAsync().ConfigureAwait(false);
+        return cut;
     }
 
     /// <summary>What begins when the pipeline has done this.</summary>
