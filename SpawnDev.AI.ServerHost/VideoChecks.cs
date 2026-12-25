@@ -84,7 +84,7 @@ internal static class VideoChecks
         check(rooms.Count == 0, "and no other model had to make room for any of these");
 
         // Files that are not there: the engine is free again afterwards, and the second try leaves no more than the first.
-        engine.Models.Add(option with { Name = "elsewhere", RepoId = "toy/nothing" });
+        engine.Models.Add(option with { Name = "elsewhere", RepoId = "toy/nothing", NeededBytes = 1234 });
         var before = 0L;
         var picture = Picture(320, 200);
         for (var i = 0; i < 2; i++)
@@ -94,7 +94,7 @@ internal static class VideoChecks
             check(!why.StartsWith("nothing") && !why.StartsWith("ArgumentException"), $"files that are not there ({why.ReplaceLineEndings(" ")[..Math.Min(why.Length, 160)]})");
         }
         check(!engine.IsLoaded && acc.AllocatedDeviceBytes - acc.ReclaimableDeviceBytes() <= before, $"nothing is left of it on the chip ({before:N0} bytes after the first try, {acc.AllocatedDeviceBytes - acc.ReclaimableDeviceBytes():N0} after the second)");
-        check(rooms.SequenceEqual(Enumerable.Repeat($"{option.NeededBytes} to load", 2)), $"room is asked for each time ({string.Join(", ", rooms)})");
+        check(rooms.SequenceEqual(Enumerable.Repeat("1234 to load", 2)), $"room is asked for each time, for the model that comes ({string.Join(", ", rooms)})");
         if (what == "none") return;
 
         async Task<AiGeneratedVideo> Make(string name, AiVideoRequest request)
