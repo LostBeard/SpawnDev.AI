@@ -18,7 +18,7 @@ Design history and every finding: [`Plans/hive-m1-managed-residency.md`](../Plan
 | The hive peer itself: `SpawnDevAiHiveHost` (desktop), `SpawnDevAiWorkerHiveHost` + `BrowserHiveMember` (browser), `HiveSwarmBinding`, `HiveChatRouter`, `HiveLoopback`, `HiveHostMapping`, `HiveBrowserStore` | SpawnDev.AI.Hive | yes (after 1.5.6): the only package that references SpawnDev.Hive / Swarm, so the others carry no hive dependency |
 | Every hive gate | SpawnDev.AI.Hive.Gate | no |
 
-Current dependencies of SpawnDev.AI.Hive: SpawnDev.Hive 0.3.12, SpawnDev.Swarm 0.3.18, SpawnDev.RTC 2.5.21.
+Current dependencies of SpawnDev.AI.Hive: SpawnDev.Hive 0.3.12, SpawnDev.Swarm 0.3.19, SpawnDev.RTC 2.5.21.
 
 ## Desktop peer
 
