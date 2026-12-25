@@ -67,6 +67,13 @@ if (args.Length > 0 && args[0] == "voice-pull-test")
     return;
 }
 
+// Gate: `train-test [toy|smollm2|<name of a model>] [cuda|opencl|cpu] [folder]` - AiTrainingEngine teaches a model, and the model then says it in a chat (TrainingChecks.cs). `toy` needs 1 MB.
+if (args.Length > 0 && args[0] == "train-test")
+{
+    Environment.ExitCode = await TrainingChecks.RunAsync(args);
+    return;
+}
+
 // Gate: `mesh-test [none|cut|trellis2] [cuda|opencl|cpu] [folder] [picture.png]` - AiMeshEngine makes 3D objects from pictures (MeshChecks.cs). `none` needs no download.
 if (args.Length > 0 && args[0] == "mesh-test")
 {

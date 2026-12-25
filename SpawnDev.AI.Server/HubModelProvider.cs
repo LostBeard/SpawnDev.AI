@@ -28,6 +28,12 @@ namespace SpawnDev.AI.Server;
 public sealed record HubModelOption(string Name, string Repo, string File, long ApproxSizeBytes = 0,
     string Description = "", string? OllamaModel = null, string? OllamaTag = null)
 {
+    /// <summary>
+    /// The name of the model that its files belong to: this one is the same model with an adapter (<see cref="ModelRegistry.SetAdapterAsync(string, string?, CancellationToken)"/>), offered under a name
+    /// of its own. Whoever deletes this one leaves them. Null: they are its own.
+    /// </summary>
+    public string? FilesOf { get; init; }
+
     /// <summary>Whether the model can reason before it answers. Null: not known until its file has been read.</summary>
     public bool? Thinks { get; init; }
 
@@ -303,6 +309,12 @@ public sealed class HubModelProvider : IAiModelProvider
     public async Task<bool> DeleteAsync(string name, CancellationToken ct = default)
     {
         if (Find(name) is not { } opt) return false;
+        if (opt.FilesOf != null)
+        {
+            Remove(opt.Name);
+            OnDeleted?.Invoke(opt.Name);
+            return true;
+        }
         if (_source is not ICachingModelSource caching) throw new NotSupportedException($"{_source.GetType().Name} does not keep what it downloads.");
         var keys = KeysOf(opt, caching);
         if (caching.ActiveDownloads.Any(d => keys.Contains(d.Key))) throw new InvalidOperationException($"'{opt.Name}' is being downloaded right now.");
@@ -398,6 +410,11 @@ public sealed class HubModelProvider : IAiModelProvider
             throw;
         }
     }
+
+    /// <summary>The GGUF file of a chat model of the list, for whoever has to read it: <see cref="AiTrainingEngine"/>. The caller disposes it.</summary>
+    /// <exception cref="FileNotFoundException">There is no such model in the list.</exception>
+    public Task<Stream> OpenAsync(string name, CancellationToken ct = default) => Find(name) is not { } opt ? throw new FileNotFoundException($"Model '{name}' is not in the hub model list.")
+        : opt.Embedding != null || opt.Hears || opt.Speaks || opt.Draws ? throw new NotSupportedException($"\"{opt.Name}\" does not support chat") : OpenModelAsync(opt, ct);
 
     // Plain HTTP into OPFS. A range request fetches only what is read.
     // Ollama addressing (model:tag/layer) is deliberately outside IModelSource - it is not repo/path, and
