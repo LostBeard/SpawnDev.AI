@@ -50,6 +50,7 @@ Notable changes per release. Stable from 1.1.0.
   Seen to learn: Llama's kind (SmolLM2 360M: 36 steps in 92 s on a GeForce 940MX with 2 GB) and Qwen3 (0.6B: 168 s there). From a file on a disk only, so not in a browser yet.
   `AiTrainingData` reads what people have: JSON Lines, JSON and CSV, as OpenAI, ShareGPT and Alpaca write them, and says by line what is wrong. Gated by `train-test`.
 - `HubModelProvider.OpenAsync` opens the file of a chat model, and `HubModelOption.FilesOf` names the model whose files another one shares: deleting the second leaves the first its file.
+- Fixed: the adapter of a chat model that was deleted could not be taken back (`ModelRegistry.SetAdapterAsync(name, null)`), and the next model with its name would have had it. Gated by `train-test`.
 - `AiVoiceEngine.ZipVoice`: the model for recorded voices as one download (184 MB) and one deletion. Its vocoder is of another repository (`HubModelOption.FilesElsewhere`), and it comes from
   the store now like every other file: until now a desktop fetched its 54 MB again at every load, and nothing worked offline. `VocoderArchiveUrl` and `VocoderMember` are obsolete.
   Gated by `own-voice-test`.

@@ -236,6 +236,10 @@ internal static class TrainingChecks
             var (one, other2, again) = (await Ask2("toy"), await Ask2("ship:trained"), await Ask2("toy"));
             check(one == plain && other2.StartsWith(Facts[1].Answer) && again == plain, "both can be asked by their names, in turn");
             check(await both.DeleteAsync("ship:trained") && gone.SequenceEqual(["ship:trained"]) && File.Exists(Path.Combine(place, file)) && await Ask2("toy") == plain, "the one that has learned can be deleted, and its base stays");
+            Exception? dropped = null;
+            try { await two.SetAdapterAsync("ship:trained", (LoraAdapterSet?)null); } catch (Exception ex) { dropped = ex; }
+            both.Add(new("ship:trained", "ggml-org/models", "tinyllamas/stories260K.gguf", 1_185_376) { FilesOf = "toy" });
+            check(dropped == null && await Ask2("ship:trained") == plain, $"its adapter can be dropped after it, and the next one with its name begins anew{(dropped == null ? "" : $" ({dropped.Message})")}");
             await two.EvictAsync();
             check(await both.DeleteAsync("toy") && !File.Exists(Path.Combine(place, file)), "a model with files of its own takes them along");
         }
