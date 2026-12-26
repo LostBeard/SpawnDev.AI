@@ -9,7 +9,8 @@ namespace SpawnDev.AI.Server;
 /// <summary>A GGUF file on this disk that another program downloaded.</summary>
 /// <param name="Name">What clients ask for. From Ollama's folder its own name (<c>qwen3:4b</c>); from a folder laid out like Hugging Face the name Ollama gives such a
 /// file (<c>hf.co/Qwen/Qwen3-4B-GGUF:Q4_K_M</c>); from any other folder the file's name without its ending.</param>
-/// <param name="Path">The file. It is read where it lies, never copied, changed or deleted.</param>
+/// <param name="Path">The file, of a model that is cut into several the first one. It is read where it lies, never copied, changed or deleted.</param>
+/// <param name="SizeBytes">Of all its files.</param>
 /// <param name="Owner">Whose folder it is: "Ollama", "LM Studio", "Hugging Face", or the folder itself.</param>
 public sealed record LocalModel(string Name, string Path, long SizeBytes, DateTime ModifiedUtc, string Owner)
 {
@@ -17,6 +18,11 @@ public sealed record LocalModel(string Name, string Path, long SizeBytes, DateTi
     public string? Digest { get; init; }
     /// <summary>The model's own sampling defaults (Ollama's "params" layer).</summary>
     public string? DefaultOptionsJson { get; init; }
+    /// <summary>All files of the model, in order. Large ones are cut into several (<c>name-00001-of-00003.gguf</c>), and the engine reads them as one.</summary>
+    public IReadOnlyList<string> Parts { get => field ?? [Path]; init; }
+
+    /// <summary>Its bytes, all files as one stream. Others may delete them meanwhile, as Ollama does with a model it is told to remove: the name goes at once, the bytes when the stream is closed.</summary>
+    public Stream OpenRead() => GgufFiles.Open(Parts);
 }
 
 /// <summary>Finds the models that other programs keep on this computer. Only names and sizes are read, no file is opened except Ollama's small manifests.</summary>
@@ -59,20 +65,35 @@ public static partial class LocalModels
         foreach (var path in Directory.EnumerateFiles(root, "*.gguf", all))
         {
             var file = System.IO.Path.GetFileNameWithoutExtension(path);
-            // Not models by themselves: the part of a vision model that reads pictures, and one of several files of a model (they are read together only when this server fetched them itself).
-            if (!IsWholeModel(file)) continue;
-            FileInfo info;
-            try { info = new FileInfo(path); if (info.LinkTarget != null) info = info.ResolveLinkTarget(true) as FileInfo ?? info; if (!info.Exists || info.Length == 0) continue; }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
-            var name = repoOf(path) is { } repo ? $"hf.co/{repo}:{QuantizationOf(file) ?? file}" : file;
-            var model = new LocalModel(name, info.FullName, info.Length, info.LastWriteTimeUtc, owner);
+            if (IsForPictures(file)) continue;   // not a model by itself
+            // A model in several files goes by its first one, and is there when all of them are: a download can still be on its way.
+            var several = PartOfSeveral().Match(file);
+            if (several.Success && several.Groups["no"].Value != "00001") continue;
+            List<FileInfo> parts = [];
+            foreach (var part in several.Success ? GGUFSplitStream.PartNames(path) : [path])
+            {
+                if (Real(part) is not { } real) break;
+                parts.Add(real);
+            }
+            if (parts.Count != (several.Success ? int.Parse(several.Groups["count"].Value, System.Globalization.CultureInfo.InvariantCulture) : 1)) continue;
+            var name = repoOf(path) is { } repo ? $"hf.co/{repo}:{QuantizationOf(file) ?? NameOf(path)}" : NameOf(path);
+            var model = new LocalModel(name, parts[0].FullName, parts.Sum(p => p.Length), parts.Max(p => p.LastWriteTimeUtc), owner);
+            if (parts.Count > 1) model = model with { Parts = [.. parts.Select(p => p.FullName)] };
             if (!found.TryGetValue(name, out var other) || other.ModifiedUtc < model.ModifiedUtc) found[name] = model;
         }
         return [.. found.Values.OrderBy(m => m.Name, StringComparer.OrdinalIgnoreCase)];
-    }
 
-    /// <summary>Not the part of a vision model that reads pictures, and not one of several files of a model.</summary>
-    internal static bool IsWholeModel(string fileName) => !IsForPictures(fileName) && !PartOfSeveral().IsMatch(fileName);
+        static FileInfo? Real(string path)
+        {
+            try
+            {
+                var info = new FileInfo(path);
+                if (info.LinkTarget != null) info = info.ResolveLinkTarget(true) as FileInfo ?? info;
+                return info is { Exists: true, Length: > 0 } ? info : null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+        }
+    }
 
     /// <summary>The part of a vision model that reads pictures, in a file of its own.</summary>
     internal static bool IsForPictures(string fileName) => fileName.Contains("mmproj", StringComparison.OrdinalIgnoreCase);
@@ -135,7 +156,7 @@ public sealed class LocalModelProvider(Func<IReadOnlyList<LocalModel>> find) : I
         var (family, context, can) = ("gguf", 0L, GgufFiles.Capabilities);
         try
         {
-            var header = await GgufFiles.HeaderAsync(m.Path, ct).ConfigureAwait(false);
+            var header = await GgufFiles.HeaderAsync(m, ct).ConfigureAwait(false);
             (family, context, can) = (header.Architecture, header.ContextLength, GgufFiles.With(can, header));
         }
         catch (Exception ex) when (ex is not OperationCanceledException) { }   // the load says what is wrong with the file
@@ -152,7 +173,7 @@ public sealed class LocalModelProvider(Func<IReadOnlyList<LocalModel>> find) : I
     public async Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, CancellationToken ct = default)
     {
         if (Find(name) is not { } m) return 0;
-        try { return m.SizeBytes + ModelRegistry.EstimateKvBytes(await GgufFiles.HeaderAsync(m.Path, ct).ConfigureAwait(false), maxSeqLen); }
+        try { return m.SizeBytes + ModelRegistry.EstimateKvBytes(await GgufFiles.HeaderAsync(m, ct).ConfigureAwait(false), maxSeqLen); }
         catch (Exception ex) when (ex is not OperationCanceledException) { return m.SizeBytes; }
     }
 
@@ -161,7 +182,7 @@ public sealed class LocalModelProvider(Func<IReadOnlyList<LocalModel>> find) : I
 
     public Task<LoadedModel> LoadAsync(string name, Accelerator accelerator, int maxSeqLen, bool enableWebGPUDecodeCapture, SpawnDev.ILGPU.ML.Training.LoraAdapterSet? lora, CancellationToken ct = default)
         => Find(name) is { } m
-            ? GgufFiles.LoadAsync(m.Path, new AiModelInfo(m.Name, m.SizeBytes, "gguf", OllamaCacheModelProvider.QuantOf(m.Name), 0, GgufFiles.Capabilities) { DefaultOptionsJson = m.DefaultOptionsJson },
+            ? GgufFiles.LoadAsync(m.Parts, new AiModelInfo(m.Name, m.SizeBytes, "gguf", OllamaCacheModelProvider.QuantOf(m.Name), 0, GgufFiles.Capabilities) { DefaultOptionsJson = m.DefaultOptionsJson },
                 accelerator, maxSeqLen, enableWebGPUDecodeCapture, Engine, lora, ct)
             : throw new FileNotFoundException($"The model '{name}' is not on this computer any more.");
 }
@@ -182,19 +203,31 @@ internal static class GgufFiles
     /// <summary>A model that was trained to call tools has a place for them in its chat template: that is also how Ollama tells.</summary>
     public static bool KnowsTools(string? chatTemplate) => chatTemplate?.Contains("tools", StringComparison.Ordinal) == true;
 
-    public static async Task<GGUFModel> HeaderAsync(string path, CancellationToken ct)
+    /// <param name="parts">All files of one model, in order.</param>
+    public static Stream Open(IReadOnlyList<string> parts)
     {
-        await using var file = File.OpenRead(path);
+        List<Stream> open = [];
+        try
+        {
+            foreach (var part in parts) open.Add(new FileStream(part, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1 << 20, useAsync: true));
+            return open is [var one] ? one : GGUFSplitStream.Create(open);
+        }
+        catch { foreach (var stream in open) stream.Dispose(); throw; }
+    }
+
+    public static async Task<GGUFModel> HeaderAsync(LocalModel model, CancellationToken ct)
+    {
+        await using var file = model.OpenRead();
         return await GGUFParser.ParseHeaderAsync(file, ct).ConfigureAwait(false);
     }
 
     /// <param name="info">What is known without the file; family and context length are filled in from its header.</param>
-    public static async Task<LoadedModel> LoadAsync(string path, AiModelInfo info, Accelerator accelerator, int maxSeqLen, bool enableWebGPUDecodeCapture, GgufEngine engine,
+    /// <param name="parts">All files of the model, in order.</param>
+    public static async Task<LoadedModel> LoadAsync(IReadOnlyList<string> parts, AiModelInfo info, Accelerator accelerator, int maxSeqLen, bool enableWebGPUDecodeCapture, GgufEngine engine,
         SpawnDev.ILGPU.ML.Training.LoraAdapterSet? lora, CancellationToken ct)
     {
-        // The generator owns this stream on either engine (ownsStream): the session engine reads weights from it on demand. Others may delete the file meanwhile, as
-        // Ollama does with a model it is told to remove: the name goes at once, the bytes when the model is unloaded.
-        var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1 << 20, useAsync: true);
+        // The generator owns this stream on either engine (ownsStream): the session engine reads weights from it on demand.
+        var fs = Open(parts);
         GgufGenerator gen; GGUFModel gguf; SentencePieceTokenizer tok;
         try
         {

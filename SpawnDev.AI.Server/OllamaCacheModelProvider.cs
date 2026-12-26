@@ -109,7 +109,7 @@ public sealed class OllamaCacheModelProvider : IAiModelProvider
             ?? throw new FileNotFoundException($"Model '{name}' is not in the Ollama cache.");
         if (FastInt8Decode is bool int8)
             SpawnDev.ILGPU.ML.Kernels.FusedDequantMatMul.Int8ActGemv = int8;
-        return await GgufFiles.LoadAsync(meta.GgufPath, new AiModelInfo(meta.Name, meta.GgufSize, "gguf", QuantOf(meta.Name), 0, Capabilities(meta)), accelerator, maxSeqLen,
+        return await GgufFiles.LoadAsync([meta.GgufPath], new AiModelInfo(meta.Name, meta.GgufSize, "gguf", QuantOf(meta.Name), 0, Capabilities(meta)), accelerator, maxSeqLen,
             enableWebGPUDecodeCapture, Engine, lora, ct).ConfigureAwait(false);
     }
 
