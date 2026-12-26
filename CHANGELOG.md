@@ -96,6 +96,7 @@ measured on e1266ab, after which only the voices changed).
 - Models that other programs keep on this computer, served from where they lie, without a copy (`local-models-test [cpu|cuda|opencl] [path of ollama.exe]`):
   - `LocalModels` finds those of Ollama, LM Studio, Hugging Face's cache and any folder; `LocalModelProvider` serves them and never changes or deletes one. Files in a folder laid out
     as owner/repo get the name Ollama gives them, `hf.co/owner/repo:Q4_K_M`.
+  - A model that is cut into several files (`name-00001-of-00003.gguf`) is one model, once all of them are there: `LocalModel.Parts`, and `OpenRead` for its bytes as one stream. Until now these were left out.
   - `CombinedModelProvider` makes several providers one: a server's own downloads and these. `/api/delete` of another program's model is a 403 that says so.
   - Fixed: `OllamaModelStore` found nothing of a current Ollama (0.40.25), which keeps its manifests in `manifests-v2`; the old folder is read after it. A manifest list (one manifest per
     runner) is read too. **Names change** for models from other hosts: `hf.co/bartowski/X:Q4_K_M` as Ollama shows it, no longer `bartowski/X:Q4_K_M`; requests may still leave the host out.
