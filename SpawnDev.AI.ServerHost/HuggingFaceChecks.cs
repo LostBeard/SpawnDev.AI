@@ -58,6 +58,8 @@ static class HuggingFaceChecks
         }
         try { await hub.SupportAsync("ggml-org/models", "tinyllamas/not-there.gguf"); Check(false, "a file that is not there"); }
         catch (FileNotFoundException ex) { Check(ex.Message.Contains("not-there"), $"a file that is not there: {ex.Message}"); }
+        try { await hub.SupportAsync("Qwen/Qwen2.5-7B-Instruct-GGUF", "README.md"); Check(false, "a file that is no GGUF file"); }
+        catch (Exception ex) { Check(ex is InvalidDataException && ex.Message.Contains("README.md"), $"a file that is no GGUF file: {ex.GetType().Name} {ex.Message}"); }
 
         var folder = Directory.CreateTempSubdirectory("hugging-face-test").FullName;
         var store = new FileModelStore(folder);
