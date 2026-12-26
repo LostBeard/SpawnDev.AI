@@ -117,7 +117,13 @@ public sealed class HubModelProvider : IAiModelProvider
     /// </summary>
     public HuggingFaceModels? HuggingFace { get; set; }
 
-    /// <summary>Told of a model that a pull found on Hugging Face, before its download, so that a host can remember it for its next start.</summary>
+    /// <summary>
+    /// When set, a pull of a name that is no configured model and not one of Hugging Face, like <c>llama3.2:1b</c>, looks it up in Ollama's registry, adds it to the models and downloads it into the same store, as
+    /// `ollama pull` does. For a server (a source with an <see cref="IResumableModelStore"/>): the registry does not answer web pages. Null (the default): such a name is unknown.
+    /// </summary>
+    public OllamaRegistry? Ollama { get; set; }
+
+    /// <summary>Told of a model that a pull found on Hugging Face or in Ollama's registry, before its download, so that a host can remember it for its next start.</summary>
     public Action<HubModelOption>? OnFound { get; set; }
 
     /// <summary>Told the name of a model whose file was deleted (<see cref="DeleteAsync"/>). A host that remembers what <see cref="OnFound"/> told it can forget it here, and <see cref="Remove"/> it.</summary>
@@ -143,6 +149,15 @@ public sealed class HubModelProvider : IAiModelProvider
 
     private async Task<HubModelOption?> LookUpAsync(string name, CancellationToken ct)
     {
+        if (Ollama != null && HuggingFaceModels.Split(name) == null)
+        {
+            if (await Ollama.FindAsync(name, ct).ConfigureAwait(false) is not { } its) return null;
+            if (_models.FirstOrDefault(m => string.Equals(m.OllamaModel, its.Model, StringComparison.OrdinalIgnoreCase) && string.Equals(m.OllamaTag, its.Tag, StringComparison.OrdinalIgnoreCase)) is { } same) return same;
+            var one = HubModelOption.FromOllama(its.Name, its.Model, its.Tag, its.SizeBytes);
+            Add(one);
+            OnFound?.Invoke(one);
+            return one;
+        }
         if (HuggingFace == null || await HuggingFace.FindAsync(name, ct).ConfigureAwait(false) is not { } file) return null;
         // the same file under a name of the host's own
         if (_models.FirstOrDefault(m => m.Repo == file.Repo && m.File == file.File) is { } known) return known;
@@ -155,7 +170,7 @@ public sealed class HubModelProvider : IAiModelProvider
     public Task<IReadOnlyList<AiModelInfo>> ListAsync(CancellationToken ct = default)
         => Task.FromResult<IReadOnlyList<AiModelInfo>>(
             _models.Where(m => m is { Hears: false, Speaks: false, Draws: false }).Select(m => m.Embedding is { } made ? new AiModelInfo(m.Name, m.ApproxSizeBytes, "bert", "F32", made.MaxTokens, ["embedding"]) : new AiModelInfo(m.Name, m.ApproxSizeBytes, "gguf",
-                OllamaCacheModelProvider.QuantOf(m.File), 0, m.Thinks ?? _thinks.GetValueOrDefault(m.Name) ? [.. GgufFiles.Capabilities, "thinking"] : GgufFiles.Capabilities)).ToList());
+                OllamaCacheModelProvider.QuantOf(m.IsOllama ? m.Name : m.File), 0, m.Thinks ?? _thinks.GetValueOrDefault(m.Name) ? [.. GgufFiles.Capabilities, "thinking"] : GgufFiles.Capabilities)).ToList());
 
     // What the files said that were loaded so far.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _thinks = new(StringComparer.OrdinalIgnoreCase);
@@ -194,7 +209,7 @@ public sealed class HubModelProvider : IAiModelProvider
         foreach (var key in keys)
         {
             // In flight: the downloader knows exactly how far it is.
-            if (caching.ActiveDownloads.Where(d => d.Key == key).Select(d => (ActiveModelDownload?)d).FirstOrDefault() is { } download) // a struct: without the "?" there would always be one
+            if (Active(caching).Where(d => d.Key == key).Select(d => (ActiveModelDownload?)d).FirstOrDefault() is { } download) // a struct: without the "?" there would always be one
             {
                 (any, complete) = (true, false);
                 bytes += download.BytesReceived;
@@ -232,6 +247,8 @@ public sealed class HubModelProvider : IAiModelProvider
         return cached;
     }
 
+    private IEnumerable<ActiveModelDownload> Active(ICachingModelSource caching) => Ollama == null ? caching.ActiveDownloads : caching.ActiveDownloads.Concat(Ollama.ActiveDownloads);
+
     private static string StoreKey(HubModelOption opt, ICachingModelSource caching) => opt.IsOllama
         ? HubModelSource.OllamaCacheKey(opt.OllamaModel!, opt.OllamaTag!, "model")
         : caching.CacheKey(opt.Repo, opt.File);
@@ -241,7 +258,7 @@ public sealed class HubModelProvider : IAiModelProvider
     {
         if (Find(name) is not { } opt || _source is not ICachingModelSource caching) return null;
         var key = StoreKey(opt, caching);
-        if (caching.ActiveDownloads.Any(d => d.Key == key)) return null;
+        if (Active(caching).Any(d => d.Key == key)) return null;
         var keys = KeysOf(opt, caching); // all of its files, or a pull would not bring the one that is missing
         foreach (var part in keys)
             if (!await caching.Store.ExistsAsync(part, ct).ConfigureAwait(false)) return null;
@@ -271,6 +288,7 @@ public sealed class HubModelProvider : IAiModelProvider
     {
         var opt = Find(name) ?? await LookUpAsync(name, ct).ConfigureAwait(false) ?? throw new FileNotFoundException(HuggingFace != null && HuggingFaceModels.Split(name) != null
             ? $"Hugging Face has no GGUF file for '{name}', or it is not open to everyone."
+            : Ollama != null && OllamaRegistry.Split(name) != null ? $"Ollama has no model '{name}', or it is not open to everyone."
             : $"'{name}' is not a model this server can download. It can download: {string.Join(", ", _models.Select(m => m.Name))}{(HuggingFace != null ? ", and GGUF files from Hugging Face: hf.co/owner/repo:Q4_K_M" : "")}.");
         name = opt.Name;
         if (_source is not ICachingModelSource caching) throw new NotSupportedException($"{_source.GetType().Name} does not keep what it downloads.");
@@ -310,7 +328,7 @@ public sealed class HubModelProvider : IAiModelProvider
             {
                 // The bytes come from the source's own list, which every ICachingModelSource has; reported from here alone, so never two writes at once.
                 while (await Task.WhenAny(opening, Task.Delay(250, CancellationToken.None)).ConfigureAwait(false) != opening)
-                    foreach (var d in caching.ActiveDownloads)
+                    foreach (var d in Active(caching))
                         if (d.Key == part) await report(new(digest, before + d.BytesReceived, part == key && d.TotalBytes > 0 ? before + d.TotalBytes : opt.ApproxSizeBytes)).ConfigureAwait(false);
             }
             catch
@@ -332,7 +350,7 @@ public sealed class HubModelProvider : IAiModelProvider
         if (Find(name) is not { } opt) return false;
         if (_source is not ICachingModelSource caching) throw new NotSupportedException($"{_source.GetType().Name} does not keep what it downloads.");
         var keys = KeysOf(opt, caching);
-        if (caching.ActiveDownloads.Any(d => keys.Contains(d.Key))) throw new InvalidOperationException($"'{opt.Name}' is being downloaded right now.");
+        if (Active(caching).Any(d => keys.Contains(d.Key))) throw new InvalidOperationException($"'{opt.Name}' is being downloaded right now.");
         bool here = false;
         foreach (var key in keys)
             here |= caching.Store is IResumableModelStore resumable
@@ -410,7 +428,7 @@ public sealed class HubModelProvider : IAiModelProvider
             {
                 Info = new AiModelInfo(opt.Name, opt.ApproxSizeBytes > 0 ? opt.ApproxSizeBytes : stream.Length,
                     string.IsNullOrEmpty(gguf.Architecture) ? "gguf" : gguf.Architecture,
-                    OllamaCacheModelProvider.QuantOf(opt.File), gguf.ContextLength,
+                    OllamaCacheModelProvider.QuantOf(opt.IsOllama ? opt.Name : opt.File), gguf.ContextLength,
                     can),
                 Gguf = gguf,
                 Session = gen.Engine == GgufEngine.Generator ? gen.Session : null,
@@ -434,9 +452,11 @@ public sealed class HubModelProvider : IAiModelProvider
         ? _source is HubModelSource hub
             ? await hub.OpenOllamaAsync(opt.OllamaModel!, opt.OllamaTag!, "model", cancellationToken: ct)
                 .ConfigureAwait(false)
+            : Ollama is { } registry && _source is ICachingModelSource { Store: IResumableModelStore store } caching
+            ? await registry.OpenAsync(opt.OllamaModel!, opt.OllamaTag!, store, StoreKey(opt, caching), ct).ConfigureAwait(false)
             : throw new NotSupportedException(
                 $"'{opt.Name}' comes from the ollama registry, which this model source does not serve " +
-                $"({_source.GetType().Name}). Use HubModelSource, or configure the model by its " +
+                $"({_source.GetType().Name}). Use HubModelSource, set {nameof(Ollama)}, or configure the model by its " +
                 "HuggingFace repo/file coordinates instead.")
         // Several files are read as one stream. Such a model is large, and one with experts goes on reading them while it answers, so the browser has to have stored them.
         : opt.Parts.Count > 1 && _source is HubModelSource keeper ? await keeper.OpenGgufAsync(opt.Repo, opt.File, null, mustStore: true, ct).ConfigureAwait(false)
@@ -451,6 +471,8 @@ public sealed class HubModelProvider : IAiModelProvider
         if (models.FirstOrDefault(m => string.Equals(m.Name, name, StringComparison.OrdinalIgnoreCase)) is { } exact) return exact;
         // "all-minilm:latest" is "all-minilm", as with Ollama
         if (name.EndsWith(":latest", StringComparison.OrdinalIgnoreCase)) return Find(name[..^":latest".Length]);
+        // and "gemma4" is "gemma4:latest"
+        if (models.FirstOrDefault(m => m.IsOllama && string.Equals(m.Name, name + ":latest", StringComparison.OrdinalIgnoreCase)) is { } latest) return latest;
         // "hf.co/owner/repo" and "huggingface.co/owner/repo:Q4_K_M" mean what a pull of that name brought here
         if (HuggingFaceModels.Split(name) is not (var repo, var tag)) return null;
         return models.FirstOrDefault(m => string.Equals(m.Repo, repo, StringComparison.OrdinalIgnoreCase) && (tag == null || HuggingFaceModels.Means(tag, m.Name, m.File)));

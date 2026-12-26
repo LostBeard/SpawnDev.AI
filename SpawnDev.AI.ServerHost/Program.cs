@@ -133,6 +133,13 @@ if (args.Length > 0 && args[0] == "hugging-face-test")
     return;
 }
 
+// Gate: `ollama-registry-test` - models by their names at Ollama: names, headers, pulls that break off, damaged files (OllamaRegistryChecks.cs). Network, about 6 MB, no GPU.
+if (args.Length > 0 && args[0] == "ollama-registry-test")
+{
+    Environment.ExitCode = await OllamaRegistryChecks.RunAsync();
+    return;
+}
+
 // Gate: `local-models-test [cpu|cuda|opencl] [path of ollama.exe]` - models that Ollama, LM Studio and Hugging Face keep on this computer (LocalModelChecks.cs).
 if (args.Length > 0 && args[0] == "local-models-test")
 {
