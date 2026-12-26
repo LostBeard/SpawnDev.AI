@@ -72,7 +72,13 @@ public static partial class LocalModels
     }
 
     /// <summary>Not the part of a vision model that reads pictures, and not one of several files of a model.</summary>
-    internal static bool IsWholeModel(string fileName) => !fileName.Contains("mmproj", StringComparison.OrdinalIgnoreCase) && !PartOfSeveral().IsMatch(fileName);
+    internal static bool IsWholeModel(string fileName) => !IsForPictures(fileName) && !PartOfSeveral().IsMatch(fileName);
+
+    /// <summary>The part of a vision model that reads pictures, in a file of its own.</summary>
+    internal static bool IsForPictures(string fileName) => fileName.Contains("mmproj", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>What a file is called, without its folder, its ending and its place among several files of the same model.</summary>
+    internal static string NameOf(string file) => PartOfSeveral().Replace(System.IO.Path.GetFileNameWithoutExtension(file), "");
 
     internal static string? QuantizationOf(string fileName) => Quantization().Match(fileName) is { Success: true } q ? q.Value.ToUpperInvariant() : null;
 
