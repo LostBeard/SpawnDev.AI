@@ -75,11 +75,11 @@ public sealed partial class OllamaRegistry(HttpClient http)
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new TimeoutException($"{Source.Name} did not answer for {StallTimeout.TotalSeconds:F0} s."); }
     }
 
-    /// <summary>The complete header of a model, without a download: a few megabytes, nearly all of it the vocabulary. <see cref="GgufSupport.Of"/> says from it whether the engine runs the model.</summary>
+    /// <summary>The complete header of a model, without a download: a few megabytes, nearly all of it the vocabulary. <see cref="GgufSupport.Of"/> says from it whether the engine runs the model. An <see cref="InvalidDataException"/> when it is no GGUF file.</summary>
     public async Task<GGUFModel> HeaderAsync(OllamaFile file, CancellationToken ct = default)
     {
         await using var start = new BufferedStream(new HttpRangeStream(http, UrlOf(file).AbsoluteUri, file.SizeBytes), 1 << 20); // the header is read number by number, and each read would be a request
-        return await GGUFParser.ParseHeaderAsync(start, ct).ConfigureAwait(false);
+        return await HuggingFaceModels.HeaderOfAsync(start, file.Name, ct).ConfigureAwait(false);
     }
 
     /// <summary>The file of a model from the store, after a download when it is not there or not complete. When it is there, nobody is asked.</summary>

@@ -39,7 +39,7 @@ static class OllamaRegistryChecks
         {
             using var plain = new HttpClient();
             var toy = await plain.GetByteArrayAsync("https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K.gguf");
-            var host = new Host { Files = { ["library/toy:1b"] = toy, ["library/toy:latest"] = toy, ["library/apple:latest"] = null } };
+            var host = new Host { Files = { ["library/toy:1b"] = toy, ["library/toy:latest"] = toy, ["library/apple:latest"] = null, ["library/page:latest"] = Encoding.ASCII.GetBytes("<html>no model at all, whatever the registry says</html>"), ["library/short:latest"] = toy[..1000] } };
             using var web = new HttpClient(host);
             var store = new FileModelStore(folder);
             HubModelProvider Provider(OllamaRegistry? registry = null) => new(new HttpClientModelSource(web, store), web, [new("ours", "a/b", "ours.gguf", 1000)]) { Ollama = registry ?? new(web) { RetryDelay = TimeSpan.FromMilliseconds(20), StallTimeout = TimeSpan.FromSeconds(1) } };
@@ -50,6 +50,13 @@ static class OllamaRegistryChecks
             async Task<string> PullAsync(string name, CancellationToken ct = default) { told.Clear(); try { await provider.PullAsync(name, p => { told.Add(p); return Task.CompletedTask; }, ct); return ""; } catch (Exception ex) when (ex is not NullReferenceException) { return $"{ex.GetType().Name}: {ex.Message}"; } }
             async Task<bool> IsHereAsync(string name) => await provider.InstalledAsync(name) != null;
             string Entry(string tag) => Path.Combine(folder, $"ollama_toy_{tag}_model");
+
+            var headers = new OllamaRegistry(web);
+            foreach (var (name, what) in new[] { ("page", "no GGUF file"), ("short", "a GGUF file that ends in its header") })
+                try { await headers.HeaderAsync((await headers.FindAsync(name))!); Check(false, what); }
+                catch (Exception ex) { Check(ex is InvalidDataException && ex.Message.Contains($"{name}:latest"), $"{what} is told apart from a bad connection: {ex.GetType().Name} {ex.Message}"); }
+            Check((await headers.HeaderAsync((await headers.FindAsync("toy:1b"))!)).Architecture == "llama", "the header of the toy");
+            host.Asked.Clear();
 
             var off = new HubModelProvider(new HttpClientModelSource(web, store), web, []);
             try { await off.PullAsync("toy:1b", _ => Task.CompletedTask); Check(false, "off by default"); } catch (FileNotFoundException ex) { Check(host.Asked.Count == 0, $"off by default: {ex.Message}"); }
@@ -170,11 +177,11 @@ static class OllamaRegistryChecks
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(text, Encoding.UTF8, "application/json") });
             }
             if (Files.Values.FirstOrDefault(f => f != null && DigestOf(f) == last) is not { } blob) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
-            var rest = blob[(int)from..];
+            var rest = blob[(int)from..(int)Math.Min(blob.Length, (request.Headers.Range?.Ranges.Single().To ?? blob.Length) + 1)];
             if (Damages) rest[^500] ^= 1;
             Stream body = Breaks > 0 && (BreaksForEver ? from > 0 : false) ? new MemoryStream([]) : Breaks > 0 && Breaks < rest.Length ? new Broken(rest[..Breaks], () => Hangs) : new MemoryStream(rest);
-            var answer = new HttpResponseMessage(from > 0 ? HttpStatusCode.PartialContent : HttpStatusCode.OK) { Content = new StreamContent(body) };
-            if (from > 0) answer.Content.Headers.ContentRange = new ContentRangeHeaderValue(from, blob.Length - 1, blob.Length);
+            var answer = new HttpResponseMessage(request.Headers.Range != null ? HttpStatusCode.PartialContent : HttpStatusCode.OK) { Content = new StreamContent(body) };
+            if (request.Headers.Range != null) answer.Content.Headers.ContentRange = new ContentRangeHeaderValue(from, from + rest.Length - 1, blob.Length);
             return Task.FromResult(answer);
         }
     }

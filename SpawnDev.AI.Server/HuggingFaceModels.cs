@@ -177,7 +177,14 @@ public sealed class HuggingFaceModels(HttpClient http)
         await using var model = await GGUFSplitStream.OpenAsync(file, name => all.TryGetValue(name, out var f)
             ? Task.FromResult<Stream>(new BufferedStream(new HttpRangeStream(http, UrlOf(repo, name), f.Size), 1 << 20)) // the header is read number by number, and each read would be a request
             : throw new FileNotFoundException($"{repo} has no file {name}.")).ConfigureAwait(false);
-        return GgufSupport.Of(await GGUFParser.ParseHeaderAsync(model, ct).ConfigureAwait(false), model.Length);
+        return GgufSupport.Of(await HeaderOfAsync(model, file, ct).ConfigureAwait(false), model.Length);
+    }
+
+    /// <summary>The parser has several exceptions for a file that it cannot read. Here they are one, which no trouble with the connection throws.</summary>
+    internal static async Task<GGUFModel> HeaderOfAsync(Stream file, string name, CancellationToken ct)
+    {
+        try { return await GGUFParser.ParseHeaderAsync(file, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or EndOfStreamException or OverflowException) { throw new InvalidDataException($"'{name}' cannot be read as a GGUF file: {ex.Message}", ex); }
     }
 
     private string UrlOf(string repo, string file) => $"{BaseUrl}/{RepoPath(repo)}/resolve/main/{string.Join('/', file.Split('/').Select(Uri.EscapeDataString))}";
