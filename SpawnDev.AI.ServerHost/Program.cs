@@ -119,6 +119,13 @@ if (args.Length > 0 && args[0] == "thinking-test")
     return;
 }
 
+// Gate: `split-model-test` - a model in several files is listed, pulled, continued and deleted as one (SplitModelChecks.cs). No network, no GPU.
+if (args.Length > 0 && args[0] == "split-model-test")
+{
+    Environment.ExitCode = await SplitModelChecks.RunAsync();
+    return;
+}
+
 // Gate: `hugging-face-test` - search, files, names and pulls of GGUF models on Hugging Face (HuggingFaceChecks.cs). Network, about 3 MB, no GPU.
 if (args.Length > 0 && args[0] == "hugging-face-test")
 {

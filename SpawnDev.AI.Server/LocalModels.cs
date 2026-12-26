@@ -59,7 +59,7 @@ public static partial class LocalModels
         foreach (var path in Directory.EnumerateFiles(root, "*.gguf", all))
         {
             var file = System.IO.Path.GetFileNameWithoutExtension(path);
-            // Not models by themselves: the part of a vision model that reads pictures, and a model cut into several files (which the engine does not read).
+            // Not models by themselves: the part of a vision model that reads pictures, and one of several files of a model (they are read together only when this server fetched them itself).
             if (!IsWholeModel(file)) continue;
             FileInfo info;
             try { info = new FileInfo(path); if (info.LinkTarget != null) info = info.ResolveLinkTarget(true) as FileInfo ?? info; if (!info.Exists || info.Length == 0) continue; }
@@ -72,13 +72,20 @@ public static partial class LocalModels
     }
 
     /// <summary>Not the part of a vision model that reads pictures, and not one of several files of a model.</summary>
-    internal static bool IsWholeModel(string fileName) => !fileName.Contains("mmproj", StringComparison.OrdinalIgnoreCase) && !PartOfSeveral().IsMatch(fileName);
+    internal static bool IsWholeModel(string fileName) => !IsForPictures(fileName) && !PartOfSeveral().IsMatch(fileName);
+
+    /// <summary>The part of a vision model that reads pictures, in a file of its own.</summary>
+    internal static bool IsForPictures(string fileName) => fileName.Contains("mmproj", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>What a file is called, without its folder, its ending and its place among several files of the same model.</summary>
+    internal static string NameOf(string file) => PartOfSeveral().Replace(System.IO.Path.GetFileNameWithoutExtension(file), "");
 
     internal static string? QuantizationOf(string fileName) => Quantization().Match(fileName) is { Success: true } q ? q.Value.ToUpperInvariant() : null;
 
-    [GeneratedRegex(@"-\d{5}-of-\d{5}$")]
-    private static partial Regex PartOfSeveral();
-    [GeneratedRegex(@"(?<![A-Za-z0-9])(I?Q\d(_[A-Z0-9]+)*|BF16|F16|F32)(?![A-Za-z0-9])", RegexOptions.IgnoreCase | RegexOptions.RightToLeft)]
+    /// <summary>The place of a file among several of the same model, at the end of its name without the ending.</summary>
+    [GeneratedRegex(@"-(?<no>[0-9]{5})-of-(?<count>[0-9]{5})\z")]
+    internal static partial Regex PartOfSeveral();
+    [GeneratedRegex(@"(?<![A-Za-z0-9])(I?Q[0-9](_[A-Z0-9]+)*|BF16|F16|F32)(?![A-Za-z0-9])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.RightToLeft)]
     private static partial Regex Quantization();
 
     private static string? Variable(string name) => Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value : null;

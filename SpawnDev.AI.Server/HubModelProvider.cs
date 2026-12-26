@@ -12,10 +12,10 @@ namespace SpawnDev.AI.Server;
 /// </summary>
 /// <param name="Name">What clients ask for, e.g. <c>qwen3:1.7b-q8_0</c>.</param>
 /// <param name="Repo">Hugging Face repo id. Empty for an ollama-registry model.</param>
-/// <param name="File">File within the repo. Empty for an ollama-registry model.</param>
+/// <param name="File">File within the repo. Empty for an ollama-registry model. For a model cut into several files (<c>name-00001-of-00003.gguf</c>) the first of them: see <see cref="Parts"/>.</param>
 /// <param name="ApproxSizeBytes">
 /// Download size. NOT decoration - the UI shows it before asking the user to commit, so a wrong value
-/// here misinforms exactly the consent this is meant to obtain.
+/// here misinforms exactly the consent this is meant to obtain. Of all files together.
 /// </param>
 /// <param name="Description">One line the picker shows: what this model is good for, and its trade-off.</param>
 /// <param name="OllamaModel">Ollama registry model name (e.g. <c>gemma4</c>), or null for the HF path.</param>
@@ -49,7 +49,13 @@ public sealed record HubModelOption(string Name, string Repo, string File, long 
     /// </summary>
     public IReadOnlyList<string> MoreFiles { get; init; } = [];
 
-    internal IEnumerable<string> Others => Embedding is { } made ? MoreFiles.Append(made.TokenizerFile) : MoreFiles;
+    /// <summary>
+    /// The files that the model itself is in, in order: just <see cref="File"/>, unless that is one of several (llama.cpp's gguf-split, <c>name-00001-of-00003.gguf</c>). They are
+    /// downloaded one after another, each with a cache entry of its own, and read as one.
+    /// </summary>
+    public IReadOnlyList<string> Parts => IsOllama ? [] : GGUFSplitStream.PartNames(File);
+
+    internal IEnumerable<string> Others => (Embedding is { } made ? MoreFiles.Append(made.TokenizerFile) : MoreFiles).Concat(Parts.Where(p => p != File));
 
     /// <summary>True when this model comes from the ollama registry rather than Hugging Face.</summary>
     public bool IsOllama => !string.IsNullOrEmpty(OllamaModel);
@@ -181,21 +187,36 @@ public sealed class HubModelProvider : IAiModelProvider
         // local-file source) has nothing to report, and null already means "nothing has fetched it".
         if (_source is not ICachingModelSource caching) return null;
 
-        var key = StoreKey(opt, caching);
-
-        // In flight: the downloader knows exactly how far it is.
-        foreach (var d in caching.ActiveDownloads)
-            if (d.Key == key) return d.Fraction ?? 0d;
-
-        // Otherwise ask the store. A COMPLETE entry is 1.0; a partial reports its real fraction of the
-        // expected total; absent is null.
-        if (caching.Store is not IResumableModelStore resumable)
-            return await caching.Store.ExistsAsync(key, ct).ConfigureAwait(false) ? 1d : null;
-
-        var state = await resumable.GetStateAsync(key, ct).ConfigureAwait(false);
-        if (!state.Exists) return null;
-        if (state.Complete) return 1d;
-        return state.TotalBytes > 0 ? Math.Clamp((double)state.BytesWritten / state.TotalBytes, 0d, 1d) : 0d;
+        // All of its files count: a model whose second half is missing is half here, not here.
+        var keys = KeysOf(opt, caching);
+        long bytes = 0, total = 0;
+        bool any = false, complete = true;
+        foreach (var key in keys)
+        {
+            // In flight: the downloader knows exactly how far it is.
+            if (caching.ActiveDownloads.Where(d => d.Key == key).Select(d => (ActiveModelDownload?)d).FirstOrDefault() is { } download) // a struct: without the "?" there would always be one
+            {
+                (any, complete) = (true, false);
+                bytes += download.BytesReceived;
+                total += download.TotalBytes is > 0 and var expected ? expected : 0;
+            }
+            // Otherwise ask the store. A partial entry reports what it has of the expected total.
+            else if (caching.Store is IResumableModelStore resumable)
+            {
+                var state = await resumable.GetStateAsync(key, ct).ConfigureAwait(false);
+                any |= state.Exists;
+                complete &= state is { Exists: true, Complete: true };
+                if (!state.Exists) continue;
+                bytes += state.BytesWritten;
+                total += state.Complete ? state.BytesWritten : Math.Max(0, state.TotalBytes);
+            }
+            else if (await caching.Store.ExistsAsync(key, ct).ConfigureAwait(false)) any = true;
+            else complete = false;
+        }
+        if (!any) return null;
+        if (complete) return 1d;
+        if (keys.Count > 1) total = Math.Max(total, opt.ApproxSizeBytes); // of a file that was not begun nobody knows the size yet
+        return total > 0 ? Math.Clamp((double)bytes / total, 0d, 0.9999d) : 0d; // 1 is for "all of it is here"
     }
 
     /// <summary>
@@ -268,9 +289,18 @@ public sealed class HubModelProvider : IAiModelProvider
         await report(new(digest, 0, opt.ApproxSizeBytes)).ConfigureAwait(false);
         // The large file last: when that is complete, the model is.
         long before = 0;
-        foreach (var other in opt.Others) before += await FetchAsync(caching.CacheKey(opt.Repo, other), token => _source.OpenAsync(opt.Repo, other, token)).ConfigureAwait(false);
-        before += await FetchAsync(key, token => OpenModelAsync(opt, token)).ConfigureAwait(false);
+        foreach (var other in opt.Others) before += await FetchFileAsync(other).ConfigureAwait(false);
+        before += opt.IsOllama ? await FetchAsync(key, token => OpenModelAsync(opt, token)).ConfigureAwait(false) : await FetchFileAsync(opt.File).ConfigureAwait(false);
         await report(new(digest, before, before)).ConfigureAwait(false);
+
+        async Task<long> FetchFileAsync(string file)
+        {
+            try { return await FetchAsync(caching.CacheKey(opt.Repo, file), token => opt.Parts.Count > 1 && _source is HubModelSource keeper ? keeper.OpenAsync(opt.Repo, file, null, true, token) : _source.OpenAsync(opt.Repo, file, token)).ConfigureAwait(false); }
+            catch (Exception ex) when (opt.Parts.Count > 1 && ex is FileNotFoundException or HttpRequestException { StatusCode: System.Net.HttpStatusCode.NotFound })
+            {
+                throw new FileNotFoundException($"'{opt.Name}' is cut into {opt.Parts.Count} files, and one of them is not there: {file}", file, ex);
+            }
+        }
 
         async Task<long> FetchAsync(string part, Func<CancellationToken, Task<Stream>> open)
         {
@@ -408,7 +438,9 @@ public sealed class HubModelProvider : IAiModelProvider
                 $"'{opt.Name}' comes from the ollama registry, which this model source does not serve " +
                 $"({_source.GetType().Name}). Use HubModelSource, or configure the model by its " +
                 "HuggingFace repo/file coordinates instead.")
-        : await _source.OpenAsync(opt.Repo, opt.File, ct).ConfigureAwait(false);
+        // Several files are read as one stream. Such a model is large, and one with experts goes on reading them while it answers, so the browser has to have stored them.
+        : opt.Parts.Count > 1 && _source is HubModelSource keeper ? await keeper.OpenGgufAsync(opt.Repo, opt.File, null, mustStore: true, ct).ConfigureAwait(false)
+        : await _source.OpenGgufAsync(opt.Repo, opt.File, ct).ConfigureAwait(false);
 
     /// <summary>Which decoder a loaded model uses (see <see cref="OllamaCacheModelProvider.Engine"/>). Default <see cref="GgufEngine.Auto"/>.</summary>
     public GgufEngine Engine { get; set; } = GgufEngine.Auto;
@@ -421,7 +453,6 @@ public sealed class HubModelProvider : IAiModelProvider
         if (name.EndsWith(":latest", StringComparison.OrdinalIgnoreCase)) return Find(name[..^":latest".Length]);
         // "hf.co/owner/repo" and "huggingface.co/owner/repo:Q4_K_M" mean what a pull of that name brought here
         if (HuggingFaceModels.Split(name) is not (var repo, var tag)) return null;
-        return models.FirstOrDefault(m => string.Equals(m.Repo, repo, StringComparison.OrdinalIgnoreCase) && (tag == null || m.Name.EndsWith(":" + tag, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(Path.GetFileNameWithoutExtension(m.File), tag, StringComparison.OrdinalIgnoreCase) || string.Equals(LocalModels.QuantizationOf(Path.GetFileNameWithoutExtension(m.File)), tag, StringComparison.OrdinalIgnoreCase)));
+        return models.FirstOrDefault(m => string.Equals(m.Repo, repo, StringComparison.OrdinalIgnoreCase) && (tag == null || HuggingFaceModels.Means(tag, m.Name, m.File)));
     }
 }
