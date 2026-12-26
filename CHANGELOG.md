@@ -9,6 +9,8 @@ Notable changes per release. Stable from 1.1.0.
   - `HuggingFaceModels`: search, the files of a repository, the file a name means (`hf.co/owner/repo:Q4_K_M`, as with Ollama), and `StartOfAsync`: architecture, longest chat and
     cost of a chat from the first 128 KB of a file, before a download.
   - `HubModelProvider.HuggingFace` lets `/api/pull` fetch such names; `OnFound` tells the host, which can remember them, and `OnDeleted` when one's file is gone. Off by default. A question never looks there.
+  - `OllamaRegistry`: the same for the names of Ollama's registry (`llama3.2:1b`), on a server. With `HubModelProvider.Ollama` a pull of such a name downloads into the server's own store, goes on where it broke
+    off, and is compared with the registry's sha256. `HeaderAsync` reads what a model is before a download. Off by default. Gated by `ollama-registry-test`.
   - `HubModelProvider.Add` and `Remove` change the list while requests are answered. POST `/ai/models` (`AiApiRouter.AllowAddingModels`, on in `AiWorkerServer` only) does it for a page
     whose models run in a worker. The worker also takes `/api/pull` and `/api/delete` now: a page can download ahead of a chat.
 - Embeddings: `/api/embed`, `/api/embeddings` and `/v1/embeddings` with all-MiniLM-L6-v2 (`AiEmbeddingEngine`, `HubModelOption.Embedding`, `AiApiRouter.Embeddings`; off unless the host

@@ -61,7 +61,7 @@ public sealed record OllamaInstallableModel(string Name, long SizeBytes, string 
 /// </remarks>
 public sealed class OllamaModelInstaller
 {
-    private const string ManifestAccept = "application/vnd.docker.distribution.manifest.v2+json";
+    internal const string ManifestAccept = "application/vnd.docker.distribution.manifest.v2+json", ModelLayer = "application/vnd.ollama.image.model";
     private readonly HttpClient _http;
     private readonly string _root;
 
@@ -282,7 +282,7 @@ public sealed class OllamaModelInstaller
         return bytes;
     }
 
-    private static List<(string Digest, long Size, string Media)> ParseBlobs(byte[] manifest)
+    internal static List<(string Digest, long Size, string Media)> ParseBlobs(byte[] manifest)
     {
         using var doc = JsonDocument.Parse(manifest);
         var list = new List<(string, long, string)>();
@@ -294,7 +294,7 @@ public sealed class OllamaModelInstaller
         }
         if (doc.RootElement.TryGetProperty("config", out var config)) Add(config);
         foreach (var l in doc.RootElement.GetProperty("layers").EnumerateArray()) Add(l);
-        if (!list.Any(x => x.Item3 == "application/vnd.ollama.image.model")) throw new InvalidDataException("the manifest has no model layer");
+        if (!list.Any(x => x.Item3 == ModelLayer)) throw new InvalidDataException("the manifest has no model layer");
         return list;
     }
 
