@@ -453,7 +453,6 @@ public sealed class HubModelProvider : IAiModelProvider
         if (name.EndsWith(":latest", StringComparison.OrdinalIgnoreCase)) return Find(name[..^":latest".Length]);
         // "hf.co/owner/repo" and "huggingface.co/owner/repo:Q4_K_M" mean what a pull of that name brought here
         if (HuggingFaceModels.Split(name) is not (var repo, var tag)) return null;
-        return models.FirstOrDefault(m => string.Equals(m.Repo, repo, StringComparison.OrdinalIgnoreCase) && (tag == null || m.Name.EndsWith(":" + tag, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(LocalModels.NameOf(m.File), tag, StringComparison.OrdinalIgnoreCase) || string.Equals(LocalModels.QuantizationOf(Path.GetFileNameWithoutExtension(m.File)), tag, StringComparison.OrdinalIgnoreCase)));
+        return models.FirstOrDefault(m => string.Equals(m.Repo, repo, StringComparison.OrdinalIgnoreCase) && (tag == null || HuggingFaceModels.Means(tag, m.Name, m.File)));
     }
 }
