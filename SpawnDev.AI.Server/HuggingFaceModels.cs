@@ -1,7 +1,9 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using SpawnDev.ILGPU.ML.GGUF;
 using SpawnDev.ILGPU.ML.Hub;
 using SpawnDev.ILGPU.ML.Preprocessing;
@@ -33,7 +35,7 @@ public sealed record HubRepo(string Id, long Downloads, long Likes, string? Arch
 }
 
 /// <summary>One model of a repository: a file, or several files that belong together (<see cref="Parts"/>).</summary>
-/// <param name="Name">What clients ask for, as with Ollama: <c>hf.co/owner/repo:Q4_K_M</c>.</param>
+/// <param name="Name">What clients ask for, as with Ollama: <c>hf.co/owner/repo:Q4_K_M</c>. No other model of the repository has it, also when upper and lower case count as the same.</param>
 /// <param name="File">Of a model in several files the first one.</param>
 /// <param name="SizeBytes">Of all its files together.</param>
 /// <param name="Sha256">As the host publishes it. Null for a model in several files, which has one for each.</param>
@@ -70,7 +72,7 @@ public sealed class HuggingFaceModels(HttpClient http)
             {
                 KnownFormat = KnowsFormat(Text(gguf, "architecture"), Text(gguf, "chat_template")),
                 Quantizations = m.TryGetProperty("siblings", out var files) && files.ValueKind == JsonValueKind.Array
-                    ? [.. WholeModels([.. files.EnumerateArray().Select(f => Text(f, "rfilename")).OfType<string>()]).Select(parts => LocalModels.QuantizationOf(LocalModels.NameOf(parts[0])) ?? "").Distinct()] : [],
+                    ? [.. WholeModels(files.EnumerateArray().Select(f => Text(f, "rfilename")).OfType<string>()).Select(parts => LocalModels.QuantizationOf(LocalModels.NameOf(parts[0])) ?? "").Distinct()] : [],
             };
         }).Where(r => r.Id.Length > 0)];
     }
@@ -83,10 +85,61 @@ public sealed class HuggingFaceModels(HttpClient http)
         return ChatTemplates.DetectChatFormat(said) != ChatTemplates.ChatFormat.Unknown;
     }
 
-    /// <summary>The models among these files, each with all the files it is in. Not the parts of vision models that read pictures, and none of which a file is missing.</summary>
-    private static IEnumerable<string[]> WholeModels(HashSet<string> files) => files
-        .Where(f => f.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) && !LocalModels.IsForPictures(Path.GetFileNameWithoutExtension(f)))
-        .Select(f => (File: f, Parts: GGUFSplitStream.PartNames(f))).Where(m => m.Parts[0] == m.File && m.Parts.All(files.Contains)).Select(m => m.Parts);
+    /// <summary>
+    /// The models among these files, each with all the files it is in. Not the parts of vision models that read pictures, and none of which a file is missing. Of files whose names differ only in upper
+    /// and lower case it is the first: a store keeps them under one name on Windows and macOS, so each would overwrite the other (7 of 3,234 repositories have such pairs, 2026-12-25, the same model made twice).
+    /// </summary>
+    private static List<string[]> WholeModels(IEnumerable<string> files)
+    {
+        var all = files.Where(f => f.EndsWith(Ending, StringComparison.OrdinalIgnoreCase) && !LocalModels.IsForPictures(Path.GetFileNameWithoutExtension(f))).Order(StringComparer.Ordinal)
+            .Select(f => (File: f, Part: LocalModels.PartOfSeveral().Match(f[..^Ending.Length]))).ToList();
+        var there = all.Select(f => f.File).ToHashSet();
+        // Anyone can write "-of-99999" into a name: no more names are made up than there are files of that kind.
+        static string Whole((string File, Match Part) f) => $"{f.File[..f.Part.Index]}|{f.Part.Groups["count"].Value}|{f.File[^Ending.Length..]}";
+        var counted = all.Where(f => f.Part.Success).GroupBy(Whole).ToDictionary(g => g.Key, g => g.Count());
+        var (models, kept) = (new List<string[]>(), new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        foreach (var f in all)
+        {
+            string[] parts = [f.File];
+            if (f.Part.Success && int.Parse(f.Part.Groups["count"].ValueSpan, CultureInfo.InvariantCulture) is > 0 and var count)
+            {
+                if (f.Part.Groups["no"].ValueSpan is not "00001" || count > counted[Whole(f)]) continue;
+                parts = GGUFSplitStream.PartNames(f.File);
+                if (!parts.All(there.Contains)) continue;
+            }
+            if (kept.Add(f.File.Replace('/', '_'))) models.Add(parts); // as the store names it
+        }
+        return models;
+    }
+
+    private const string Ending = ".gguf";
+
+    /// <summary>
+    /// What tells a model from the others of its repository. The quantization, when no other has it or this is the only one in one piece that has it. Else the file's name, when no other has that. Else the
+    /// whole path: 549 of 3,234 repositories have a quantization twice, and 46 a file's name (2026-12-25).
+    /// </summary>
+    private static List<HubFile> Named(string repo, List<HubFile> files)
+    {
+        var first = files.Where(f => f.Quantization.Length > 0).GroupBy(f => f.Quantization, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.Count() == 1 ? g.First() : g.Count(f => f.Parts == 1) == 1 ? g.First(f => f.Parts == 1) : null).OfType<HubFile>().ToHashSet();
+        var taken = first.Select(f => f.Quantization).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var called = files.GroupBy(f => LocalModels.NameOf(f.File), StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+        return [.. files.Select(f => f with { Name = $"{Prefix}{repo}:{(first.Contains(f) ? f.Quantization : LocalModels.NameOf(f.File) is var name && called[name] == 1 && !taken.Contains(name) ? name : PathOf(f.File))}" })];
+    }
+
+    private static string PathOf(string file) => file.EndsWith(Ending, StringComparison.OrdinalIgnoreCase) ? file[..^Ending.Length] : file;
+
+    /// <summary>
+    /// Whether what stands after the colon means this file of the repository, for a host that knows only some of its files. It is the file's when nothing else in the repository can have it
+    /// (<see cref="Named"/>). Where the host gave the file a name of its own, nobody knows what else is there, and the quantization or the file's name is enough.
+    /// </summary>
+    internal static bool Means(string tag, string name, string file)
+    {
+        if (Same(PathOf(file), tag)) return true;
+        var (called, quantization) = (LocalModels.NameOf(file), LocalModels.QuantizationOf(LocalModels.NameOf(file)) ?? "");
+        if (Split(name) is not (_, { } its)) return Same(called, tag) || Same(quantization, tag);
+        return Same(its, tag) || (Same(its, quantization) && Same(called, tag));
+    }
 
     /// <summary>
     /// The models of a repository, the smallest first. A model cut into several files (<c>name-00001-of-00003.gguf</c>) is one entry, by its first file and with the size of all of them; when one
@@ -96,11 +149,9 @@ public sealed class HuggingFaceModels(HttpClient http)
     public async Task<IReadOnlyList<HubFile>> FilesAsync(string repo, CancellationToken ct = default)
     {
         var all = await TreeAsync(repo, ct).ConfigureAwait(false);
-        List<HubFile> files = [.. WholeModels([.. all.Keys]).Select(parts => new HubFile("", repo, parts[0], parts.Sum(p => all[p].Size), LocalModels.QuantizationOf(LocalModels.NameOf(parts[0])) ?? "",
+        List<HubFile> files = [.. WholeModels(all.Keys).Select(parts => new HubFile("", repo, parts[0], parts.Sum(p => all[p].Size), LocalModels.QuantizationOf(LocalModels.NameOf(parts[0])) ?? "",
             parts.Length == 1 ? all[parts[0]].Sha256 : null) { Parts = parts.Length })];
-        // Two files of the same quantization ("model-Q4_K_M.gguf" and "model-other-Q4_K_M.gguf"): then the file's name tells them apart, as Ollama allows it too
-        return [.. files.Select(f => f with { Name = $"{Prefix}{repo}:{(f.Quantization.Length > 0 && files.Count(o => o.Quantization == f.Quantization) == 1 ? f.Quantization : LocalModels.NameOf(f.File))}" })
-            .OrderBy(f => f.SizeBytes)];
+        return [.. Named(repo, files).OrderBy(f => f.SizeBytes)];
     }
 
     private async Task<Dictionary<string, (long Size, string? Sha256)>> TreeAsync(string repo, CancellationToken ct)
@@ -132,8 +183,8 @@ public sealed class HuggingFaceModels(HttpClient http)
     private string UrlOf(string repo, string file) => $"{BaseUrl}/{RepoPath(repo)}/resolve/main/{string.Join('/', file.Split('/').Select(Uri.EscapeDataString))}";
 
     /// <summary>
-    /// The file that a name means: <c>hf.co/owner/repo:Q4_K_M</c>, a file's name after the colon, or neither, which takes Q4_K_M or else the smallest from 4 bits on. Null when
-    /// the name is not one of these or the repository has no such file.
+    /// The file that a name means: <c>hf.co/owner/repo:Q4_K_M</c>, a file's name or path after the colon, or neither, which takes Q4_K_M or else the smallest from 4 bits on. What several have means the
+    /// one in one piece, or else the smallest. Null when the name is not one of these or the repository has no such file.
     /// </summary>
     public async Task<HubFile?> FindAsync(string name, CancellationToken ct = default)
     {
@@ -141,10 +192,12 @@ public sealed class HuggingFaceModels(HttpClient http)
         IReadOnlyList<HubFile> files;
         try { files = await FilesAsync(repo, ct).ConfigureAwait(false); }
         catch (FileNotFoundException) { return null; }
+        if (tag != null && files.FirstOrDefault(f => Same(f.Name[(Prefix.Length + repo.Length + 1)..], tag)) is { } named) return named;
+        var whole = files.OrderBy(f => f.Parts > 1).ToList();
         if (tag == null)
-            return files.FirstOrDefault(f => f.Quantization == "Q4_K_M") ?? files.FirstOrDefault(f => f.Quantization.Length > 0 && !f.Quantization.TrimStart('I').StartsWith("Q1") && !f.Quantization.TrimStart('I').StartsWith("Q2")
+            return whole.Find(f => f.Quantization == "Q4_K_M") ?? files.FirstOrDefault(f => f.Quantization.Length > 0 && !f.Quantization.TrimStart('I').StartsWith("Q1") && !f.Quantization.TrimStart('I').StartsWith("Q2")
                 && !f.Quantization.TrimStart('I').StartsWith("Q3")) ?? files.FirstOrDefault();
-        return files.FirstOrDefault(f => Same(f.Name[(f.Name.LastIndexOf(':') + 1)..], tag)) ?? files.FirstOrDefault(f => Same(LocalModels.NameOf(f.File), tag)) ?? files.FirstOrDefault(f => Same(f.Quantization, tag));
+        return whole.Find(f => Same(PathOf(f.File), tag)) ?? whole.Find(f => Same(LocalModels.NameOf(f.File), tag)) ?? whole.Find(f => Same(f.Quantization, tag));
     }
 
     /// <summary>

@@ -19,13 +19,14 @@ static class SplitModelChecks
     {
         var failures = 0;
         void Check(bool ok, string what) { Console.WriteLine($"TEST: {what}|{(ok ? "PASS" : "FAIL")}"); if (!ok) failures++; }
+        await NamesAsync(Check);
         var host = new Host { [First] = Bytes(300_000, 1), [Second] = Bytes(200_000, 2), [Third] = Bytes(100_000, 3), ["toy-Q8_0.gguf"] = Bytes(50_000, 4), ["toy-F16-00001-of-00001.gguf"] = Bytes(60_000, 5),
             ["toy-Q5_K_M-00001-of-00002.gguf"] = Bytes(1000, 6), ["toy-Q6_K-00002-of-00002.gguf"] = Bytes(1000, 7), ["mmproj-toy-F16.gguf"] = Bytes(1000, 8), ["other-Q8_0-00001-of-00002.gguf"] = Bytes(40_000, 9), ["other-Q8_0-00002-of-00002.gguf"] = Bytes(41_000, 10) };
         using var web = new HttpClient(host);
         var hub = new HuggingFaceModels(web);
 
         var files = await hub.FilesAsync(Repo);
-        Check(files.Select(f => (f.Name, f.SizeBytes, f.Parts)).SequenceEqual([($"hf.co/{Repo}:toy-Q8_0", 50_000L, 1), ($"hf.co/{Repo}:F16", 60_000L, 1), ($"hf.co/{Repo}:other-Q8_0", 81_000L, 2), (Name, 600_000L, 3)]),
+        Check(files.Select(f => (f.Name, f.SizeBytes, f.Parts)).SequenceEqual([($"hf.co/{Repo}:Q8_0", 50_000L, 1), ($"hf.co/{Repo}:F16", 60_000L, 1), ($"hf.co/{Repo}:other-Q8_0", 81_000L, 2), (Name, 600_000L, 3)]),
             $"each model is told once, with the size of all its files, and one that is not complete not at all: {string.Join("; ", files.Select(f => $"{f.Name} {f.SizeBytes:N0} in {f.Parts}"))}");
         Check(files[^1].File == First && files[^1].Sha256 == null && files[0].Sha256 != null, "it goes by its first file");
         foreach (var (name, file) in new[] { (Name, First), ($"hf.co/{Repo}:toy-Q4_K_M", First), ($"hf.co/{Repo}", First), ($"hf.co/{Repo}:Q5_K_M", null) })
@@ -75,6 +76,63 @@ static class SplitModelChecks
         finally { Directory.Delete(folder, true); }
         Console.WriteLine(failures == 0 ? "split-model-test: all passed" : $"split-model-test: {failures} FAILED");
         return failures == 0 ? 0 : 1;
+    }
+
+    /// <summary>No two models of a repository have the same name, and each name leads back to its own file: on Hugging Face, and later among those that are here. All of these are cases from there.</summary>
+    static async Task NamesAsync(Action<bool, string> check)
+    {
+        const string Of = "hf.co/" + Repo + ":";
+        var host = new Host
+        {
+            // the same quantization in one piece and in two (Qwen2.5-Coder), the one in two is the smaller one
+            ["coder-q2_k.gguf"] = Bytes(9000, 1), ["coder-q2_k-00001-of-00002.gguf"] = Bytes(2000, 2), ["coder-q2_k-00002-of-00002.gguf"] = Bytes(2500, 3),
+            // the same files in two folders, and they are two models (Huihui-Qwen3.8)
+            ["UD-Q4_K_XL/flash-UD-Q4_K_XL-00001-of-00002.gguf"] = Bytes(3000, 4), ["UD-Q4_K_XL/flash-UD-Q4_K_XL-00002-of-00002.gguf"] = Bytes(3100, 5),
+            ["UD-Q4_K_XL-V2/flash-UD-Q4_K_XL-00001-of-00002.gguf"] = Bytes(3200, 6), ["UD-Q4_K_XL-V2/flash-UD-Q4_K_XL-00002-of-00002.gguf"] = Bytes(3300, 7),
+            // names that only upper and lower case tell apart (mradermacher)
+            ["Toy.Q6_K.gguf"] = Bytes(4000, 8), ["toy.Q6_K.gguf"] = Bytes(4032, 9),
+            // two in one piece, with names of their own
+            ["toy-Q8_0.gguf"] = Bytes(5000, 10), ["other-Q8_0.gguf"] = Bytes(5100, 11),
+            // digits of another script, and a number that would make 99,999 names
+            ["x-\u0660\u0660\u0660\u0660\u0661-of-\u0660\u0660\u0660\u0660\u0662.gguf"] = Bytes(100, 12), ["many-00001-of-99999.gguf"] = Bytes(100, 13),
+        };
+        using var web = new HttpClient(host);
+        var hub = new HuggingFaceModels(web);
+        IReadOnlyList<HubRepo> listed = [];
+        try { listed = await hub.SearchAsync("cut"); } catch (FormatException ex) { Console.WriteLine(ex.Message); }
+        check(listed is [{ Quantizations: var formats }] && formats.Order().SequenceEqual(["", "Q2_K", "Q4_K_XL", "Q6_K", "Q8_0"]), $"a strange file name does not end a search: {string.Join(", ", listed.SelectMany(r => r.Quantizations))}");
+
+        var files = await hub.FilesAsync(Repo);
+        var names = files.ToDictionary(f => f.File, f => f.Name[Of.Length..]);
+        Console.WriteLine(string.Join("\n", names.Select(n => $"  {n.Value} is {n.Key}")));
+        check(files.Select(f => f.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() == files.Count && files.Count == 8, $"every model has a name of its own: {files.Count}");
+        check(names["coder-q2_k.gguf"] == "Q2_K" && names["coder-q2_k-00001-of-00002.gguf"] == "coder-q2_k-00001-of-00002", "the quantization is the one's in one piece, the other goes by its path");
+        check(names["UD-Q4_K_XL/flash-UD-Q4_K_XL-00001-of-00002.gguf"] == "UD-Q4_K_XL/flash-UD-Q4_K_XL-00001-of-00002" && names["UD-Q4_K_XL-V2/flash-UD-Q4_K_XL-00001-of-00002.gguf"] == "UD-Q4_K_XL-V2/flash-UD-Q4_K_XL-00001-of-00002",
+            "the same file name in two folders: both go by their path");
+        check(names.GetValueOrDefault("Toy.Q6_K.gguf") == "Q6_K" && !names.ContainsKey("toy.Q6_K.gguf"), "of two that would overwrite each other in a store there is one");
+        check(names["toy-Q8_0.gguf"] == "toy-Q8_0" && names["other-Q8_0.gguf"] == "other-Q8_0", "two in one piece go by their file names");
+
+        var astray = new List<string>();
+        foreach (var f in files) foreach (var name in new[] { f.Name, f.Name.ToUpperInvariant().Replace("HF.CO/SOMEONE/CUT", "hf.co/" + Repo), f.Name + ".gguf" })
+            if ((await hub.FindAsync(name))?.File != f.File) astray.Add(name);
+        check(astray.Count == 0, $"each name leads to its own file{(astray.Count == 0 ? "" : ", but not " + string.Join(", ", astray))}");
+        check((await hub.FindAsync(Of + "coder-q2_k"))?.File == "coder-q2_k.gguf" && (await hub.FindAsync(Of + "Q4_K_XL"))?.File == "UD-Q4_K_XL/flash-UD-Q4_K_XL-00001-of-00002.gguf", "what several have is the one in one piece, or else the smallest");
+
+        var folder = Directory.CreateTempSubdirectory("split-model-test").FullName;
+        try
+        {
+            var provider = new HubModelProvider(new HttpClientModelSource(web, new FileModelStore(folder)), web, []) { HuggingFace = hub };
+            // Only the one in two is here. The name of the one in one piece must not mean it.
+            await provider.PullAsync(Of + "coder-q2_k-00001-of-00002", _ => Task.CompletedTask);
+            check(await provider.ResolveAsync(Of + "Q2_K") == null && await provider.ResolveAsync(Of + "coder-q2_k") == null && await provider.ResolveAsync(Of + "coder-q2_k-00001-of-00002.gguf") == Of + "coder-q2_k-00001-of-00002",
+                $"one that is here does not answer to the name of another: {await provider.ResolveAsync(Of + "Q2_K") ?? "nothing"}");
+            foreach (var f in files.Where(f => f.Quantization.Length > 0)) await provider.PullAsync(f.Name, _ => Task.CompletedTask);
+            astray.Clear();
+            foreach (var f in files.Where(f => f.Quantization.Length > 0)) if (await provider.ResolveAsync(f.Name) != f.Name || (await provider.InstalledAsync(f.Name))?.SizeBytes != f.SizeBytes) astray.Add(f.Name);
+            check(provider.Models.Count == 7 && astray.Count == 0, $"all are here side by side, each with its own size: {provider.Models.Count}{(astray.Count == 0 ? "" : ", but not " + string.Join(", ", astray))}");
+            check(await provider.ResolveAsync("huggingface.co/someone/cut:coder-Q2_K") == Of + "Q2_K", "a file's name still finds the one that has the quantization");
+        }
+        finally { Directory.Delete(folder, true); }
     }
 
     /// <summary>A real model of 1 MB, cut in two here, answers with the same words as in one piece.</summary>
