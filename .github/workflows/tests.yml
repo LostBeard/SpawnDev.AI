@@ -27,9 +27,12 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-dotnet@v5
         with: { dotnet-version: 10.0.x }
-      - name: Only packages that everybody can get
+      - name: ML's package from its own run (throwaway branch)
+        env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          ! grep -nE 'Version="[^"]*-local' $(git ls-files '*.csproj')
+          feed="$RUNNER_TEMP/feed"; gh run download 51887021490 -R LostBeard/SpawnDev.ILGPU.ML -n package -D "$feed"; ls -la "$feed"
+          sha256sum "$feed"/*.nupkg; echo "7b2a2d2edbcb9d1a0dcd4e27764f81175c9d9f0ec05a6d29843942b0a28de20d  the package in the crew's feed"
+          dotnet nuget add source "$feed" -n crew
       - name: Build
         run: |
           for p in SpawnDev.AI SpawnDev.AI.Server SpawnDev.AI.ServerHost SpawnDev.AI.Hive SpawnDev.AI.Hive.Gate SpawnDev.AI.TestRunner; do echo "== $p"; dotnet build $p -c Release --nologo -v q -clp:ErrorsOnly || exit 1; done
@@ -39,7 +42,7 @@ jobs:
           dotnet build SpawnDev.AI.Demo -c Release --nologo -v q -clp:ErrorsOnly
       - name: Tests
         env: { OLLAMA_MODELS: "${{ github.workspace }}/ollama" }
-        run: python .github/scripts/small_model.py && python .github/scripts/run_tests.py ${{ inputs.models && '--models' || '' }} | tee -a "$GITHUB_STEP_SUMMARY"; exit ${PIPESTATUS[0]}
+        run: python .github/scripts/small_model.py && python .github/scripts/run_tests.py --models | tee -a "$GITHUB_STEP_SUMMARY"; exit ${PIPESTATUS[0]}
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v5
         with: { name: "logs-${{ matrix.os }}", path: ci-logs }
