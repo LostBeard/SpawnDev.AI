@@ -2,6 +2,7 @@ using System.Text.Json;
 using SpawnDev.AI;
 using SpawnDev.AI.Server;
 using SpawnDev.ILGPU.ML;
+using SpawnDev.ILGPU.ML.GGUF;
 using SpawnDev.ILGPU.ML.Hub;
 
 /// <summary>Finding models on Hugging Face, asked for real: search, files, names as Ollama writes them, the start of a file, and a pull of a 1 MB model by such a name.</summary>
@@ -18,8 +19,10 @@ static class HuggingFaceChecks
         var hub = new HuggingFaceModels(web);
 
         var found = await hub.SearchAsync("smollm2 360m instruct", 10);
-        Check(found.Count is > 3 and <= 10 && found.Zip(found.Skip(1)).All(p => p.First.Downloads >= p.Second.Downloads) && found.Any(r => r is { Architecture: "llama", ContextLength: 8192, Parameters: > 300_000_000, Gated: false, Updated.Year: > 2023 }),
+        Check(found.Count is > 3 and <= 10 && found.Count(r => r.Quantizations.Contains("Q8_0")) > 1 && found.Zip(found.Skip(1)).All(p => p.First.Downloads >= p.Second.Downloads) && found.Any(r => r is { Architecture: "llama", ContextLength: 8192, Parameters: > 300_000_000, Gated: false, Updated.Year: > 2023 }),
             $"search: {string.Join("; ", found.Take(3))}");
+        var old = await hub.SearchAsync("TheBloke/Llama-2-7B-Chat-GGUF", 10); // from before files carried their chat format
+        Check(found.Single(r => r.Id == "bartowski/SmolLM2-360M-Instruct-GGUF").KnownFormat && !old.Single(r => r.Id == "TheBloke/Llama-2-7B-Chat-GGUF").KnownFormat, "a model whose chat format is not known is marked");
         Check((await hub.SearchAsync("no-such-model-has-ever-been-called-this-7f3a")).Count == 0, "nothing found is an empty list");
         var gated = await hub.SearchAsync("google gemma 3 qat q4_0 gguf", 20);
         Check(gated.Any(r => r.Gated) && gated.Any(r => !r.Gated), $"models that want an account are marked: {gated.Count(r => r.Gated)} of {gated.Count}");
@@ -28,7 +31,8 @@ static class HuggingFaceChecks
         Check(files.Count > 10 && files.Zip(files.Skip(1)).All(p => p.First.SizeBytes <= p.Second.SizeBytes) && files.All(f => f.Sha256?.Length == 64 && f.SizeBytes > 100_000_000)
             && files.Single(f => f.Quantization == "Q8_0") is { Name: "hf.co/bartowski/SmolLM2-360M-Instruct-GGUF:Q8_0", File: "SmolLM2-360M-Instruct-Q8_0.gguf" }, $"files: {string.Join(", ", files.Select(f => f.Quantization))}");
         var cut = await hub.FilesAsync("Qwen/Qwen2.5-7B-Instruct-GGUF");
-        Check(cut.Count > 0 && cut.All(f => !f.File.Contains("-of-")), $"without models cut into several files: {string.Join(", ", cut.Select(f => f.File))}");
+        Check(cut.Count(f => f.Parts > 1) > 3 && cut.All(f => f.File.Contains("-of-") == (f.Parts > 1) && (f.Parts == 1 || f.File.Contains("-00001-of-"))) && cut.DistinctBy(f => f.Name).Count() == cut.Count,
+            $"a model cut into several files is one of them: {string.Join(", ", cut.Select(f => $"{f.Name[(f.Name.LastIndexOf(':') + 1)..]} {f.SizeBytes / 1e9:F1} GB in {f.Parts}"))}");
         async Task<string> Refused(string repo) { try { await hub.FilesAsync(repo); return "not refused"; } catch (Exception ex) when (ex is FileNotFoundException or ArgumentException) { return ex.Message; } }
         Check((await Refused("nobody-7f3a/nothing")).Contains("no such repository") && (await Refused("../../secrets")).Contains("is not a repository"), "a repository that is not there");
 
@@ -43,6 +47,17 @@ static class HuggingFaceChecks
             var start = await hub.StartOfAsync(repo, file);
             Check(start != null && ModelRegistry.EstimateKvBytes(start, 1) == cache && start.ContextLength == chat, $"the start of {file}: {start?.Architecture}, {(start == null ? 0 : ModelRegistry.EstimateKvBytes(start, 1))} bytes per token, {start?.ContextLength} tokens");
         }
+
+        // Of a file in one piece, of one in several, and of a kind that is no chat model
+        foreach (var (repo, file, kind, standing) in new[] { ("ggml-org/models", "tinyllamas/stories260K.gguf", "llama", GgufStanding.Checked), ("Qwen/Qwen2.5-7B-Instruct-GGUF", cut.Last(f => f.Parts > 1).File, "qwen2", GgufStanding.Checked),
+            ("nomic-ai/nomic-embed-text-v1.5-GGUF", "nomic-embed-text-v1.5.Q4_0.gguf", "nomic-bert", GgufStanding.NotSupported) })
+        {
+            counter.Asked.Clear();
+            var support = await hub.SupportAsync(repo, file);
+            Check(support.Kind == kind && support.Standing == standing && support.Runs == (standing != GgufStanding.NotSupported) && counter.Asked.Count < 40, $"{file}: {support.Text} Its chats: {support.Chat}. {counter.Asked.Count} requests");
+        }
+        try { await hub.SupportAsync("ggml-org/models", "tinyllamas/not-there.gguf"); Check(false, "a file that is not there"); }
+        catch (FileNotFoundException ex) { Check(ex.Message.Contains("not-there"), $"a file that is not there: {ex.Message}"); }
 
         var folder = Directory.CreateTempSubdirectory("hugging-face-test").FullName;
         var store = new FileModelStore(folder);
@@ -69,6 +84,7 @@ static class HuggingFaceChecks
         var bytes = File.ReadAllBytes(Directory.GetFiles(folder).Single(f => new FileInfo(f).Length == 1_185_376));
         var lengths = Enumerable.Range(0, 20_000).Select(n => HuggingFaceModels.ReadStart(bytes.AsSpan(0, n))).Select(m => m == null ? -1 : ModelRegistry.EstimateKvBytes(m, 1)).ToList();
         Check(lengths[0] == -1 && lengths[^1] == 640, $"cut off anywhere, the start of a file is read or refused, never an error: {lengths.Count(l => l < 0)} times nothing, {lengths.Count(l => l == 640)} times 640");
+        await SplitModelChecks.AnswersAsTheWholeAsync(bytes, Check);
         // A header of nothing but lists, each in the one before: 10,000 levels in 120 KB
         var nested = new byte[24 + 8 + 1 + 4 + 12 * 10_000];
         "GGUF"u8.CopyTo(nested); nested[4] = 3; nested[16] = 1; nested[24] = 1; nested[32] = (byte)'x'; nested[33] = 9;

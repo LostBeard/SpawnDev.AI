@@ -4,7 +4,7 @@ import concurrent.futures as cf, os, pathlib, re, subprocess, sys, time
 
 LOGS = pathlib.Path("ci-logs"); LOGS.mkdir(exist_ok=True); (LOGS / "pictures").mkdir(exist_ok=True)
 HOST, GATE, EXE = "SpawnDev.AI.ServerHost", "SpawnDev.AI.Hive.Gate", ".exe" if os.name == "nt" else ""
-QUICK = [(HOST, "install-test"), (HOST, "hive-unit"), (HOST, "hive-transport-unit"), (HOST, "resume-unit"), (HOST, "hugging-face-test"), (HOST, "picture-test toy cpu"),
+QUICK = [(HOST, "install-test"), (HOST, "hive-unit"), (HOST, "hive-transport-unit"), (HOST, "resume-unit"), (HOST, "split-model-test"), (HOST, "hugging-face-test"), (HOST, "picture-test toy cpu"),
          (HOST, "picture-test files"), (GATE, "hive-swarm-unit"), (GATE, "hive-failover-unit"), (GATE, "hive-m2-unit"), (GATE, "hive-browser-unit")]
 MODELS = [(HOST, "embedding-test cpu"), (HOST, "speech-pull-test cpu")]
 

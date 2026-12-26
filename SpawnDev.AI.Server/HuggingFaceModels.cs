@@ -3,6 +3,8 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using SpawnDev.ILGPU.ML.GGUF;
+using SpawnDev.ILGPU.ML.Hub;
+using SpawnDev.ILGPU.ML.Preprocessing;
 
 namespace SpawnDev.AI.Server;
 
@@ -15,12 +17,31 @@ namespace SpawnDev.AI.Server;
 /// <param name="Task">What Hugging Face files it under ("text-generation").</param>
 /// <param name="Thinks">Whether it can reason before it answers, by its chat template.</param>
 /// <param name="Tools">Whether it was trained to call tools, by its chat template.</param>
-public sealed record HubRepo(string Id, long Downloads, long Likes, string? Architecture, long ContextLength, long Parameters, bool Gated, string? Task, DateTime? Updated, bool Thinks = false, bool Tools = false);
+public sealed record HubRepo(string Id, long Downloads, long Likes, string? Architecture, long ContextLength, long Parameters, bool Gated, string? Task, DateTime? Updated, bool Thinks = false, bool Tools = false)
+{
+    /// <summary>
+    /// The quantizations it comes in, each once, by the names of its files: a host can tell whether it reads any of them before it asks for the files (<see cref="HuggingFaceModels.FilesAsync"/>).
+    /// "" for a file whose name does not say.
+    /// </summary>
+    public IReadOnlyList<string> Quantizations { get; init; } = [];
 
-/// <summary>One model file of a repository.</summary>
+    /// <summary>
+    /// The engine writes a chat the way this model has learned it. False: it does not know that format, or Hugging Face does not tell which it is. Then the model gets ChatML, and one that has never seen
+    /// it can answer worse and write signs of it into its answers.
+    /// </summary>
+    public bool KnownFormat { get; init; } = true;
+}
+
+/// <summary>One model of a repository: a file, or several files that belong together (<see cref="Parts"/>).</summary>
 /// <param name="Name">What clients ask for, as with Ollama: <c>hf.co/owner/repo:Q4_K_M</c>.</param>
-/// <param name="Sha256">As the host publishes it.</param>
-public sealed record HubFile(string Name, string Repo, string File, long SizeBytes, string Quantization, string? Sha256);
+/// <param name="File">Of a model in several files the first one.</param>
+/// <param name="SizeBytes">Of all its files together.</param>
+/// <param name="Sha256">As the host publishes it. Null for a model in several files, which has one for each.</param>
+public sealed record HubFile(string Name, string Repo, string File, long SizeBytes, string Quantization, string? Sha256)
+{
+    /// <summary>How many files it is in: more than one after llama.cpp's gguf-split.</summary>
+    public int Parts { get; init; } = 1;
+}
 
 /// <summary>
 /// Finds GGUF models on Hugging Face: search, the files of a repository, and what the start of a file says about the model, all without downloading one. In a browser too.
@@ -37,7 +58,7 @@ public sealed class HuggingFaceModels(HttpClient http)
     /// <summary>Repositories with GGUF files that match the words, the most downloaded first.</summary>
     public async Task<IReadOnlyList<HubRepo>> SearchAsync(string words, int most = 20, CancellationToken ct = default)
     {
-        string[] fields = ["gguf", "downloads", "likes", "gated", "pipeline_tag", "lastModified"];
+        string[] fields = ["gguf", "downloads", "likes", "gated", "pipeline_tag", "lastModified", "siblings"];
         using var answer = await GetAsync($"api/models?search={Uri.EscapeDataString(words.Trim())}&filter=gguf&sort=downloads&direction=-1&limit={most}{string.Concat(fields.Select(f => "&expand[]=" + f))}", ct).ConfigureAwait(false);
         return [.. answer.RootElement.EnumerateArray().Select(m =>
         {
@@ -45,30 +66,70 @@ public sealed class HuggingFaceModels(HttpClient http)
             return new HubRepo(Text(m, "id") ?? "", Number(m, "downloads"), Number(m, "likes"), Text(gguf, "architecture"), Number(gguf, "context_length"), Number(gguf, "total"),
                 m.TryGetProperty("gated", out var gated) && gated.ValueKind is not (JsonValueKind.False or JsonValueKind.Null), // false, "auto" or "manual"
                 Text(m, "pipeline_tag"), Text(m, "lastModified") is { } date && DateTime.TryParse(date, null, System.Globalization.DateTimeStyles.AdjustToUniversal, out var updated) ? updated : null,
-                GgufFiles.CanThink(Text(gguf, "chat_template")), GgufFiles.KnowsTools(Text(gguf, "chat_template")));
+                GgufFiles.CanThink(Text(gguf, "chat_template")), GgufFiles.KnowsTools(Text(gguf, "chat_template")))
+            {
+                KnownFormat = KnowsFormat(Text(gguf, "architecture"), Text(gguf, "chat_template")),
+                Quantizations = m.TryGetProperty("siblings", out var files) && files.ValueKind == JsonValueKind.Array
+                    ? [.. WholeModels([.. files.EnumerateArray().Select(f => Text(f, "rfilename")).OfType<string>()]).Select(parts => LocalModels.QuantizationOf(LocalModels.NameOf(parts[0])) ?? "").Distinct()] : [],
+            };
         }).Where(r => r.Id.Length > 0)];
     }
 
+    private static bool KnowsFormat(string? architecture, string? template)
+    {
+        var said = new GGUFModel();
+        if (architecture != null) said.Metadata["general.architecture"] = architecture;
+        if (template != null) said.Metadata["tokenizer.chat_template"] = template;
+        return ChatTemplates.DetectChatFormat(said) != ChatTemplates.ChatFormat.Unknown;
+    }
+
+    /// <summary>The models among these files, each with all the files it is in. Not the parts of vision models that read pictures, and none of which a file is missing.</summary>
+    private static IEnumerable<string[]> WholeModels(HashSet<string> files) => files
+        .Where(f => f.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) && !LocalModels.IsForPictures(Path.GetFileNameWithoutExtension(f)))
+        .Select(f => (File: f, Parts: GGUFSplitStream.PartNames(f))).Where(m => m.Parts[0] == m.File && m.Parts.All(files.Contains)).Select(m => m.Parts);
+
     /// <summary>
-    /// The models of a repository, the smallest first. Not among them: the parts of vision models that read pictures, and models cut into several files. Throws a
+    /// The models of a repository, the smallest first. A model cut into several files (<c>name-00001-of-00003.gguf</c>) is one entry, by its first file and with the size of all of them; when one
+    /// of its files is not there, it is left out. Not among them either: the parts of vision models that read pictures. Throws a
     /// <see cref="FileNotFoundException"/> when there is no such repository, or it is not open to everyone.
     /// </summary>
     public async Task<IReadOnlyList<HubFile>> FilesAsync(string repo, CancellationToken ct = default)
     {
-        using var answer = await GetAsync($"api/models/{RepoPath(repo)}/tree/main?recursive=true", ct).ConfigureAwait(false);
-        List<HubFile> files = [];
-        foreach (var f in answer.RootElement.EnumerateArray())
-        {
-            if (Text(f, "path") is not { } path || !path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)) continue;
-            var name = Path.GetFileNameWithoutExtension(path);
-            if (!LocalModels.IsWholeModel(name)) continue;
-            var lfs = f.TryGetProperty("lfs", out var l) && l.ValueKind == JsonValueKind.Object ? l : default;
-            files.Add(new HubFile("", repo, path, Number(f, "size"), LocalModels.QuantizationOf(name) ?? "", Text(lfs, "oid")));
-        }
+        var all = await TreeAsync(repo, ct).ConfigureAwait(false);
+        List<HubFile> files = [.. WholeModels([.. all.Keys]).Select(parts => new HubFile("", repo, parts[0], parts.Sum(p => all[p].Size), LocalModels.QuantizationOf(LocalModels.NameOf(parts[0])) ?? "",
+            parts.Length == 1 ? all[parts[0]].Sha256 : null) { Parts = parts.Length })];
         // Two files of the same quantization ("model-Q4_K_M.gguf" and "model-other-Q4_K_M.gguf"): then the file's name tells them apart, as Ollama allows it too
-        return [.. files.Select(f => f with { Name = $"{Prefix}{repo}:{(f.Quantization.Length > 0 && files.Count(o => o.Quantization == f.Quantization) == 1 ? f.Quantization : Path.GetFileNameWithoutExtension(f.File))}" })
+        return [.. files.Select(f => f with { Name = $"{Prefix}{repo}:{(f.Quantization.Length > 0 && files.Count(o => o.Quantization == f.Quantization) == 1 ? f.Quantization : LocalModels.NameOf(f.File))}" })
             .OrderBy(f => f.SizeBytes)];
     }
+
+    private async Task<Dictionary<string, (long Size, string? Sha256)>> TreeAsync(string repo, CancellationToken ct)
+    {
+        using var answer = await GetAsync($"api/models/{RepoPath(repo)}/tree/main?recursive=true", ct).ConfigureAwait(false);
+        var all = new Dictionary<string, (long Size, string? Sha256)>();
+        foreach (var f in answer.RootElement.EnumerateArray())
+        {
+            if (Text(f, "path") is { } path) all[path] = (Number(f, "size"), Text(f.TryGetProperty("lfs", out var l) && l.ValueKind == JsonValueKind.Object ? l : default, "oid"));
+        }
+        return all;
+    }
+
+    /// <summary>
+    /// Whether the engine runs a model, and what is missing if not, before it is downloaded. It reads the complete header, of a model in several files that of each: a few megabytes, nearly all of it the
+    /// vocabulary. A few numbers for a list are cheaper with <see cref="StartOfAsync"/>. Throws a <see cref="FileNotFoundException"/> when a file of the model is not there, and an
+    /// <see cref="InvalidDataException"/> when it is no GGUF file.
+    /// </summary>
+    /// <param name="file">Of a model in several files any of them.</param>
+    public async Task<GgufSupport> SupportAsync(string repo, string file, CancellationToken ct = default)
+    {
+        var all = await TreeAsync(repo, ct).ConfigureAwait(false);
+        await using var model = await GGUFSplitStream.OpenAsync(file, name => all.TryGetValue(name, out var f)
+            ? Task.FromResult<Stream>(new BufferedStream(new HttpRangeStream(http, UrlOf(repo, name), f.Size), 1 << 20)) // the header is read number by number, and each read would be a request
+            : throw new FileNotFoundException($"{repo} has no file {name}.")).ConfigureAwait(false);
+        return GgufSupport.Of(await GGUFParser.ParseHeaderAsync(model, ct).ConfigureAwait(false), model.Length);
+    }
+
+    private string UrlOf(string repo, string file) => $"{BaseUrl}/{RepoPath(repo)}/resolve/main/{string.Join('/', file.Split('/').Select(Uri.EscapeDataString))}";
 
     /// <summary>
     /// The file that a name means: <c>hf.co/owner/repo:Q4_K_M</c>, a file's name after the colon, or neither, which takes Q4_K_M or else the smallest from 4 bits on. Null when
@@ -83,7 +144,7 @@ public sealed class HuggingFaceModels(HttpClient http)
         if (tag == null)
             return files.FirstOrDefault(f => f.Quantization == "Q4_K_M") ?? files.FirstOrDefault(f => f.Quantization.Length > 0 && !f.Quantization.TrimStart('I').StartsWith("Q1") && !f.Quantization.TrimStart('I').StartsWith("Q2")
                 && !f.Quantization.TrimStart('I').StartsWith("Q3")) ?? files.FirstOrDefault();
-        return files.FirstOrDefault(f => Same(f.Name[(f.Name.LastIndexOf(':') + 1)..], tag)) ?? files.FirstOrDefault(f => Same(Path.GetFileNameWithoutExtension(f.File), tag)) ?? files.FirstOrDefault(f => Same(f.Quantization, tag));
+        return files.FirstOrDefault(f => Same(f.Name[(f.Name.LastIndexOf(':') + 1)..], tag)) ?? files.FirstOrDefault(f => Same(LocalModels.NameOf(f.File), tag)) ?? files.FirstOrDefault(f => Same(f.Quantization, tag));
     }
 
     /// <summary>
@@ -92,7 +153,7 @@ public sealed class HuggingFaceModels(HttpClient http)
     /// </summary>
     public async Task<GGUFModel?> StartOfAsync(string repo, string file, CancellationToken ct = default)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, $"{BaseUrl}/{RepoPath(repo)}/resolve/main/{string.Join('/', file.Split('/').Select(Uri.EscapeDataString))}");
+        using var request = new HttpRequestMessage(HttpMethod.Get, UrlOf(repo, file));
         request.Headers.Range = new(0, 128 * 1024 - 1);
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         if (response.StatusCode != HttpStatusCode.PartialContent) return null; // anything else could be the whole file
