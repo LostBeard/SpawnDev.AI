@@ -70,6 +70,8 @@ Notable changes per release. Stable from 1.1.0.
   that steers a server through these routes has to set it, and to answer them to nobody else. Gated by `hive-unit`.
 - **Changed: other members of a hive can ask a server for chats, embeddings, its lists of models and what an answer has made, and for nothing else** (`HivePeerRoutes`). Every request was passed on, in a
   browser also those that delete or add models. `HiveAiServerHost.Allows` decides otherwise. Gated by `hive-swarm-unit`.
+  **A program with routes of its own for the hive (its own `IAiFrameChannel` or `HiveAiServe`) loses them with this update until it names them there:** the other side gets a 404 "unknown route", and
+  this one says nothing. Set `Allows` before the session starts, see Docs/hive.md. (Found by Worf)
 - Changed: `AiVoiceEngine.SpeakWithVoiceAsync` and `AiWorkerClient.SpeakInVoicePcmJsAsync` have a new optional parameter before the cancellation token: pass that one by its name.
 - `AiApiRouter.Offers`: a host says which chat models a router answers for. The others are on none of its lists, and a request for one is a 404, word for word as for a name that nobody has. For what a model has learned from private chats, which it
   could repeat to other programs. Gated by `local-models-test`.
