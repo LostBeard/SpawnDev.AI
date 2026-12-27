@@ -234,7 +234,7 @@ public sealed class AiVideoEngine(IModelSource source, Accelerator accelerator, 
             {
                 var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, int>(picture.Rgba.AsSpan());
                 if (words.Length != packed.Length) throw new ArgumentException($"a picture of {picture.Width}x{picture.Height} has {packed.Length * 4:N0} bytes, and {picture.Rgba.Length:N0} came.");
-                packed.CopyFromCPU(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(words), words.Length);
+                packed.View.CopyFromCPU(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(words), words.Length);
             }
         given.Add(accelerator.Allocate1D<float>(3 * pixels));
         _pixels.Unpack(packed.View, given[^1].View);

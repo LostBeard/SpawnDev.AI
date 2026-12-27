@@ -296,7 +296,7 @@ internal static class TrainingChecks
         try
         {
             var file = Path.GetFileName(store is FileModelStore ? new HttpClientModelSource(http, store).CacheKey("ggml-org/models", "tinyllamas/stories260K.gguf") : "");
-            foreach (var part in new[] { file, file + ".meta" }) File.Copy(Path.Combine(Environment.GetEnvironmentVariable("SPAWNDEV_AI_MODELS")!, part), Path.Combine(place, part));
+            foreach (var part in new[] { file, file + ".meta" }) File.Copy(Path.Combine(store.RootDirectory, part), Path.Combine(place, part));
             var gone = new List<string>();
             var both = new HubModelProvider(new HttpClientModelSource(http, new FileModelStore(place)), http, [new("toy", "ggml-org/models", "tinyllamas/stories260K.gguf", 1_185_376)]) { OnDeleted = gone.Add };
             both.Add(new("ship:trained", "ggml-org/models", "tinyllamas/stories260K.gguf", 1_185_376) { FilesOf = "toy" });

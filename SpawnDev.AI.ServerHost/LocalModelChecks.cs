@@ -161,7 +161,13 @@ static class LocalModelChecks
             foreach (var (path, body) in new (string, Func<string, object>)[] { ("/api/pull", m => new { model = m, stream = false }), ("/api/pull", m => new { model = m }), ("/api/chat", m => new { model = m, messages = question, stream = false, adapter = new { name = "none" } }) })
             {
                 var (hiddenOne, noOne) = (await Tell("POST", path, body(secret)), await Tell("POST", path, body("nobody-has-this")));
-                Check(hiddenOne.Status == noOne.Status && hiddenOne.Body.Replace(secret, "?") == noOne.Body.Replace("nobody-has-this", "?") && hiddenOne.Body.Contains("not found"), $"{path} says the same of it as of an unknown one: {hiddenOne.Status} {hiddenOne.Body}");
+                Check(hiddenOne.Status == noOne.Status && hiddenOne.Body.Replace(secret, "?") == noOne.Body.Replace("nobody-has-this", "?") && hiddenOne.Body.Contains("not found"), $"{path} says the same of it as of an unknown one: {hiddenOne.Status} {hiddenOne.Body.ReplaceLineEndings(" ")}");
+            }
+            // The catalogue of what can be downloaded leaves it out, too.
+            foreach (var (hide, offeredHere) in new[] { (true, false), (false, true) })
+            {
+                var catalogue = await Tell("GET", "/ai/models", null, new AiApiRouter(engine) { HubModels = own, Offers = name => !hide || name != Toy });
+                Check(catalogue.Status == 200 && catalogue.Body.Contains(Toy) == offeredHere, $"/ai/models {(offeredHere ? "lists a model that is offered" : "does not list one that is not")}: {catalogue.Body}");
             }
             Check((await Tell("POST", "/api/chat", new { model = Toy, messages = question, stream = false, options = new { num_predict = 4 } })).Status == 200, "the others answer");
             Check(before.SequenceEqual(Hashes(folder)), "no file has been changed or removed");

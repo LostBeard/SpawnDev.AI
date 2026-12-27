@@ -150,7 +150,7 @@ public sealed class AiMeshEngine(IModelSource source, Accelerator accelerator) :
             {
                 var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, int>(request.Picture.Rgba.AsSpan());
                 if (words.Length != picture.Length) throw new ArgumentException($"a picture of {request.Picture.Width}x{request.Picture.Height} has {picture.Length * 4:N0} bytes, and {request.Picture.Rgba.Length:N0} came.");
-                picture.CopyFromCPU(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(words), words.Length);
+                picture.View.CopyFromCPU(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(words), words.Length);
             }
 
             var (clear, solid) = await _pixels.LookAsync(picture.View).ConfigureAwait(false);
