@@ -313,8 +313,9 @@ static class LocalModelChecks
             {
                 var answers = new List<string>();
                 foreach (var path in new[] { "/api/chat", "/v1/chat/completions", "/v1/messages" })
-                    if (await Tell("POST", path, Chat(maker.Name)) is var no && (no.Status != 400 || !no.Body.Contains("does not support chat"))) answers.Add($"{path}: {no.Status} {no.Body}");
-                // The one for embeddings is on the lists, for those who want embeddings.
+                    if (await Tell("POST", path, Chat(maker.Name)) is var no && (maker.Embedding != null ? no.Status != 400 || !no.Body.Contains("does not support chat") : no.Status != 404 || !no.Body.Contains("not found")))
+                        answers.Add($"{path}: {no.Status} {no.Body}");
+                // The one for embeddings is on the lists, for those who want embeddings. The others are not, and what is not on the lists is not found.
                 check(answers.Count == 0 && listed.Contains($"\"{maker.Name}\"") == (maker.Embedding != null), $"{maker.Name} is not offered for a chat and refuses one (installed models only: {installedOnly}) {string.Join("; ", answers).ReplaceLineEndings(" ")}");
             }
         }
