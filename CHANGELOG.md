@@ -8,6 +8,8 @@ Notable changes per release. Stable from 1.1.0.
   `NeededBytes` grows with the picture now, and `AiImageEngine.MoreBytes` is what a model that is loaded needs beside what it has: hosts pass it to `ModelResidency.EnsureRoomForAsync("image",
   images.MoreBytes)`. Gated by `picture-test`. (Found by Worf)
 - `HiveAiServed.Refused`: `HiveAiServerHost.Served` tells a host that a peer asked for a route which `Allows` does not let through. Gated by `hive-swarm-unit`.
+- On SpawnDev.RTC 2.5.24. **Fixed with it: a busy connection between two peers lost packets, and could end because of it.** Two receive loops wrote into the same buffer. And a desktop process kept a
+  thread for every peer that had left. (Both fixed by Seven)
 
 ## SpawnDev.AI.Server 1.6.0 + SpawnDev.AI 1.6.0 + SpawnDev.AI.Hive 1.6.0 (new) - 2026-12-27 - Embeddings, reasoning, pictures, models from Hugging Face
 
