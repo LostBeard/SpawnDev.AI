@@ -280,7 +280,7 @@ static class LocalModelChecks
     }
 
     /// <summary>Every model this library brings that is no chat model: on no list to be asked, and a question for it is refused before the loaded model has to go.</summary>
-    static async Task OnlyChatModelsChatAsync(Accelerator accelerator, IModelSource source, HttpClient web, Action<bool, string> check)
+    static async Task OnlyChatModelsChatAsync(Accelerator accelerator, HttpClientModelSource source, HttpClient web, Action<bool, string> check)
     {
         // All of them, also those that are added after this was written.
         const System.Reflection.BindingFlags Statics = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static;
@@ -288,6 +288,10 @@ static class LocalModelChecks
             .Concat(t.GetFields(Statics).Where(f => f.FieldType == typeof(HubModelOption)).Select(f => (HubModelOption)f.GetValue(null)!))).ToList();
         check(makers.Count >= 8 && makers.Contains(AiMeshEngine.Trellis2) && makers.Contains(AiVideoEngine.LtxVideo), $"models that are for something else: {string.Join(", ", makers.Select(m => m.Name))}");
         var provider = new HubModelProvider(source, web, [new(Toy, "ggml-org/models", "tinyllamas/stories260K.gguf", 1_185_376), .. makers]);
+        // Their files are on the disk, as after a pull: with InstalledModelsOnly a model is on the lists only then, and ListCachedAsync never names one without them. A few bytes each: nothing may read them.
+        var files = makers.SelectMany(m => m.Others.Append((m.Repo, m.File))).Select(f => source.CacheKey(f.Repo, f.File)).Distinct().ToList();
+        foreach (var file in files) await source.Store.PutAsync(file, new MemoryStream([1, 2, 3, 4]));
+        foreach (var maker in makers) if (await provider.CachedFractionAsync(maker.Name) != 1d) check(false, $"the test has not put all files of {maker.Name} on the disk");
         var othersDropped = 0;
         await using var registry = new ModelRegistry(new CombinedModelProvider(provider), accelerator, maxSeqLen: 512) { EvictOtherKind = () => { othersDropped++; return Task.CompletedTask; } };
         var router = new AiApiRouter(new AiChatEngine(registry));
@@ -299,18 +303,24 @@ static class LocalModelChecks
         }
         object Chat(string model) => new { model, messages = new[] { new { role = "user", content = "Once upon a time" } }, stream = false, max_tokens = 4, options = new { num_predict = 4 } };
         check((await Tell("POST", "/api/chat", Chat(Toy))).Status == 200 && registry.GetState().Resident.Count == 1, "a chat model answers and is loaded");
-        var (before, listed) = (othersDropped, (await Tell("GET", "/api/tags")).Body + (await Tell("GET", "/v1/models")).Body);
-        check(listed.Contains(Toy), "it is on the lists");
-        foreach (var maker in makers)
+        var before = othersDropped;
+        foreach (var installedOnly in new[] { false, true })
         {
-            var answers = new List<string>();
-            foreach (var path in new[] { "/api/chat", "/v1/chat/completions", "/v1/messages" })
-                if (await Tell("POST", path, Chat(maker.Name)) is var no && (no.Status != 400 || !no.Body.Contains("does not support chat"))) answers.Add($"{path}: {no.Status} {no.Body}");
-            // The one for embeddings is on the lists, for those who want embeddings.
-            check(answers.Count == 0 && listed.Contains($"\"{maker.Name}\"") == (maker.Embedding != null), $"{maker.Name} is not offered for a chat and refuses one {string.Join("; ", answers).ReplaceLineEndings(" ")}");
+            router.InstalledModelsOnly = installedOnly;
+            var listed = (await Tell("GET", "/api/tags")).Body + (await Tell("GET", "/v1/models")).Body;
+            check(listed.Contains(Toy), $"it is on the lists (installed models only: {installedOnly})");
+            foreach (var maker in makers)
+            {
+                var answers = new List<string>();
+                foreach (var path in new[] { "/api/chat", "/v1/chat/completions", "/v1/messages" })
+                    if (await Tell("POST", path, Chat(maker.Name)) is var no && (no.Status != 400 || !no.Body.Contains("does not support chat"))) answers.Add($"{path}: {no.Status} {no.Body}");
+                // The one for embeddings is on the lists, for those who want embeddings.
+                check(answers.Count == 0 && listed.Contains($"\"{maker.Name}\"") == (maker.Embedding != null), $"{maker.Name} is not offered for a chat and refuses one (installed models only: {installedOnly}) {string.Join("; ", answers).ReplaceLineEndings(" ")}");
+            }
         }
         check(othersDropped == before && registry.GetState() is { Resident.Count: 1, RecentEvictions.Count: 0 }, $"nothing was dropped for them ({othersDropped - before} times the other kind, {registry.GetState().RecentEvictions.Count} chat models)");
         check((await provider.ListCachedAsync()).SequenceEqual([Toy]), "and no hive counts on them");
+        foreach (var file in files) await source.Store.RemoveAsync(file);
     }
 
     sealed class Recorder : IAiServerTransport
