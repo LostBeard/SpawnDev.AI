@@ -22,6 +22,11 @@ Current dependencies of SpawnDev.AI.Hive: SpawnDev.Hive 0.3.12, SpawnDev.Swarm 0
 
 The routes are off unless the host sets `AiApiRouter.AllowHiveDirectives` (1.6.0+). What another member may ask over the peer wire is `HivePeerRoutes`: chats, embeddings, the lists of models and
 `/ai/artifacts/{id}`. Everything else is an unknown route to it, the `/ai/hive/*` routes too. `HiveAiServerHost.Allows` changes that; a `HiveLoopback` lets everything pass, as both of its ends are this program.
+A program that answers routes of its own over the hive has to name them, before the session starts. Without it the other side gets a 404 "unknown route":
+
+```csharp
+binding.Host!.Allows = (method, path) => HivePeerRoutes.Allows(method, path) || method == "POST" && path is "/my/offer" or "/my/work";
+```
 
 ## Desktop peer
 
