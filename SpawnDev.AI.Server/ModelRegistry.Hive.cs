@@ -763,6 +763,7 @@ public sealed partial class ModelRegistry
         ArgumentNullException.ThrowIfNull(model);
         var canonical = await _provider.ResolveAsync(model.Model, ct).ConfigureAwait(false)
             ?? throw new FileNotFoundException($"Model '{model.Model}' is not available from this provider.");
+        await CheckChatsAsync(canonical, ct).ConfigureAwait(false);
         var adapters = model.Adapters ?? Array.Empty<AdapterRef>();
         if (adapters.Count > 1) throw new NotSupportedException("One LoRA adapter per model (SpawnDev.ILGPU.ML LoraAdapterSet); merge the adapters into one.");
         AdapterRef? only = null;

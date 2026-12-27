@@ -46,8 +46,10 @@ public sealed record HubModelOption(string Name, string Repo, string File, long 
     /// <summary>It reads aloud and answers no chat: <see cref="AiVoiceEngine"/> loads it.</summary>
     public bool Speaks { get; init; }
 
-    /// <summary>It draws pictures and answers no chat: <see cref="AiImageEngine"/> loads it.</summary>
+    /// <summary>It makes pictures, videos or 3D objects and answers no chat: <see cref="AiImageEngine"/>, <see cref="AiVideoEngine"/> or <see cref="AiMeshEngine"/> loads it.</summary>
     public bool Draws { get; init; }
+
+    internal bool Chats => Embedding == null && !Hears && !Speaks && !Draws;
 
     /// <summary>
     /// More files of the repository that belong to it. A pull fetches them before <see cref="File"/>, so that the model is complete when that one is, and
@@ -194,6 +196,9 @@ public sealed class HubModelProvider : IAiModelProvider
     public Task<string?> ResolveAsync(string name, CancellationToken ct = default)
         => Task.FromResult(Find(name)?.Name);
 
+    /// <inheritdoc />
+    public Task<bool> ChatsAsync(string name, CancellationToken ct = default) => Task.FromResult(Find(name)?.Chats != false);
+
     /// <summary>
     /// How much of this model is cached on this device, 0..1 - or null when nothing has fetched it.
     /// </summary>
@@ -251,7 +256,7 @@ public sealed class HubModelProvider : IAiModelProvider
     public async Task<IReadOnlyList<string>> ListCachedAsync(CancellationToken ct = default)
     {
         var cached = new List<string>();
-        foreach (var m in _models)
+        foreach (var m in _models.Where(m => m.Chats)) // what LoadAsync loads
             if (await CachedFractionAsync(m.Name, ct).ConfigureAwait(false) == 1d) cached.Add(m.Name);
         return cached;
     }
@@ -401,7 +406,7 @@ public sealed class HubModelProvider : IAiModelProvider
     {
         var opt = Find(name)
             ?? throw new FileNotFoundException($"Model '{name}' is not in the hub model list.");
-        if (opt.Embedding != null || opt.Hears || opt.Speaks || opt.Draws) throw new NotSupportedException($"\"{opt.Name}\" does not support chat");
+        if (!opt.Chats) throw new NotSupportedException($"\"{opt.Name}\" does not support chat");
         LoadingModel = opt.Name;
         try
         {
@@ -462,7 +467,7 @@ public sealed class HubModelProvider : IAiModelProvider
     /// <summary>The GGUF file of a chat model of the list, for whoever has to read it: <see cref="AiTrainingEngine"/>. The caller disposes it.</summary>
     /// <exception cref="FileNotFoundException">There is no such model in the list.</exception>
     public Task<Stream> OpenAsync(string name, CancellationToken ct = default) => Find(name) is not { } opt ? throw new FileNotFoundException($"Model '{name}' is not in the hub model list.")
-        : opt.Embedding != null || opt.Hears || opt.Speaks || opt.Draws ? throw new NotSupportedException($"\"{opt.Name}\" does not support chat") : OpenModelAsync(opt, ct);
+        : !opt.Chats ? throw new NotSupportedException($"\"{opt.Name}\" does not support chat") : OpenModelAsync(opt, ct);
 
     // Plain HTTP into OPFS. A range request fetches only what is read.
     // Ollama addressing (model:tag/layer) is deliberately outside IModelSource - it is not repo/path, and

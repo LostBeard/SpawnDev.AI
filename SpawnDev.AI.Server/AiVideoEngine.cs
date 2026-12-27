@@ -132,7 +132,7 @@ public sealed class AiVideoEngine(IModelSource source, Accelerator accelerator, 
         var files = Files;
         return new("ltx-video", LtxPipeline.DefaultRepo, files.Dit, LtxBytes, "Makes videos of a few seconds from words and pictures.")
         {
-            MoreFiles = [files.Tokenizer, files.TextEncoder, files.Vae, files.VaeEncoder!],
+            Draws = true, MoreFiles = [files.Tokenizer, files.TextEncoder, files.Vae, files.VaeEncoder!],
         };
     }
 

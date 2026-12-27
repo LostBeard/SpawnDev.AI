@@ -38,6 +38,9 @@ public sealed class CombinedModelProvider(params IReadOnlyList<IAiModelProvider>
     public async Task<string?> ResolveAsync(string name, CancellationToken ct = default)
         => await OfAsync(name, ct).ConfigureAwait(false) is { } p ? await p.ResolveAsync(name, ct).ConfigureAwait(false) : null;
 
+    public async Task<bool> ChatsAsync(string name, CancellationToken ct = default)
+        => await OfAsync(name, ct).ConfigureAwait(false) is not { } p || await p.ChatsAsync(name, ct).ConfigureAwait(false);
+
     public async Task<AiInstalledModel?> InstalledAsync(string name, CancellationToken ct = default)
         => await OfAsync(name, ct).ConfigureAwait(false) is { } p ? await p.InstalledAsync(name, ct).ConfigureAwait(false) : null;
 

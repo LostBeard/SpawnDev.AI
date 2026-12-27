@@ -86,7 +86,7 @@ public sealed class AiMeshEngine(IModelSource source, Accelerator accelerator) :
         (string Repo, string File)[] files = [(TrellisRepo, "pipeline.json"), .. Trellis2Weights.HubWeightFiles().SelectMany(f =>
             f.Path.StartsWith("ckpts/", StringComparison.Ordinal) ? new[] { f, (f.Repo, Path.ChangeExtension(f.Path, ".json")) } : [f]), (CutOutRepo, CutOutFile)];
         var own = files.Where(f => f.Repo == TrellisRepo).Select(f => f.File).ToList();
-        return new("trellis2", TrellisRepo, own[0], TrellisBytes, "Makes a 3D object from a picture.") { MoreFiles = [.. own.Skip(1)], FilesElsewhere = [.. files.Where(f => f.Repo != TrellisRepo)] };
+        return new("trellis2", TrellisRepo, own[0], TrellisBytes, "Makes a 3D object from a picture.") { Draws = true, MoreFiles = [.. own.Skip(1)], FilesElsewhere = [.. files.Where(f => f.Repo != TrellisRepo)] };
     }
 
     // The sizes that the hub gives for these files.

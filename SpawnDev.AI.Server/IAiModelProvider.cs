@@ -20,6 +20,12 @@ public interface IAiModelProvider
     /// if the model isn't servable. Cheap - called per request; must not touch weights.</summary>
     Task<string?> ResolveAsync(string name, CancellationToken ct = default);
 
+    /// <summary>
+    /// Whether a chat can be had with the model. False for one that only draws, speaks, hears or makes embeddings: a request for a chat with it is refused before anything makes room for it.
+    /// True for a name that is not known. Cheap - called per request; must not touch weights.
+    /// </summary>
+    Task<bool> ChatsAsync(string name, CancellationToken ct = default) => Task.FromResult(true);
+
     /// <summary>Load a model onto the accelerator (session + generator + tokenizer + chat format).</summary>
     Task<LoadedModel> LoadAsync(string name, Accelerator accelerator, int maxSeqLen,
         bool enableWebGPUDecodeCapture, CancellationToken ct = default);

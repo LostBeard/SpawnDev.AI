@@ -62,6 +62,8 @@ Notable changes per release. Stable from 1.1.0.
 - Models learn from real chats: an example can have the assistant's tools (`AiTrainingExample.ToolsJson`), answers that are only shown (`OnlyShown`, OpenAI's `weight` 0) and thoughts (`Think`), and
   `AiTrainingData` reads and writes all three. `AiTrainingRequest.Rival` is the adapter in use now: it is tried on the same examples kept aside, so a host can refuse a new one that is worse. The new
   `train-test qwen3 cuda tokens` compares the token ids of real chats with those of a training. Answers with thoughts need the ILGPU.ML after 5.8.85: up to that one `<think>` in a text is read as three tokens.
+- Fixed: a request for a chat with a model that only draws, speaks or hears (`sd-turbo`) was refused after the loaded models had been dropped to make room for it. It is refused first now
+  (`IAiModelProvider.ChatsAsync`; a provider that has other models beside chat models should implement it), and a hive does not count such models as ready. Gated by `local-models-test`. (Found by Lore and Worf)
 - `HubModelProvider.OpenAsync` opens the file of a chat model, and `HubModelOption.FilesOf` names the model whose files another one shares: deleting the second leaves the first its file.
 - **Changed: a router answers the hive's routes (`/ai/hive/*`) only if its host turns them on** (`AiApiRouter.AllowHiveDirectives`). They load and unload models, with any adapter that the server can
   read, and change its budget and mode, and until now whoever reached the server could use them. Update every server that others can reach. `AiWorkerServer` turns them on for its own page. A program

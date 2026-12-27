@@ -189,6 +189,7 @@ public sealed partial class ModelRegistry : IAsyncDisposable
         try
         {
             if (Mode == ResidencyMode.Managed) return await AcquireAssignedAsync(modelName, adapter, ct).ConfigureAwait(false);
+            await CheckChatsAsync(modelName, ct).ConfigureAwait(false);
 
             // Free the OTHER kind's GPU model (the image pipeline) BEFORE we take our gate / load - one large
             // model resident per device. Called gate-free here so it cannot deadlock against the image gate.
@@ -229,6 +230,12 @@ public sealed partial class ModelRegistry : IAsyncDisposable
             EndRequest();
             throw;
         }
+    }
+
+    // Before anything is dropped for it: a model that cannot chat would fail to load after the others are gone.
+    private async Task CheckChatsAsync(string modelName, CancellationToken ct)
+    {
+        if (!await _provider.ChatsAsync(modelName, ct).ConfigureAwait(false)) throw new NotSupportedException($"\"{modelName}\" does not support chat");
     }
 
     // The loader delegate ModelResidency runs (once per key; a failure leaves nothing behind). A load starts the key's telemetry over.

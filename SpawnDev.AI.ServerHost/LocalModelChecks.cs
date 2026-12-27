@@ -163,6 +163,7 @@ static class LocalModelChecks
                 var (hiddenOne, noOne) = (await Tell("POST", path, body(secret)), await Tell("POST", path, body("nobody-has-this")));
                 Check(hiddenOne.Status == noOne.Status && hiddenOne.Body.Replace(secret, "?") == noOne.Body.Replace("nobody-has-this", "?") && hiddenOne.Body.Contains("not found"), $"{path} says the same of it as of an unknown one: {hiddenOne.Status} {hiddenOne.Body.ReplaceLineEndings(" ")}");
             }
+            await OnlyChatModelsChatAsync(accelerator, new HttpClientModelSource(web, store), web, Check);
             // The catalogue of what can be downloaded leaves it out, too.
             foreach (var (hide, offeredHere) in new[] { (true, false), (false, true) })
             {
@@ -276,6 +277,40 @@ static class LocalModelChecks
         }
         finally { server.Kill(true); await server.WaitForExitAsync(); }
         File.Delete(modelfile);
+    }
+
+    /// <summary>Every model this library brings that is no chat model: on no list to be asked, and a question for it is refused before the loaded model has to go.</summary>
+    static async Task OnlyChatModelsChatAsync(Accelerator accelerator, IModelSource source, HttpClient web, Action<bool, string> check)
+    {
+        // All of them, also those that are added after this was written.
+        const System.Reflection.BindingFlags Statics = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static;
+        var makers = typeof(HubModelOption).Assembly.GetTypes().SelectMany(t => t.GetProperties(Statics).Where(p => p.PropertyType == typeof(HubModelOption)).Select(p => (HubModelOption)p.GetValue(null)!)
+            .Concat(t.GetFields(Statics).Where(f => f.FieldType == typeof(HubModelOption)).Select(f => (HubModelOption)f.GetValue(null)!))).ToList();
+        check(makers.Count >= 8 && makers.Contains(AiMeshEngine.Trellis2) && makers.Contains(AiVideoEngine.LtxVideo), $"models that are for something else: {string.Join(", ", makers.Select(m => m.Name))}");
+        var provider = new HubModelProvider(source, web, [new(Toy, "ggml-org/models", "tinyllamas/stories260K.gguf", 1_185_376), .. makers]);
+        var othersDropped = 0;
+        await using var registry = new ModelRegistry(new CombinedModelProvider(provider), accelerator, maxSeqLen: 512) { EvictOtherKind = () => { othersDropped++; return Task.CompletedTask; } };
+        var router = new AiApiRouter(new AiChatEngine(registry));
+        async Task<Recorder> Tell(string method, string path, object? body = null)
+        {
+            var told = new Recorder();
+            await router.TryHandleAsync(method, path, body is null ? null : System.Text.Json.JsonSerializer.SerializeToElement(body), told);
+            return told;
+        }
+        object Chat(string model) => new { model, messages = new[] { new { role = "user", content = "Once upon a time" } }, stream = false, max_tokens = 4, options = new { num_predict = 4 } };
+        check((await Tell("POST", "/api/chat", Chat(Toy))).Status == 200 && registry.GetState().Resident.Count == 1, "a chat model answers and is loaded");
+        var (before, listed) = (othersDropped, (await Tell("GET", "/api/tags")).Body + (await Tell("GET", "/v1/models")).Body);
+        check(listed.Contains(Toy), "it is on the lists");
+        foreach (var maker in makers)
+        {
+            var answers = new List<string>();
+            foreach (var path in new[] { "/api/chat", "/v1/chat/completions", "/v1/messages" })
+                if (await Tell("POST", path, Chat(maker.Name)) is var no && (no.Status != 400 || !no.Body.Contains("does not support chat"))) answers.Add($"{path}: {no.Status} {no.Body}");
+            // The one for embeddings is on the lists, for those who want embeddings.
+            check(answers.Count == 0 && listed.Contains($"\"{maker.Name}\"") == (maker.Embedding != null), $"{maker.Name} is not offered for a chat and refuses one {string.Join("; ", answers).ReplaceLineEndings(" ")}");
+        }
+        check(othersDropped == before && registry.GetState() is { Resident.Count: 1, RecentEvictions.Count: 0 }, $"nothing was dropped for them ({othersDropped - before} times the other kind, {registry.GetState().RecentEvictions.Count} chat models)");
+        check((await provider.ListCachedAsync()).SequenceEqual([Toy]), "and no hive counts on them");
     }
 
     sealed class Recorder : IAiServerTransport
