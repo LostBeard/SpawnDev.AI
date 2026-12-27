@@ -2,7 +2,7 @@
 
 Notable changes per release. Stable from 1.1.0.
 
-## SpawnDev.AI.Server 1.6.1 + SpawnDev.AI 1.6.1 + SpawnDev.AI.Hive 1.6.1 - unreleased
+## SpawnDev.AI.Server 1.6.1 + SpawnDev.AI 1.6.1 + SpawnDev.AI.Hive 1.6.1 - 2026-12-27 - Room for pictures by what they take
 
 - Fixed: room was made for a picture of 512x512, whatever the size. With `flux2-klein` a larger one, or one with pictures to change, went over the budget when a chat was loaded beside it.
   `NeededBytes` grows with the picture now, and `AiImageEngine.MoreBytes` is what a model that is loaded needs beside what it has: hosts pass it to `ModelResidency.EnsureRoomForAsync("image",
