@@ -147,10 +147,10 @@ if (args.Length > 0 && args[0] == "thinking-test")
     return;
 }
 
-// Gate: `split-model-test` - a model in several files is listed, pulled, continued and deleted as one (SplitModelChecks.cs). No network, no GPU.
+// Gate: `split-model-test` - a model in several files is listed, pulled, continued and deleted as one (SplitModelChecks.cs). No network, no GPU. `split-model-test real [cuda|opencl|cpu] [folder]`: the same with a real one, 4.7 GB.
 if (args.Length > 0 && args[0] == "split-model-test")
 {
-    Environment.ExitCode = await SplitModelChecks.RunAsync();
+    Environment.ExitCode = args.ElementAtOrDefault(1) == "real" ? await SplitModelChecks.RealAsync(args.ElementAtOrDefault(2) ?? "cuda", args.ElementAtOrDefault(3)) : await SplitModelChecks.RunAsync();
     return;
 }
 

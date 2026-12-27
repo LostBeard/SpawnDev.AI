@@ -51,7 +51,7 @@ internal static class VideoChecks
             "cpu" => MLContext.CreateCpuAccelerator(context),
             _ => context.Devices.First(d => d.AcceleratorType == AcceleratorType.Cuda).CreateAccelerator(context),
         };
-        var source = new HttpClientModelSource(http, FileModelStore.Default());
+        var source = new HttpClientModelSource(http, Environment.GetEnvironmentVariable("SPAWNDEV_AI_MODELS") is { Length: > 0 } models ? new FileModelStore(models) : FileModelStore.Default());
         var raw = new Raw();
         using var engine = new AiVideoEngine(source, acc, raw);
         var rooms = new List<string>();

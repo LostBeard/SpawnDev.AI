@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using ILGPU.Runtime;
 using SpawnDev.AI;
 using SpawnDev.AI.Server;
 using SpawnDev.ILGPU.ML;
@@ -14,6 +15,61 @@ using SpawnDev.ILGPU.ML.Preprocessing;
 static class SplitModelChecks
 {
     const string Repo = "someone/cut", Name = "hf.co/" + Repo + ":Q4_K_M", First = "Q4_K_M/toy-Q4_K_M-00001-of-00003.gguf", Second = "Q4_K_M/toy-Q4_K_M-00002-of-00003.gguf", Third = "Q4_K_M/toy-Q4_K_M-00003-of-00003.gguf";
+
+    const string RealName = "hf.co/Qwen/Qwen2.5-7B-Instruct-GGUF:Q4_K_M";
+
+    sealed class NoNetwork : HttpMessageHandler
+    {
+        public int Asked;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) { Interlocked.Increment(ref Asked); throw new HttpRequestException("no network in this check: " + request.RequestUri); }
+    }
+
+    /// <summary>`split-model-test real [cuda|opencl|cpu] [folder]`: Qwen2.5 7B, two files of 4.7 GB in all, is pulled from Hugging Face, answers without a network, and is deleted. The folder keeps the download until then.</summary>
+    public static async Task<int> RealAsync(string which, string? folder)
+    {
+        var failures = 0;
+        void Check(bool ok, string what) { Console.WriteLine($"TEST: {what}|{(ok ? "PASS" : "FAIL")}"); if (!ok) failures++; }
+        folder = folder is { Length: > 0 } ? Directory.CreateDirectory(folder).FullName : Directory.CreateTempSubdirectory("split-model-real-").FullName;
+        var store = new FileModelStore(folder);
+        using var web = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        var size = 0L;
+        {
+            var hub = new HuggingFaceModels(web);
+            var file = await hub.FindAsync(RealName);
+            size = file?.SizeBytes ?? 0;
+            Check(file is { Parts: 2, SizeBytes: > 4_600_000_000 }, $"{RealName} is {file?.File}, {size:N0} bytes in {file?.Parts} files");
+            var provider = new HubModelProvider(new HttpClientModelSource(web, store), web, []) { HuggingFace = hub };
+            AiPullProgress last = default; var back = 0;
+            await provider.PullAsync(RealName, p => { if (p.CompletedBytes < last.CompletedBytes) back++; last = p; return Task.CompletedTask; });
+            Check(last.CompletedBytes == size && last.TotalBytes == size && back == 0, $"pulled: {last.CompletedBytes:N0} of {last.TotalBytes:N0}, {back} times back");
+            Check(await provider.InstalledAsync(RealName) != null, "it is installed");
+        }
+        using var none = new NoNetwork();
+        using var offline = new HttpClient(none);
+        var local = new HubModelProvider(new HttpClientModelSource(offline, store), offline, []) { HuggingFace = new HuggingFaceModels(offline) };
+        using (var context = MLContext.Create().ToContext())
+        using (var acc = which switch
+        {
+            "opencl" => context.Devices.First(d => d.AcceleratorType == AcceleratorType.OpenCL).CreateAccelerator(context),
+            "cpu" => MLContext.CreateCpuAccelerator(context),
+            _ => context.Devices.First(d => d.AcceleratorType == AcceleratorType.Cuda).CreateAccelerator(context),
+        })
+        await using (var registry = new ModelRegistry(local, acc))
+        {
+            var chat = new AiChatEngine(registry);
+            foreach (var (question, word) in new[] { ("What is the capital of France? Answer with one word.", "Paris"), ("What is 17 + 25? Answer with the number only.", "42"), ("Which planet is known as the Red Planet? Answer with one word.", "Mars") })
+            {
+                var answer = await chat.ChatAsync(new AiChatRequest { Model = RealName, Messages = [new AiChatMessage("user", question)], Options = new AiGenerationOptions { Strategy = "greedy", Temperature = 0, MaxOutputTokens = 32 } });
+                Check(answer.Text.Contains(word) && answer.Text.Length < 40, $"{question} '{answer.Text.Trim()}'");
+            }
+            Check(none.Asked == 0, $"without a network ({none.Asked} requests)");
+        }
+        await local.DeleteAsync(RealName);
+        var left = Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Sum(f => new FileInfo(f).Length);
+        Check(await local.InstalledAsync(RealName) == null && left < 1_000_000, $"deleted: {left:N0} bytes are left");
+        Console.WriteLine($"RESULTS: {failures} failed");
+        return failures == 0 ? 0 : 1;
+    }
 
     public static async Task<int> RunAsync()
     {
