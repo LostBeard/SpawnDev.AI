@@ -243,6 +243,7 @@ internal static class HiveSwarmChecks
             long bulkBefore = b.Server.FramesSentBulk;
             var dBig = await DirectAsync(router, "GET", "/ai/artifacts/" + BigArtifactId, null);
             var hBig = await b.Client.SendAsync("GET", "/ai/artifacts/" + BigArtifactId).WaitAsync(TimeSpan.FromSeconds(60));
+            b.WaitForSent(hBig.RequestId, 1);
             var bigSent = b.Sent.SingleOrDefault(f => f.RequestId == hBig.RequestId);
             byte[] got = hBig.Body is { } bb ? Convert.FromBase64String(JsonDocument.Parse(bb).RootElement.GetProperty("b64").GetString() ?? "") : Array.Empty<byte>();
             Console.WriteLine($"  big artifact: frame {bigSent.Frame.Length:N0} bytes, payload {bigSent.PayloadBytes:N0} on {bigSent.Channel}, received {got.Length:N0} artifact bytes");
@@ -251,6 +252,7 @@ internal static class HiveSwarmChecks
                 && b.SentEqualsReceived(hBig.RequestId),
                 $"unit: a {bigSent.Frame.Length:N0}-byte JSON frame (300 KB artifact) goes on Bulk, is fragmented by Swarm (over {SwarmSession.MaxFragmentBytes:N0}) and arrives intact");
             var hSmall = await b.Client.SendAsync("GET", "/ai/artifacts/" + SmallArtifactId).WaitAsync(TimeSpan.FromSeconds(30));
+            b.WaitForSent(hSmall.RequestId, 1);
             var smallSent = b.Sent.SingleOrDefault(f => f.RequestId == hSmall.RequestId);
             Check(hSmall.Status == 200 && smallSent.Channel == SwarmChannelKind.Control && smallSent.PayloadBytes <= HiveSwarmWire.BulkThresholdBytes,
                 $"unit: red-check of the channel rule: the same route with a 1 KB artifact goes on Control ({smallSent.PayloadBytes:N0}-byte payload on {smallSent.Channel})");
@@ -604,9 +606,16 @@ internal static class HiveSwarmChecks
             return b;
         }
 
+        /// <summary>
+        /// The server notes a frame once Swarm has taken it (<see cref="HiveSwarmBinding.FrameSent"/>), and in one process the client can have the answer before that: 3 of 400 runs on a busy PC
+        /// looked too early and found nothing sent.
+        /// </summary>
+        public void WaitForSent(Guid requestId, int frames) => SpinWait.SpinUntil(() => Sent.Count(s => s.RequestId == requestId) >= frames, TimeSpan.FromSeconds(10));
+
         /// <summary>The client's frames, re-serialized, against the bytes the server handed Swarm for that request, in FrameSeq order.</summary>
         public bool SentMatchesDelivered(HiveAiResponse r)
         {
+            WaitForSent(r.RequestId, r.Frames.Count);
             var sent = Sent.Where(s => s.RequestId == r.RequestId).OrderBy(s => s.FrameSeq).ToList();
             return sent.Count == r.Frames.Count && sent.Select((s, i) => s.FrameSeq == i && s.Frame.Span.SequenceEqual(r.Frames[i].ToUtf8())).All(x => x);
         }
@@ -614,6 +623,7 @@ internal static class HiveSwarmChecks
         /// <summary>Every frame the server sent for the request arrived once, as the same bytes, and nothing else arrived for it.</summary>
         public bool SentEqualsReceived(Guid requestId)
         {
+            WaitForSent(requestId, Received.Count(s => s.RequestId == requestId));
             var sent = Sent.Where(s => s.RequestId == requestId).OrderBy(s => s.FrameSeq).ToList();
             var got = Received.Where(s => s.RequestId == requestId).OrderBy(s => s.FrameSeq).ToList();
             return sent.Count > 0 && sent.Count == got.Count
