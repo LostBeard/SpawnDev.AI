@@ -23,7 +23,7 @@
 		<PackageTags>AI;LLM;Ollama;DotNetWebAssembly;WebGPU;GGUF;ToolCalling</PackageTags>
 		<Title>SpawnDev.AI.Server</Title>
 		<Version>1.6.1</Version>
-		<PackageReleaseNotes>v1.6.0 - Embeddings, reasoning on request, OpenAI's responses, completions and picture routes, GGUF models straight from Hugging Face, FLUX.2 klein beside SD-Turbo, recordings of any length for Whisper, long texts for Kokoro on slow chips. On OpenCL built kernels are kept on disk: the first prompt comes sooner from the second start on. Videos, 3D objects from a picture, voices from a recording, and chat models that learn from examples. Models by Ollama's names, and models in several files. Damaged model files can no longer end the process. Changed: the routes /ai/hive/* are off unless the host sets AiApiRouter.AllowHiveDirectives; update every server that others can reach. Full history: CHANGELOG.md</PackageReleaseNotes>
+		<PackageReleaseNotes>v1.6.1 - Fixed: room for a picture is made by its size (AiImageEngine.NeededBytes and MoreBytes), so a large FLUX.2 picture beside a loaded chat stays within the memory budget. HiveAiServed.Refused tells a host that a peer asked for a route it does not allow. Since 1.6.0 a program with its own hive routes has to name them in HiveAiServerHost.Allows. Full history: CHANGELOG.md</PackageReleaseNotes>
 		<Description>Ollama/OpenAI-compatible model server on the SpawnDev.ILGPU.ML inference engine (GGUF, KV-cache decode, WebGPU dispatch-plan capture/replay). One handler core, two transports: HTTP on desktop (drop-in for Ollama clients on :11434), MessagePort in the browser (shared/dedicated worker) - the same request/response shapes either way.</Description>
 	</PropertyGroup>
 
