@@ -63,7 +63,14 @@ try
     }
     if (args.Length > 0 && args[0] == "hive-swarm-unit")
     {
-        Environment.ExitCode = await HiveSwarmChecks.RunUnitAsync(args);
+        var transportLog = new TransportLog();
+        var logTo = Environment.GetEnvironmentVariable("TRANSPORT_LOG");
+        if (logTo != null) SIPSorcery.LogFactory.Set(transportLog);
+        var said = Console.Out;
+        HiveSwarmChecks.Said = transportLog.Say;
+        try { Environment.ExitCode = await HiveSwarmChecks.RunUnitAsync(args); }
+        catch (Exception ex) { transportLog.Say(ex.ToString()); if (logTo != null) transportLog.Write(logTo); throw; }
+        if (logTo != null && Environment.ExitCode != 0) transportLog.Write(logTo);
         return;
     }
     if (args.Length > 0 && args[0] == "hive-failover-test")

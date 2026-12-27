@@ -197,6 +197,8 @@ internal static class HiveSwarmChecks
     }
 
     /// <summary>`hive-swarm-unit`: the model-free checks alone (CPU accelerator, nothing loads, no GPU).</summary>
+    internal static Action<string> Said = _ => { };
+
     public static async Task<int> RunUnitAsync(string[] args)
     {
         int failures = 0;
@@ -206,7 +208,7 @@ internal static class HiveSwarmChecks
         await using var residency = new ModelResidency(acc);
         await using var registry = new ModelRegistry(new OllamaCacheModelProvider(new OllamaModelStore()), acc, 2048, residency);
         var router = NewRouter(registry);
-        await UnitChecksAsync(new DotNetCrypto(), router, Check);
+        await UnitChecksAsync(new DotNetCrypto(), router, (ok, what) => { Said($"{ok} {what}"); Check(ok, what); });
         Check(registry.GetState().Resident.Count == 0, "unit: nothing was loaded");
         Console.WriteLine($"RESULTS: Failed: {failures}");
         return failures;
