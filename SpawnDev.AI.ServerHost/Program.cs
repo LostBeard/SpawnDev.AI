@@ -395,7 +395,7 @@ residency.Register("speech", () => speech.IsLoaded, () => speech.NeededBytes,
 // They coexist deliberately, so a user switching voices does not pay a model load per switch.
 residency.Register("voice", () => voice.IsLoaded, () => 800L * 1024 * 1024,
     async () => { await voice.EvictAsync(); return true; });
-images.EvictOtherKind = () => residency.EnsureRoomForAsync("image");
+images.EvictOtherKind = () => residency.EnsureRoomForAsync("image", images.MoreBytes);
 speech.EvictOtherKind = () => residency.EnsureRoomForAsync("speech");
 voice.EvictOtherKind = () => residency.EnsureRoomForAsync("voice");
 

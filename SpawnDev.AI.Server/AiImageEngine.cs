@@ -28,8 +28,24 @@ public sealed record ImageModelOption(string Name, string RepoId, string Note = 
     /// <summary>The licence, in the words of the model's card.</summary>
     public string License { get; init; } = "";
 
-    /// <summary>Graphics memory it takes while it draws. Other models make room for that much.</summary>
+    /// <summary>Graphics memory it takes while it draws 512x512 from words. Other models make room for that much, and for more when a picture is larger or there are pictures to change.</summary>
     public long NeededBytes { get; init; } = 2_600L << 20;
+
+    /// <summary>The part of <see cref="NeededBytes"/> that it only has while it draws. Between two pictures the chip counts it as idle, and whoever needs room can have it.</summary>
+    public long WorkingBytes { get; init; }
+
+    /// <summary>
+    /// What a request takes beyond <see cref="NeededBytes"/>. Measured with FLUX.2 klein on an RTX 4070, the most that was allocated during two pictures: 5,881 MB for 512x512, 6,369 for 768x768 and
+    /// for 1024x576, 7,031 for 1024x1024; with a picture to change of the same size 7,995 for 512x512 and 10,519 for 1024x1024, and 13,184 with three of them (this says 14,250).
+    /// </summary>
+    internal long BeyondBytes(int width, int height, IReadOnlyList<AiImageInput> references)
+    {
+        if (Family != AiImageFamily.Flux2) return 0;
+        const double part = 512 * 512;
+        var given = references.Select(p => Flux2ReferencePrep.PreparedSize(p.Width, p.Height)).ToArray();
+        if (width == 0 && given.Length > 0) (width, height) = given[0];
+        return (long)(390e6 * Math.Max(0, width * height / part - 1)) + (given.Length == 0 ? 0 : 1_660_000_000 + (long)(460e6 * given.Sum(g => g.Width * g.Height / part)));
+    }
 
     /// <summary>The steps it was made for.</summary>
     public int Steps { get; init; } = 1;
@@ -157,8 +173,8 @@ public sealed class AiImageEngine : IDisposable
     private Painter? _painter;
     // The one that is loaded, or that is being loaded: what NeededBytes speaks of.
     private volatile ImageModelOption? _current;
-    // While room is made: what the pictures of the request take beside the model.
-    private long _pictureBytes;
+    // What the request that room is made for takes beyond the model's NeededBytes, or -1 while no room is made; and the most that a finished picture took since the model was loaded.
+    private long _pictureBytes = -1, _mostBytes;
 
     /// <param name="source">Where the files of the models come from.</param>
     /// <param name="http">Not used: everything comes from <paramref name="source"/>.</param>
@@ -191,8 +207,8 @@ public sealed class AiImageEngine : IDisposable
         },
         new(Flux2Klein.Name, Flux2Klein.Repo, "FLUX.2 klein 4B, four steps, up to 1024x1024, changes and combines pictures")
         {
-            // Measured on an RTX 4070 (Tuvok): 2.4 GB of weights and 3.2 GB that the decoder keeps after a picture of 512x512, and the text's 0.2 GB.
-            Family = AiImageFamily.Flux2, Download = Flux2Klein, License = "Apache License 2.0", Steps = 4, NeededBytes = 5_900_000_000,
+            // Measured on an RTX 4070 (Tuvok): 2.4 GB of weights and 3.2 GB that the decoder keeps after a picture of 512x512, and the text's 0.2 GB. 4.3 GB of it are in use between two pictures.
+            Family = AiImageFamily.Flux2, Download = Flux2Klein, License = "Apache License 2.0", Steps = 4, NeededBytes = 5_900_000_000, WorkingBytes = 1_600_000_000,
         },
     ];
 
@@ -213,7 +229,13 @@ public sealed class AiImageEngine : IDisposable
     public string LoadingModel => _current?.Name ?? "";
 
     /// <summary>Graphics memory that the model takes which is loaded or being loaded. While <see cref="EvictOtherKind"/> runs, with the pictures that go to the chip beside it.</summary>
-    public long NeededBytes => (_current ?? Resolve(null) ?? Models[0]).NeededBytes + Interlocked.Read(ref _pictureBytes);
+    public long NeededBytes => (_current ?? Resolve(null) ?? Models[0]).NeededBytes + Math.Max(Interlocked.Read(ref _pictureBytes), Interlocked.Read(ref _mostBytes));
+
+    /// <summary>
+    /// While <see cref="EvictOtherKind"/> runs with a model that is loaded: what it needs for this picture beside what it has. 0 for one that is not loaded, whose <see cref="NeededBytes"/> has all of
+    /// it. With SpawnDev.ILGPU.ML's residency: <c>images.EvictOtherKind = () => residency.EnsureRoomForAsync("image", images.MoreBytes);</c>
+    /// </summary>
+    public long MoreBytes => _painter is { } p && Interlocked.Read(ref _pictureBytes) is >= 0 and var now ? Math.Max(0, now - Interlocked.Read(ref _mostBytes)) + p.Option.WorkingBytes : 0;
 
     /// <summary>Progress callback while a model loads ((stage, pct)).</summary>
     public Action<string, int>? OnLoadProgress { get; set; }
@@ -246,13 +268,15 @@ public sealed class AiImageEngine : IDisposable
         var (width, height) = request.References.Count > 0 && request is { Width: null, Height: null } ? (0, 0) : (request.Width ?? request.Height ?? 512, request.Height ?? request.Width ?? 512);
         if (width > 0 && option.WrongSize(width, height) is { } wrong) throw new ArgumentException($"{option.Name} cannot draw {width}x{height}: {wrong}.");
 
-        await EngineGates.EnterAsync(_runGate, token => EnsureLoadedAsync(option, option.Family == AiImageFamily.Flux2 ? request.DeviceBytes(width, height) : 0, token), () => _painter?.Option == option, ct).ConfigureAwait(false);
+        var beyond = option.Family == AiImageFamily.Flux2 ? request.DeviceBytes(width, height) + option.BeyondBytes(width, height, request.References) : 0;
+        await EngineGates.EnterAsync(_runGate, token => EnsureLoadedAsync(option, beyond, token), () => _painter?.Option == option, ct).ConfigureAwait(false);
         try
         {
             ct.ThrowIfCancellationRequested();
             var seed = request.Seed ?? Random.Shared.Next();
             var clock = System.Diagnostics.Stopwatch.StartNew();
             var (rgba, w, h) = await _painter!.DrawAsync(request, width, height, seed, Math.Max(1, request.Steps ?? option.Steps), ct).ConfigureAwait(false);
+            Interlocked.Exchange(ref _mostBytes, Math.Max(beyond, Interlocked.Read(ref _mostBytes)));
             ct.ThrowIfCancellationRequested();
             return new AiGeneratedImage(rgba, w, h, seed, option.Name, clock.Elapsed.TotalMilliseconds);
         }
@@ -270,20 +294,21 @@ public sealed class AiImageEngine : IDisposable
             if (EvictOtherKind == null) return;
             Interlocked.Exchange(ref _pictureBytes, pictures);
             try { await EvictOtherKind().ConfigureAwait(false); }
-            finally { Interlocked.Exchange(ref _pictureBytes, 0); }
+            finally { Interlocked.Exchange(ref _pictureBytes, -1); }
         }
         await _loadGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             if (_painter?.Option == option)
             {
-                // It is there: this only says that it is in use. No room is made for the pictures then, since ModelResidency has nothing yet that asks for more beside a kind that is loaded.
+                // It is there: this says that it is in use, and MoreBytes how much more it needs for this picture than it holds.
                 await MakeRoomAsync().ConfigureAwait(false);
                 return;
             }
             // The one before goes first. While it is there, the kind counts as loaded, and no room would be made for a larger one.
             await EngineGates.ReplaceAsync(_runGate, Drop, ct).ConfigureAwait(false);
             _current = option;
+            Interlocked.Exchange(ref _mostBytes, 0);
             try
             {
                 await MakeRoomAsync().ConfigureAwait(false);
@@ -291,7 +316,7 @@ public sealed class AiImageEngine : IDisposable
             }
             finally
             {
-                if (_painter == null) _current = null;
+                if (_painter == null) { _current = null; Interlocked.Exchange(ref _mostBytes, 0); }
                 // The end-of-load marker - see AiSpeechEngine for why it is in a finally. The pipeline
                 // does not emit one of its own, so a failed load would strand the last stage.
                 OnLoadProgress?.Invoke("idle", 100);
@@ -308,6 +333,7 @@ public sealed class AiImageEngine : IDisposable
     {
         _painter?.Dispose();
         _painter = null;
+        Interlocked.Exchange(ref _mostBytes, 0);
         _current = null;
     }
 

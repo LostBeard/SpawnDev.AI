@@ -2,6 +2,12 @@
 
 Notable changes per release. Stable from 1.1.0.
 
+## SpawnDev.AI.Server 1.6.1 + SpawnDev.AI 1.6.1 + SpawnDev.AI.Hive 1.6.1 - unreleased
+
+- Fixed: room was made for a picture of 512x512, whatever the size. With `flux2-klein` a larger one, or one with pictures to change, went over the budget when a chat was loaded beside it.
+  `NeededBytes` grows with the picture now, and `AiImageEngine.MoreBytes` is what a model that is loaded needs beside what it has: hosts pass it to `ModelResidency.EnsureRoomForAsync("image",
+  images.MoreBytes)`. Gated by `picture-test`. (Found by Worf)
+
 ## SpawnDev.AI.Server 1.6.0 + SpawnDev.AI 1.6.0 + SpawnDev.AI.Hive 1.6.0 (new) - 2026-12-27 - Embeddings, reasoning, pictures, models from Hugging Face
 
 - Fixed: the adapter of a chat model that was deleted could not be taken back (`ModelRegistry.SetAdapterAsync(name, null)`), and the next model with its name would have had it. Gated by `hive-unit`.

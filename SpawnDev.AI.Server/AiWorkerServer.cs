@@ -679,7 +679,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             // it must never be the model something else evicts (a reload mid-utterance loses the turn being spoken).
             // Its memory is still counted: the budget is the accelerator's, which counts every buffer it allocated.
 
-            _images.EvictOtherKind = () => _residency.EnsureRoomForAsync("image");
+            _images.EvictOtherKind = () => _residency.EnsureRoomForAsync("image", _images.MoreBytes);
             _videos.EvictOtherKind = () => _residency.EnsureRoomForAsync("video");
             _meshes.EvictOtherKind = () => _residency.EnsureRoomForAsync("mesh");
             _registry.EvictOtherKind = () => _residency.EnsureRoomForAsync("chat");

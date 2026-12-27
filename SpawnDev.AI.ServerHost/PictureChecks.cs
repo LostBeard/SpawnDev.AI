@@ -186,6 +186,17 @@ internal static class PictureChecks
             var size = await Refused(new(Words) { Width = 300, Height = 300 });
             check(size.StartsWith("ArgumentException") && size.Contains("300x300"), $"a size it cannot draw ({size})");
             check((await Refused(new(Words) { Model = "nobody" })).StartsWith("FileNotFoundException"), "a model that is not there");
+            // What it took on an RTX 4070, in MB (2026-12-27, SpawnDev.AI 1.6.0). The room must be enough, and not much more than that.
+            var flux = AiImageEngine.Known.Single(m => m.Family == AiImageFamily.Flux2);
+            var off = new List<string>();
+            foreach (var (w, h, pictures, took) in new[] { (512, 512, 0, 5881), (768, 768, 0, 6369), (1024, 576, 0, 6369), (1024, 1024, 0, 7031), (512, 512, 1, 7995), (1024, 1024, 1, 10519), (1024, 1024, 3, 13184) })
+            {
+                var room = (flux.NeededBytes + flux.BeyondBytes(w, h, [.. Enumerable.Repeat(new AiImageInput(w, h, []), pictures)])) / 1e6;
+                if (room < took || room > took * 1.1) off.Add($"{w}x{h} with {pictures} pictures: {room:F0} for {took}");
+            }
+            // The pipeline makes a picture of more than 1024x1024 pixels smaller first.
+            var large = flux.BeyondBytes(0, 0, [new(4096, 2048, [])]) / (double)flux.BeyondBytes(1024, 1024, [new(1024, 1024, [])]);
+            check(off.Count == 0 && flux.BeyondBytes(256, 256, []) == 0 && large is > 0.95 and <= 1, $"the room grows with the picture and with those to change ({string.Join("; ", off)})");
             var given = new AiImageInput(64, 64, new byte[64 * 64 * 4]);
             var many = await Refused(new(Words) { References = [.. Enumerable.Repeat(given, option.MaxReferences + 1)] });
             check(many.StartsWith("ArgumentException"), $"more pictures than it takes ({many})");
@@ -207,7 +218,8 @@ internal static class PictureChecks
                 rooms.Clear();
                 await engine.EvictAsync();
                 await Refused(new(Words) { Model = "elsewhere", Take = take, References = [new(1024, 512, []) { Put = Put([]) }, new(300, 200, []) { Put = Put([]) }, given] });
-                var room = option.NeededBytes + 12 * (1024 * 512 + 300 * 200) + 4 * 1024 * 512 + 16 * 1024 * 1024;
+                var room = option.NeededBytes + 12 * (1024 * 512 + 300 * 200) + 4 * 1024 * 512 + 16 * 1024 * 1024
+                    + engine.Resolve("elsewhere")!.BeyondBytes(0, 0, [new(1024, 512, []), new(300, 200, []), given]);
                 check(rooms.SequenceEqual([$"elsewhere {room} to load"]) && engine.NeededBytes == engine.Resolve(null)!.NeededBytes, $"the room for the pictures on the chip is asked for with the model's ({string.Join(", ", rooms)}; {room})");
             }
             else
@@ -274,6 +286,38 @@ internal static class PictureChecks
                 check((changed.Width, changed.Height) == (512, 512) && !changed.Rgba.AsSpan().SequenceEqual(first.Rgba), "it changes a picture");
                 var wide = await Draw("wide", new(Words) { Seed = 7, Width = 1024, Height = 576 });
                 check((wide.Width, wide.Height) == (1024, 576), "it draws a wide one");
+
+                // A chat beside it, and a picture that is larger than the last one (Worf, 2026-12-27: 11,485 MB were taken with a budget of 10,444).
+                await engine.EvictAsync();
+                acc.ReclaimDeviceMemory(long.MaxValue);
+                var others = acc.AllocatedDeviceBytes;
+                await using (var residency = new ModelResidency(acc) { BudgetBytes = others + 10_450_000_000, Log = Console.WriteLine })
+                {
+                    MemoryBuffer1D<long, Stride1D.Dense>? chat = null;
+                    residency.Register("chat", () => chat != null, () => 4_400_000_000, () => { chat?.Dispose(); chat = null; return Task.FromResult(true); });
+                    residency.Register("image", () => engine.IsLoaded, () => engine.NeededBytes, async () => { await engine.EvictAsync(); return true; });
+                    var hook = engine.EvictOtherKind;
+                    var asked1 = new List<long>();
+                    engine.EvictOtherKind = () => { asked1.Add(engine.MoreBytes); return residency.EnsureRoomForAsync("image", engine.MoreBytes); };
+                    long most = 0;
+                    using var done = new CancellationTokenSource();
+                    var watch = Task.Factory.StartNew(() => { while (!done.IsCancellationRequested) { most = Math.Max(most, acc.AllocatedDeviceBytes - others); Thread.Sleep(1); } }, TaskCreationOptions.LongRunning);
+                    chat = acc.Allocate1D<long>(4_400_000_000 / 8);
+                    await engine.GenerateAsync(new AiImageRequest(Words) { Seed = 7 });
+                    var both = chat != null;
+                    await engine.GenerateAsync(new AiImageRequest(Words) { Seed = 7 });
+                    both &= chat != null;
+                    await engine.GenerateAsync(new AiImageRequest(Words) { Seed = 7, Width = 1024, Height = 1024 });
+                    var gone = chat == null;
+                    await engine.GenerateAsync(new AiImageRequest(Words) { Seed = 7, Width = 1024, Height = 1024 });
+                    done.Cancel();
+                    await watch;
+                    check(both, "a chat stays beside a picture of the usual size");
+                    check(gone && most <= 10_450_000_000, $"and makes room for a larger one: {most:N0} bytes at most with a budget of 10,450,000,000");
+                    check(asked1.SequenceEqual([0, option.WorkingBytes, 1_170_000_000 + option.WorkingBytes, option.WorkingBytes]), $"it asks for what it does not have yet ({string.Join(", ", asked1)})");
+                    chat?.Dispose();
+                    engine.EvictOtherKind = hook;
+                }
             }
 
             var provider = new HubModelProvider(source, http, [AiImageEngine.SdTurbo, AiImageEngine.Flux2Klein]);

@@ -23,7 +23,7 @@
 		     This project is the ONLY place in SpawnDev.AI that references Swarm and Hive; SpawnDev.AI and SpawnDev.AI.Server stay free of them.
 		     The peers of one hive have to speak the same handshake and wire (Swarm 0.2.0 and Swarm 0.2.5 each broke it): raise the versions below for all peers together. -->
 		<IsPackable>true</IsPackable>
-		<Version>1.6.0</Version>
+		<Version>1.6.1</Version>
 		<Description>SpawnDev.AI as a hive peer over SpawnDev.Swarm: binds a HiveAiServerHost (serve) and a HiveAiClient (call) to an authenticated SwarmSession.</Description>
 	</PropertyGroup>
 

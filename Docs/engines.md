@@ -98,6 +98,13 @@ var made = await images.GenerateAsync(new AiImageRequest("a photo of a red fox i
 
 The weights come with the first picture. An app that downloads them ahead gives `AiImageEngine.SdTurbo` or `AiImageEngine.Flux2Klein` to its `HubModelProvider`: one pull, one deletion.
 `Models` takes others of the same two kinds (`ImageModelOption.Family`). `NeededBytes` is what the model residency has to make room for.
+A larger picture takes more, and so do pictures to change: 5.9 GB for 512x512 with `flux2-klein`, 7.0 GB for 1024x1024. When the model is loaded already, `MoreBytes` says what it needs beside
+what it has. Hand it to SpawnDev.ILGPU.ML's residency:
+
+```csharp
+residency.Register("image", () => images.IsLoaded, () => images.NeededBytes, async () => { await images.EvictAsync(); return true; });
+images.EvictOtherKind = () => residency.EnsureRoomForAsync("image", images.MoreBytes);
+```
 
 ## Installing models (`OllamaModelInstaller`)
 
