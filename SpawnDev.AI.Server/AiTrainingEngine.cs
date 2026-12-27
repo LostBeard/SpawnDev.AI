@@ -262,8 +262,9 @@ public sealed class AiTrainingEngine(Func<string, CancellationToken, Task<Stream
     /// <summary>
     /// What a training takes on the chip: the model, the adapter with what the optimizer remembers of it, a fixed part, what every layer keeps until it is its turn on the way back, and three times the
     /// scores of the whole vocabulary for every token that is learned at once, in buffers of a power of two. Measured with SmolLM2 360M on a GeForce 940MX: 906 MB for 42 tokens, 1,109 MB for 222 and
-    /// 1,360 MB for 422, where this says 996, 1,229 and 1,479. (Later ones of the same chip took less: it gives back what it can when it gets full.) Qwen3 0.6B took 1,242 MB for short answers of many
-    /// lengths, where this says 1,276: buffers of several sizes stay until the end.
+    /// 1,360 MB for 422, where this says 1,076, 1,309 and 1,559. (Later ones of the same chip took less: it gives back what it can when it gets full.) Qwen3 0.6B took 1,242 MB for short answers of many
+    /// lengths, where this says 1,356: buffers of several sizes stay until the end. On an RTX 4070, whose driver keeps more for itself, SmolLM2 360M took 1,003 MB for 42 tokens, 1,044 MB for 222,
+    /// 1,118 MB for 422 and 1,374 MB for 1,622; with examples of many lengths 1,043 MB, where this says 1,081.
     /// </summary>
     internal static long Estimate(long model, GGUFModel header, int vocabulary, int rank, int longest, int learned)
         => model + model / 20 + 600_000_000 + 12L * rank * header.BlockCount * 8 * header.EmbeddingLength + 4L * longest * header.EmbeddingLength * (header.BlockCount + 32)
