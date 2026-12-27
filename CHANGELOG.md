@@ -2,7 +2,7 @@
 
 Notable changes per release. Stable from 1.1.0.
 
-## SpawnDev.AI.Server 1.6.0 + SpawnDev.AI 1.6.0 + SpawnDev.AI.Hive 1.6.0 (new) - unreleased - Embeddings, reasoning, pictures, models from Hugging Face
+## SpawnDev.AI.Server 1.6.0 + SpawnDev.AI 1.6.0 + SpawnDev.AI.Hive 1.6.0 (new) - 2026-12-27 - Embeddings, reasoning, pictures, models from Hugging Face
 
 - Fixed: the adapter of a chat model that was deleted could not be taken back (`ModelRegistry.SetAdapterAsync(name, null)`), and the next model with its name would have had it. Gated by `hive-unit`.
 - GGUF models on Hugging Face, gated by `hugging-face-test` (the real site):
@@ -61,7 +61,7 @@ Notable changes per release. Stable from 1.1.0.
   `AiTrainingData` reads what people have: JSON Lines, JSON and CSV, as OpenAI, ShareGPT and Alpaca write them, and says by line what is wrong. Gated by `train-test`.
 - Models learn from real chats: an example can have the assistant's tools (`AiTrainingExample.ToolsJson`), answers that are only shown (`OnlyShown`, OpenAI's `weight` 0) and thoughts (`Think`), and
   `AiTrainingData` reads and writes all three. `AiTrainingRequest.Rival` is the adapter in use now: it is tried on the same examples kept aside, so a host can refuse a new one that is worse. The new
-  `train-test qwen3 cuda tokens` compares the token ids of real chats with those of a training. Answers with thoughts need the ILGPU.ML after 5.8.85: up to that one `<think>` in a text is read as three tokens.
+  `train-test qwen3 cuda tokens` compares the token ids of real chats with those of a training. Answers with thoughts need ILGPU.ML 5.8.86: before it `<think>` in a text is read as three tokens.
 - Fixed: a request for a chat with a model that only draws, speaks or hears (`sd-turbo`) was refused after the loaded models had been dropped to make room for it. It is refused first now
   (`IAiModelProvider.ChatsAsync`; a provider that has other models beside chat models should implement it), and a hive does not count such models as ready. Gated by `local-models-test`. (Found by Lore and Worf)
 - `HubModelProvider.OpenAsync` opens the file of a chat model, and `HubModelOption.FilesOf` names the model whose files another one shares: deleting the second leaves the first its file.
