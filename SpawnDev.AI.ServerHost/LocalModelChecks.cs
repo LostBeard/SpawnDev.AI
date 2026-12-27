@@ -303,6 +303,14 @@ static class LocalModelChecks
         }
         object Chat(string model) => new { model, messages = new[] { new { role = "user", content = "Once upon a time" } }, stream = false, max_tokens = 4, options = new { num_predict = 4 } };
         check((await Tell("POST", "/api/chat", Chat(Toy))).Status == 200 && registry.GetState().Resident.Count == 1, "a chat model answers and is loaded");
+        // An answer that broke off goes on where it was (another computer of a hive takes over). This vocabulary puts a space of its own before a text, and the first space of what goes on is not that one.
+        async Task<string> Say(object[] messages, bool goesOn) => System.Text.Json.JsonDocument.Parse((await Tell("POST", "/api/chat", new { model = Toy, messages, stream = false, resume_final_message = goesOn, options = new { temperature = 0, num_predict = 40 } })).Body)
+            .RootElement.GetProperty("message").GetProperty("content").GetString()!;
+        var asked = new { role = "user", content = "Once upon a time" };
+        var whole = await Say([asked], false);
+        var cut = whole.IndexOf(' ', whole.Length / 3);
+        var rest = await Say([asked, new { role = "assistant", content = whole[..cut] }], true);
+        check(cut > 10 && rest.StartsWith(' ') && (whole[..cut] + rest).StartsWith(whole), $"an answer that broke off goes on with the space that comes next: '{whole[..cut]}' + '{rest}' ('{whole}')");
         var before = othersDropped;
         foreach (var installedOnly in new[] { false, true })
         {

@@ -212,31 +212,53 @@ internal static class PictureChecks
             }
             else
             {
+                long Used() => acc.AllocatedDeviceBytes - acc.ReclaimableDeviceBytes();
+                await engine.EvictAsync();
+                var empty = Used();
                 AiImageInput old = new(first.Width, first.Height, first.Rgba), there = new(first.Width, first.Height, []) { Put = Put(first.Rgba) };
                 var plain = await engine.GenerateAsync(new AiImageRequest(Words) { Seed = 7, Take = take });
                 check(plain.Rgba.Length == 0 && taken.AsSpan().SequenceEqual(first.Rgba), "taken from the chip, the picture is byte for byte the same");
                 var bytes = await engine.GenerateAsync(new AiImageRequest("make the fox blue") { Seed = 7, References = [old] });
-                var held = acc.AllocatedDeviceBytes - acc.ReclaimableDeviceBytes();
+                Console.WriteLine($"on the chip: {empty / 1e6:F0} MB without the model, {Used() / 1e6:F0} MB after the first changed picture");
                 taken = [];
                 bool gone = true;
                 await engine.GenerateAsync(new AiImageRequest("make the fox blue") { Seed = 7, References = [there], Take = async b => { var drop = engine.EvictAsync(); await Task.Delay(300); gone = drop.IsCompleted; await take(b); } });
                 check(taken.AsSpan().SequenceEqual(bytes.Rgba), "and so is one that was changed, from a picture on the chip");
                 check(!gone, "a model that is to be dropped stays until the pixels are taken");
-                foreach (var stop in new[] { AiImageStage.Reading, AiImageStage.Drawing, AiImageStage.Finishing })
+                // What the model keeps for the next picture depends on what it did before, so only the second time through tells whether something is left behind each time.
+                var used = new List<long>();
+                var slowest = 0d;
+                for (var round = 0; round < 3; round++)
                 {
-                    using var cancel = new CancellationTokenSource();
-                    taken = [];
-                    var stopped = false;
-                    try { await engine.GenerateAsync(new AiImageRequest("make the fox blue") { Seed = 7, References = [there], Take = take, Progress = p => { if (p.Stage == stop) cancel.Cancel(); } }, cancel.Token); }
-                    catch (OperationCanceledException) { stopped = true; }
-                    check(stopped && taken.Length == 0, $"stopped at {stop}, nothing is taken");
+                    foreach (var stop in new[] { AiImageStage.Reading, AiImageStage.Drawing, AiImageStage.Finishing })
+                    {
+                        using var cancel = new CancellationTokenSource();
+                        var since = Stopwatch.StartNew();
+                        taken = [];
+                        var stopped = false;
+                        try { await engine.GenerateAsync(new AiImageRequest("make the fox blue") { Seed = 7, References = [there], Take = take, Progress = p => { if (p.Stage == stop && !cancel.IsCancellationRequested) { since.Restart(); cancel.Cancel(); } } }, cancel.Token); }
+                        catch (OperationCanceledException) { stopped = true; }
+                        Console.WriteLine($"  stopped at {stop}: {since.Elapsed.TotalSeconds:F2} s after it was asked to, {Used() / 1e6:F0} MB");
+                        if (stop != AiImageStage.Finishing) slowest = Math.Max(slowest, since.Elapsed.TotalSeconds);
+                        check(stopped && taken.Length == 0, $"stopped at {stop}, nothing is taken");
+                    }
+                    var failed = await Refused(new("make the fox blue") { References = [there with { Put = _ => throw new IOException("no pixels") }] });
+                    check(failed.Contains("no pixels"), $"what goes wrong with the pixels is said ({failed})");
+                    await engine.GenerateAsync(new AiImageRequest("make the fox blue") { Seed = 7, References = [there], Take = take });
+                    check(taken.AsSpan().SequenceEqual(bytes.Rgba), "and the next one is drawn as before");
+                    used.Add(Used());
                 }
-                var failed = await Refused(new("make the fox blue") { References = [there with { Put = _ => throw new IOException("no pixels") }] });
-                check(failed.Contains("no pixels"), $"what goes wrong with the pixels is said ({failed})");
-                await engine.GenerateAsync(new AiImageRequest("make the fox blue") { Seed = 7, References = [there], Take = take });
-                check(taken.AsSpan().SequenceEqual(bytes.Rgba), "and the next one is drawn as before");
-                var after = acc.AllocatedDeviceBytes - acc.ReclaimableDeviceBytes();
-                check(after <= held, $"nothing of it is left on the chip ({held:N0} bytes in use before, {after:N0} after)");
+                check(slowest < 1, $"it stops soon after it is asked to ({slowest:F2} s at the most)");
+                // At most two of a round's pictures reach the pixels. What SpawnDev.ILGPU.ML 5.8.86 leaves for each of them: see AiImageEngine.MostLeftBehind.
+                var most = engine.MostLeftBehind;
+                engine.MostLeftBehind = 1;
+                await engine.GenerateAsync(new AiImageRequest(Words) { Seed = 7, Take = take });
+                check(!engine.IsLoaded && Used() <= empty + 1_000_000 && taken.AsSpan().SequenceEqual(first.Rgba), "before too much of that is there the model goes");
+                engine.MostLeftBehind = most;
+                await engine.GenerateAsync(new AiImageRequest(Words) { Seed = 7, Take = take });
+                check(engine.IsLoaded && taken.AsSpan().SequenceEqual(first.Rgba), "and it comes back for the next picture, which is the same");
+                await engine.EvictAsync();
+                check(used[2] - used[1] <= 2 * (4L << 20) && Used() <= empty + 1_000_000, $"nothing of what was stopped or failed is left on the chip ({string.Join(", ", used.Select(u => $"{u:N0}"))} bytes after each round; without the model {empty:N0} before, {Used():N0} after)");
             }
 
             if (toy)

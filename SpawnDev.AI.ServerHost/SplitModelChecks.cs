@@ -33,12 +33,13 @@ static class SplitModelChecks
         var store = new FileModelStore(folder);
         using var web = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
         var size = 0L;
+        HubModelOption? found = null;
         {
             var hub = new HuggingFaceModels(web);
             var file = await hub.FindAsync(RealName);
             size = file?.SizeBytes ?? 0;
             Check(file is { Parts: 2, SizeBytes: > 4_600_000_000 }, $"{RealName} is {file?.File}, {size:N0} bytes in {file?.Parts} files");
-            var provider = new HubModelProvider(new HttpClientModelSource(web, store), web, []) { HuggingFace = hub };
+            var provider = new HubModelProvider(new HttpClientModelSource(web, store), web, []) { HuggingFace = hub, OnFound = m => found = m };
             AiPullProgress last = default; var back = 0;
             await provider.PullAsync(RealName, p => { if (p.CompletedBytes < last.CompletedBytes) back++; last = p; return Task.CompletedTask; });
             Check(last.CompletedBytes == size && last.TotalBytes == size && back == 0, $"pulled: {last.CompletedBytes:N0} of {last.TotalBytes:N0}, {back} times back");
@@ -46,7 +47,8 @@ static class SplitModelChecks
         }
         using var none = new NoNetwork();
         using var offline = new HttpClient(none);
-        var local = new HubModelProvider(new HttpClientModelSource(offline, store), offline, []) { HuggingFace = new HuggingFaceModels(offline) };
+        // As after a restart: the program has written down what OnFound told it, and nothing is looked for in the network.
+        var local = new HubModelProvider(new HttpClientModelSource(offline, store), offline, [found!]);
         using (var context = MLContext.Create().ToContext())
         using (var acc = which switch
         {

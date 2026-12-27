@@ -266,7 +266,7 @@ public sealed class AiTrainingEngine(Func<string, CancellationToken, Task<Stream
     /// lengths, where this says 1,276: buffers of several sizes stay until the end.
     /// </summary>
     internal static long Estimate(long model, GGUFModel header, int vocabulary, int rank, int longest, int learned)
-        => model + model / 20 + 520_000_000 + 12L * rank * header.BlockCount * 8 * header.EmbeddingLength + 4L * longest * header.EmbeddingLength * (header.BlockCount + 32)
+        => model + model / 20 + 600_000_000 + 12L * rank * header.BlockCount * 8 * header.EmbeddingLength + 4L * longest * header.EmbeddingLength * (header.BlockCount + 32)
             + 3L * (long)System.Numerics.BitOperations.RoundUpToPowerOf2((ulong)(4L * learned * vocabulary));
 
     private static IEnumerable<(IReadOnlyList<AiTrainingExample> Examples, Func<List<Sequence>, List<Sequence>, List<Sequence>> To)> Split(AiTrainingRequest request)

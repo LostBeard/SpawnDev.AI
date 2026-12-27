@@ -428,7 +428,7 @@ public sealed class AiChatEngine : IAiChatService
         {
             // The text streamed from here CONTINUES the resumed message: on a SentencePiece vocab the detokenizer keeps the first token's leading space
             // (the space at the splice) instead of trimming it as it does for a fresh answer. Both GGUF engines (session and batch decoder) read it.
-            // 🔴 Without it the splice loses its space: gemma3:270m's resumed " other colors. This scattering..." came out as "other colors. This
+            // 🔴 Without it the splice loses its space on a vocabulary that puts one of its own before a text (Gemma did, too, before ML 5.8.86): gemma3:270m's resumed " other colors. This scattering..." came out as "other colors. This
             // scattering..." (resume-test's SentencePiece red-check, ML 5.8.47, CUDA, 2026-11-30).
             cfg.Continuation = true;
             // The cap covers the whole message: the resumed tokens were generated already (by the interrupted request).

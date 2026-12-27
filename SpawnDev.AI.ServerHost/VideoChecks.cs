@@ -136,6 +136,14 @@ internal static class VideoChecks
         check(Same(await Make("dropped", new(Words)), first) && !gone, "and makes the same video afterwards, which nothing else can disturb until its file is written");
         var after = acc.AllocatedDeviceBytes - acc.ReclaimableDeviceBytes();
         check(!engine.IsLoaded && after <= held, $"nothing of it all is left on the chip ({held:N0} bytes in use after the first, {after:N0} now)");
+        if (folder == null) return;
+        // As an app asks for it, for somebody to look at: at 256x256 this model draws poorly.
+        raw.OnFrames = null;
+        var whole = Stopwatch.StartNew();
+        var full = await engine.GenerateAsync(new(Words) { Seed = 7 });
+        Console.WriteLine($"full size: {full.Width}x{full.Height}, {full.Frames} frames after {whole.Elapsed.TotalSeconds:F1} s with loading");
+        foreach (var at in new[] { 0, 32, 64, 96 }) await File.WriteAllBytesAsync(Path.Combine(folder, $"{what}-full-{at}.png"), PngEncoder.EncodeRgba(Rgba(Frame(full, at)), full.Width, full.Height));
+        check((full.Width, full.Height, full.Frames) == (704, 480, 97), "a video of the size that is made when nothing else is asked for");
     }
 
     /// <summary>A ball in front of a wall.</summary>

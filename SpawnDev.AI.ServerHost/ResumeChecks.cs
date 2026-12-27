@@ -170,6 +170,10 @@ internal static class ResumeChecks
             + $"(\"{Short(prefix)}\" + \"{Short(continuation)}\")");
         if (pass == null) return;
 
+        // A vocabulary that puts a space of its own before a text: then the first space of what it says is not the text's. Gemma does not (add_space_prefix false),
+        // and since SpawnDev.ILGPU.ML 5.8.86 its first space stays in a fresh answer, too.
+        bool marksTheStart;
+        await using (var lease = await registry.AcquireAsync(model)) { var t = lease.Model.Tokenizer; marksTheStart = !byteLevel && (t.AddSpacePrefix || t.RemoveExtraWhitespaces); }
         async Task<string> GenerateAsync(bool continuationFlag)
         {
             await using var lease = await registry.AcquireAsync(model);
@@ -182,8 +186,8 @@ internal static class ResumeChecks
         Console.WriteLine($"    Continuation true: \"{Short(withFlag)}\"; false: \"{Short(withoutFlag)}\"");
         Check(withFlag == pass.RawOutput && withFlag == continuation,
             $"{model}: the resumed pass's prompt ids generated again with Continuation true give exactly its text (the pair)");
-        if (byteLevel)
-            Check(withoutFlag == withFlag, $"{model}: byte-level BPE: Continuation false gives the same text (the flag changes nothing on this vocabulary)");
+        if (!marksTheStart)
+            Check(withoutFlag == withFlag, $"{model}: {(byteLevel ? "byte-level BPE" : "SentencePiece without a space of its own")}: Continuation false gives the same text (the flag changes nothing on this vocabulary)");
         else
             Check(withoutFlag == withFlag[1..] && prefix + withoutFlag != fullText,
                 $"{model}: red-check: SentencePiece with Continuation false loses the leading space, and prefix + that text is not the uninterrupted text "

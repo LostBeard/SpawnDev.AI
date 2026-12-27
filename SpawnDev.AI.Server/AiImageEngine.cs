@@ -256,7 +256,11 @@ public sealed class AiImageEngine : IDisposable
             ct.ThrowIfCancellationRequested();
             return new AiGeneratedImage(rgba, w, h, seed, option.Name, clock.Elapsed.TotalMilliseconds);
         }
-        finally { _runGate.Release(); }
+        finally
+        {
+            if (_painter?.LeftBehind > MostLeftBehind) Drop(); // the next picture loads it again
+            _runGate.Release();
+        }
     }
 
     private async Task EnsureLoadedAsync(ImageModelOption option, long pictures, CancellationToken ct)
@@ -314,10 +318,18 @@ public sealed class AiImageEngine : IDisposable
         _runGate.Dispose();
     }
 
+    /// <summary>
+    /// SpawnDev.ILGPU.ML 5.8.86 leaves 4 MiB on the chip for each picture that FLUX.2 draws, and as much for each part of a larger one, until the model goes (measured 2026-12-27). So it goes when that has
+    /// become this much, which is 128 pictures of 512x512. To be removed with the version that gives it back.
+    /// </summary>
+    internal long MostLeftBehind { get; set; } = 512L << 20;
+
     /// <summary>A loaded model that draws.</summary>
     private abstract class Painter(ImageModelOption option) : IDisposable
     {
         public ImageModelOption Option => option;
+        /// <summary>Bytes on the chip that only <see cref="Dispose"/> frees, and that become more with each picture.</summary>
+        public long LeftBehind { get; protected set; }
         public abstract Task<(byte[] Rgba, int Width, int Height)> DrawAsync(AiImageRequest request, int width, int height, int seed, int steps, CancellationToken ct);
         public abstract void Dispose();
     }
@@ -351,6 +363,8 @@ public sealed class AiImageEngine : IDisposable
         public static async Task<Painter> LoadAsync(AiImageEngine engine, ImageModelOption option)
         {
             var pipe = await Flux2Pipeline.CreateAsync(engine._accelerator, engine._source, option.RepoId, 512, engine.OnLoadProgress).ConfigureAwait(false);
+            // ML 5.8.86 does not give back what the encoder makes of a picture that is changed: 0.5 MB for each one of 512x512, until the model goes. This way the next one takes its place.
+            if (pipe.VaeEncoderFactory is { } encoder) pipe.VaeEncoderFactory = async (height, width) => { var session = await encoder(height, width).ConfigureAwait(false); session.OutputsLiveUntilNextRun = true; return session; };
             // The next picture then needs no load. EvictAsync frees it.
             pipe.KeepTransformerResident = true;
             return new FluxPainter(option, pipe, engine._accelerator);
@@ -373,7 +387,10 @@ public sealed class AiImageEngine : IDisposable
                     await chip.SynchronizeAsync().ConfigureAwait(false); // the ints go here
                     references.Add(Flux2ReferenceImage.FromDevice(there[^1].View, picture.Width, picture.Height));
                 }
-                using var image = await RunAsync(request, references, width, height, seed, steps).ConfigureAwait(false);
+                using var image = await RunAsync(request, references, width, height, seed, steps, ct).ConfigureAwait(false);
+                // It draws in parts of 512x512 that lie 128 over each other.
+                static int Parts(int side) => side <= 512 ? 1 : (side - 128 + 383) / 384;
+                LeftBehind += (4L << 20) * Parts(image.Width) * Parts(image.Height);
                 if (request.Take == null) return (image.Rgba, image.Width, image.Height);
                 ct.ThrowIfCancellationRequested();
                 using var pixels = chip.Allocate1D<int>((long)image.Width * image.Height);
@@ -390,10 +407,10 @@ public sealed class AiImageEngine : IDisposable
             }
         }
 
-        private Task<Flux2Image> RunAsync(AiImageRequest request, List<Flux2ReferenceImage> references, int width, int height, int seed, int steps)
+        private Task<Flux2Image> RunAsync(AiImageRequest request, List<Flux2ReferenceImage> references, int width, int height, int seed, int steps, CancellationToken ct)
             => pipe.RunAsync(new Flux2Request
             {
-                Prompt = request.Prompt, Seed = seed, Steps = steps, Width = width, Height = height, DeviceImage = request.Take != null,
+                Prompt = request.Prompt, Seed = seed, Steps = steps, Width = width, Height = height, DeviceImage = request.Take != null, Cancel = ct,
                 References = references.Count == 0 ? null : references,
                 Progress = (stage, step, _) => request.Progress?.Invoke(stage switch
                 {
