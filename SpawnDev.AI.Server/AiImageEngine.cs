@@ -35,7 +35,7 @@ public sealed record ImageModelOption(string Name, string RepoId, string Note = 
     public long? BrowserNeededBytes { get; init; }
 
     /// <summary>The part of <see cref="NeededBytes"/> that it only has while it draws. Between two pictures the chip counts it as idle, and whoever needs room can have it. Not in the browser: there
-    /// the model keeps all of it until it goes.</summary>
+    /// the model keeps nearly all of it until it goes.</summary>
     public long WorkingBytes { get; init; }
 
     /// <summary>
@@ -208,8 +208,8 @@ public sealed class AiImageEngine : IDisposable
         new(SdTurbo.Name, SdTurbo.Repo, "verified - single-step 512x512, E2E-gated on WebGPU/CUDA/OpenCL")
         {
             Download = SdTurbo, License = "Stability AI Non-Commercial Research Community License",
-            // Measured on an RTX 4070 (2026-12-27): at most 6,757 MB on CUDA and 6,688 on OpenCL, of which 4,800 and 4,712 stay in use between two pictures; in Chrome (WebGPU) 4,749, all of which stay.
-            NeededBytes = 6_760_000_000, WorkingBytes = 1_960_000_000, BrowserNeededBytes = 4_750_000_000,
+            // Measured on an RTX 4070 (2026-12-27): at most 6,757 MB on CUDA and 6,688 on OpenCL, of which 4,800 and 4,712 stay in use between two pictures; in Chrome (WebGPU) 5,064, of which 4,740 stay.
+            NeededBytes = 6_760_000_000, WorkingBytes = 1_960_000_000, BrowserNeededBytes = 5_100_000_000,
         },
         new(Flux2Klein.Name, Flux2Klein.Repo, "FLUX.2 klein 4B, four steps, up to 1024x1024, changes and combines pictures")
         {
