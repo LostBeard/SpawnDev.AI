@@ -7,6 +7,7 @@ Notable changes per release. Stable from 1.1.0.
 - Fixed: room was made for a picture of 512x512, whatever the size. With `flux2-klein` a larger one, or one with pictures to change, went over the budget when a chat was loaded beside it.
   `NeededBytes` grows with the picture now, and `AiImageEngine.MoreBytes` is what a model that is loaded needs beside what it has: hosts pass it to `ModelResidency.EnsureRoomForAsync("image",
   images.MoreBytes)`. Gated by `picture-test`. (Found by Worf)
+- `HiveAiServed.Refused`: `HiveAiServerHost.Served` tells a host that a peer asked for a route which `Allows` does not let through. Gated by `hive-swarm-unit`.
 
 ## SpawnDev.AI.Server 1.6.0 + SpawnDev.AI 1.6.0 + SpawnDev.AI.Hive 1.6.0 (new) - 2026-12-27 - Embeddings, reasoning, pictures, models from Hugging Face
 

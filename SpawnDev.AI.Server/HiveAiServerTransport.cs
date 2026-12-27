@@ -61,7 +61,11 @@ public sealed class HiveAiServerTransport : AiWireFrameTransport
 /// <param name="Cancelled">The client's Cancel tripped its Aborted.</param>
 /// <param name="ChannelClosed">The channel closed while it was served.</param>
 /// <param name="SendFailure">The channel's send failed (the response could not be finished), else null.</param>
-public sealed record HiveAiServed(Guid RequestId, string Method, string Path, uint FramesSent, bool Cancelled, bool ChannelClosed, Exception? SendFailure);
+public sealed record HiveAiServed(Guid RequestId, string Method, string Path, uint FramesSent, bool Cancelled, bool ChannelClosed, Exception? SendFailure)
+{
+    /// <summary><see cref="HiveAiServerHost.Allows"/> refused it: the peer got the 404 of an unknown route, and the server never saw it.</summary>
+    public bool Refused { get; init; }
+}
 
 /// <summary>
 /// What other members of a hive may ask of this one, unless the host decides otherwise (<see cref="HiveAiServerHost.Allows"/>): to answer chats and to make embeddings, which models it has, and what
@@ -137,7 +141,7 @@ public sealed class HiveAiServerHost
         request.Body.IsEmpty ? null : System.Text.Encoding.UTF8.GetString(request.Body.Span));
 
     /// <summary>
-    /// Whether the peer may ask this (method, path). A request that it refuses gets the 404 of an unknown route and never reaches the server. <see cref="HivePeerRoutes.Allows"/> unless set.
+    /// Whether the peer may ask this (method, path). A request that it refuses gets the 404 of an unknown route and never reaches the server; <see cref="Served"/> tells (<see cref="HiveAiServed.Refused"/>). <see cref="HivePeerRoutes.Allows"/> unless set.
     /// </summary>
     public Func<string, string, bool> Allows { get; set; } = HivePeerRoutes.Allows;
 
@@ -183,12 +187,14 @@ public sealed class HiveAiServerHost
             CarryHeaders = CarryHeaders,
         };
         Exception? sendFailure = null;
+        bool refused = false;
         try
         {
             Serving?.Invoke(request);
             if (Allows(request.Method, request.Path)) await _serve(request, t).ConfigureAwait(false);
             else
             {
+                refused = true;
                 await t.WriteJsonAsync(404, new { error = $"unknown route {request.Method} {request.Path}" }).ConfigureAwait(false);
                 await t.EndAsync().ConfigureAwait(false);
             }
@@ -203,7 +209,7 @@ public sealed class HiveAiServerHost
             _inFlight.TryRemove(request.RequestId, out _);
             bool cancelled = cancel.IsCancellationRequested;
             cancel.Dispose();
-            Served?.Invoke(new HiveAiServed(request.RequestId, request.Method, request.Path, t.FramesSent, cancelled, _closed.IsCancellationRequested, sendFailure));
+            Served?.Invoke(new HiveAiServed(request.RequestId, request.Method, request.Path, t.FramesSent, cancelled, _closed.IsCancellationRequested, sendFailure) { Refused = refused });
         }
     }
 
