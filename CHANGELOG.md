@@ -13,6 +13,11 @@ Notable changes per release. Stable from 1.1.0.
     off, and is compared with the registry's sha256. `HeaderAsync` reads what a model is before a download. Off by default. Gated by `ollama-registry-test`.
   - `HubModelProvider.Add` and `Remove` change the list while requests are answered. POST `/ai/models` (`AiApiRouter.AllowAddingModels`, on in `AiWorkerServer` only) does it for a page
     whose models run in a worker. The worker also takes `/api/pull` and `/api/delete` now: a page can download ahead of a chat.
+  - A model that llama.cpp's `gguf-split` cut into several files is one model: listed once with the size of all of them, downloaded, continued, read and deleted as one. One of which a file is missing
+    is not offered. Also for models that lie on the disk. Gated by `split-model-test`.
+  - Every model of a repository has a name of its own. One repository in six has a quantization more than once, and of some of those files only one could be pulled.
+  - What a search tells before a download: `HubRepo.Quantizations`, `HubRepo.KnownFormat` (whether the engine writes a chat the way the model has learned it), and `HuggingFaceModels.SupportAsync`:
+    whether the engine runs a model and what is missing if not, from the few megabytes of its header. All by Worf; described in [Docs/hosting.md](Docs/hosting.md#models-from-hugging-face).
 - Embeddings: `/api/embed`, `/api/embeddings` and `/v1/embeddings` with all-MiniLM-L6-v2 (`AiEmbeddingEngine`, `HubModelOption.Embedding`, `AiApiRouter.Embeddings`; off unless the host
   sets it). Gated by `embedding-test`.
 - Reasoning on request, on every chat route (Docs/protocols.md): `AiChatRequest.Think`, `OnThinking` and `AiChatResult.Thinking`; `think` of the Ollama routes, OpenAI's effort,
@@ -80,7 +85,9 @@ Notable changes per release. Stable from 1.1.0.
 - Fixed: a long text broke the engine on a slow chip (GeForce 940MX, from about 200 characters): one kernel of Kokoro's vocoder ran longer than the 2 s after which Windows resets a graphics
   driver. A text is said in parts now, as long as the measured speed allows, and none is longer than the model can take. A long sentence is cut evenly, at a comma if there is one, so
   that no word is left over to be said alone; an emoji that is left over is not said. Gated by `voice-pull-test`.
-- On SpawnDev.ILGPU.ML 5.8.85: a damaged or hostile model file from somebody else can no longer end the process, hang it or take its memory.
+- On SpawnDev.ILGPU.ML 5.8.86: a damaged or hostile model file from somebody else can no longer end the process, hang it or take its memory.
+- **Fixed with it: LFM2 and LFM2.5 as GGUF files.** The last scaling of the model was left out. Answers were more random than the temperature asked for, the most likely word was now and then another one, and log-probabilities were
+  too even. Whoever lowered the temperature for such a model because of that can set it back. Checked against llama.cpp. ONNX files of these models were right.
 - On SpawnDev.ILGPU 5.4.99. Fixed with it (since 5.4.97), on OpenCL: embeddings made while another model answered came out wrong, and so did the answer. And the server keeps the kernels that an OpenCL
   driver has built (`OpenCLKernelStore`): on an Intel HD 620 Qwen3 0.6B read its first prompt in 2.3 s from the second start on, instead of 25 s in every start.
 - Pictures with FLUX.2 klein 4B (`flux2-klein`, Apache 2.0) beside SD-Turbo, which stays the default: up to 1024x1024, and it changes or combines pictures it is given.

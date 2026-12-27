@@ -47,6 +47,49 @@ var router = new AiApiRouter(engine)
 - `Offers` hides chat models from the callers of one router, for example one with an adapter that learned from private chats: `Offers = name => name != "my-own"`.
 - Models come and go through `HubModelProvider`. `OllamaCacheModelProvider` only reads Ollama's own store and refuses both routes.
 
+### Models from Hugging Face
+
+`HuggingFaceModels` finds GGUF models on Hugging Face, in a browser too (1.6.0+). It is off unless the host sets it:
+
+```csharp
+var hub = new HuggingFaceModels(http);
+provider.HuggingFace = hub;                     // a pull may name any model there: hf.co/owner/repo:Q4_K_M, as with Ollama
+provider.OnFound = model => Remember(model);    // to add it again at the next start, with provider.Add(model)
+provider.OnDeleted = name => Forget(name);
+
+foreach (var repo in await hub.SearchAsync("qwen3 4b"))
+    Console.WriteLine($"{repo.Id}: {string.Join(", ", repo.Quantizations)}");
+
+var file = await hub.FindAsync("hf.co/Qwen/Qwen3-4B-GGUF");             // Q4_K_M, or else the smallest from 4 bits on
+if (file != null)
+{
+    var support = await hub.SupportAsync(file.Repo, file.File);           // reads the header, a few megabytes
+    Console.WriteLine($"{file.Name}, {file.SizeBytes / 1e9:F1} GB: {support.Text}");
+}
+```
+
+- The words of a search and the names of repositories go to huggingface.co. Ask only when the user does. A chat with an unknown model never looks there.
+- `SupportAsync` tells before the download whether the engine runs the model, and what is missing if not. `StartOfAsync` reads the first 128 KB only, for the length of a chat and what it costs in memory.
+- `HubRepo.KnownFormat` false: the engine does not know how this model was taught to chat and uses ChatML. Its answers can be worse for it.
+- A model in several files (`name-00001-of-00003.gguf`) is one entry, one download and one deletion; `HubFile.Parts` counts its files.
+- Every model has its own licence, which Hugging Face shows on the model's page. Repositories that ask for a sign-in (`HubRepo.Gated`) cannot be downloaded from here.
+
+### Models by their names at Ollama
+
+A server can fetch models by the names that Ollama gives them, into its own store and without Ollama (1.6.0+). It is off unless the host sets it, and it is for programs only: the registry does not answer web pages.
+
+```csharp
+var ollama = new OllamaRegistry(http);
+provider.Ollama = ollama;                       // a pull may name llama3.2:1b or someone/model:tag; OnFound and OnDeleted as above
+
+if (await ollama.FindAsync("llama3.2:1b") is { } model)
+    Console.WriteLine($"{model.Name}, {model.SizeBytes / 1e9:F1} GB: {GgufSupport.Of(await ollama.HeaderAsync(model), model.SizeBytes).Text}");
+```
+
+- The names go to registry.ollama.ai, and only with a pull or with these two calls. A chat with an unknown model never asks there.
+- A download goes on where it broke off, and the finished file is compared with the registry's sha256. A damaged one is not kept.
+- The registry has no search and no list of a model's tags. A name without a tag means `latest`.
+
 ## Browser (shared worker, WebGPU)
 
 `AiWorkerServer` runs the identical router inside a (shared) web worker, owning the WebGPU accelerator
