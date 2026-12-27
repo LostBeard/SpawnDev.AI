@@ -7,6 +7,8 @@ Notable changes per release. Stable from 1.1.0.
 - Fixed: room was made for a picture of 512x512, whatever the size. With `flux2-klein` a larger one, or one with pictures to change, went over the budget when a chat was loaded beside it.
   `NeededBytes` grows with the picture now, and `AiImageEngine.MoreBytes` is what a model that is loaded needs beside what it has: hosts pass it to `ModelResidency.EnsureRoomForAsync("image",
   images.MoreBytes)`. Gated by `picture-test`. (Found by Worf)
+- Fixed: SD-Turbo was counted with 2.7 GB. It takes 6.8 GB on a desktop and 4.75 GB in the browser (`ImageModelOption.BrowserNeededBytes`), so a large chat beside it went over the budget.
+  The browser worker's budget is 6.3 GB instead of 4.3, which is what a chat and SD-Turbo together took there all along. Gated by `picture-test`.
 - `HiveAiServed.Refused`: `HiveAiServerHost.Served` tells a host that a peer asked for a route which `Allows` does not let through. Gated by `hive-swarm-unit`.
 - On SpawnDev.RTC 2.5.24. **Fixed with it: a busy connection between two peers lost packets, and could end because of it.** Two receive loops wrote into the same buffer. And a desktop process kept a
   thread for every peer that had left. (Both fixed by Seven)

@@ -181,6 +181,20 @@ internal static class PictureChecks
                 catch (Exception ex) { wrong.Add($"after {wait} ms: {ex.GetType().Name} {ex.Message}"); }
             await engine.EvictAsync();
             check(wrong.Count == 0 && !engine.IsLoaded, $"dropped while it draws, it still finishes ({string.Join("; ", wrong)})");
+            if (!toy)
+            {
+                // Is NeededBytes what it takes? Other models make room for that much, so less is an overflow, and much more drops them for nothing.
+                acc.ReclaimDeviceMemory(long.MaxValue);
+                long atRest = acc.AllocatedDeviceBytes, peak = 0;
+                using var enough = new CancellationTokenSource();
+                var look = Task.Factory.StartNew(() => { while (!enough.IsCancellationRequested) { peak = Math.Max(peak, acc.AllocatedDeviceBytes - atRest); Thread.Sleep(1); } }, TaskCreationOptions.LongRunning);
+                for (int i = 0; i < 2; i++) await engine.GenerateAsync(new AiImageRequest(Words) { Seed = 7 });
+                peak = Math.Max(peak, acc.AllocatedDeviceBytes - atRest);
+                enough.Cancel();
+                await look;
+                check(peak <= engine.NeededBytes && peak > engine.NeededBytes * 0.8, $"it takes what it says: {peak:N0} bytes at most, and {engine.NeededBytes:N0} are asked for");
+                await engine.EvictAsync();
+            }
 
             async Task<string> Refused(AiImageRequest request) { try { await engine.GenerateAsync(request); return "nothing"; } catch (Exception ex) { return $"{ex.GetType().Name}: {ex.Message}"; } }
             var size = await Refused(new(Words) { Width = 300, Height = 300 });

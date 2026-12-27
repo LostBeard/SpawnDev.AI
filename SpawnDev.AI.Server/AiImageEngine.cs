@@ -29,9 +29,13 @@ public sealed record ImageModelOption(string Name, string RepoId, string Note = 
     public string License { get; init; } = "";
 
     /// <summary>Graphics memory it takes while it draws 512x512 from words. Other models make room for that much, and for more when a picture is larger or there are pictures to change.</summary>
-    public long NeededBytes { get; init; } = 2_600L << 20;
+    public long NeededBytes { get; init; } = 6_760_000_000;
 
-    /// <summary>The part of <see cref="NeededBytes"/> that it only has while it draws. Between two pictures the chip counts it as idle, and whoever needs room can have it.</summary>
+    /// <summary>The same in the browser (WebGPU), where a model can take less. Null: <see cref="NeededBytes"/>.</summary>
+    public long? BrowserNeededBytes { get; init; }
+
+    /// <summary>The part of <see cref="NeededBytes"/> that it only has while it draws. Between two pictures the chip counts it as idle, and whoever needs room can have it. Not in the browser: there
+    /// the model keeps all of it until it goes.</summary>
     public long WorkingBytes { get; init; }
 
     /// <summary>
@@ -204,6 +208,8 @@ public sealed class AiImageEngine : IDisposable
         new(SdTurbo.Name, SdTurbo.Repo, "verified - single-step 512x512, E2E-gated on WebGPU/CUDA/OpenCL")
         {
             Download = SdTurbo, License = "Stability AI Non-Commercial Research Community License",
+            // Measured on an RTX 4070 (2026-12-27): at most 6,757 MB on CUDA and 6,688 on OpenCL, of which 4,800 and 4,712 stay in use between two pictures; in Chrome (WebGPU) 4,749, all of which stay.
+            NeededBytes = 6_760_000_000, WorkingBytes = 1_960_000_000, BrowserNeededBytes = 4_750_000_000,
         },
         new(Flux2Klein.Name, Flux2Klein.Repo, "FLUX.2 klein 4B, four steps, up to 1024x1024, changes and combines pictures")
         {
@@ -229,13 +235,16 @@ public sealed class AiImageEngine : IDisposable
     public string LoadingModel => _current?.Name ?? "";
 
     /// <summary>Graphics memory that the model takes which is loaded or being loaded. While <see cref="EvictOtherKind"/> runs, with the pictures that go to the chip beside it.</summary>
-    public long NeededBytes => (_current ?? Resolve(null) ?? Models[0]).NeededBytes + Math.Max(Interlocked.Read(ref _pictureBytes), Interlocked.Read(ref _mostBytes));
+    public long NeededBytes => Needs(_current ?? Resolve(null) ?? Models[0]) + Math.Max(Interlocked.Read(ref _pictureBytes), Interlocked.Read(ref _mostBytes));
+
+    private bool InBrowser => _accelerator.AcceleratorType == AcceleratorType.WebGPU;
+    private long Needs(ImageModelOption option) => InBrowser ? option.BrowserNeededBytes ?? option.NeededBytes : option.NeededBytes;
 
     /// <summary>
     /// While <see cref="EvictOtherKind"/> runs with a model that is loaded: what it needs for this picture beside what it has. 0 for one that is not loaded, whose <see cref="NeededBytes"/> has all of
     /// it. With SpawnDev.ILGPU.ML's residency: <c>images.EvictOtherKind = () => residency.EnsureRoomForAsync("image", images.MoreBytes);</c>
     /// </summary>
-    public long MoreBytes => _painter is { } p && Interlocked.Read(ref _pictureBytes) is >= 0 and var now ? Math.Max(0, now - Interlocked.Read(ref _mostBytes)) + p.Option.WorkingBytes : 0;
+    public long MoreBytes => _painter is { } p && Interlocked.Read(ref _pictureBytes) is >= 0 and var now ? Math.Max(0, now - Interlocked.Read(ref _mostBytes)) + (InBrowser ? 0 : p.Option.WorkingBytes) : 0;
 
     /// <summary>Progress callback while a model loads ((stage, pct)).</summary>
     public Action<string, int>? OnLoadProgress { get; set; }

@@ -208,11 +208,11 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     /// </summary>
     /// <remarks>
     /// ⚠️ A guess, and necessarily so: WebGPU reports buffer LIMITS, not free memory, so there is nothing
-    /// to read. 4 GB comfortably holds the LLM, the recogniser and the voice at once - the set one
-    /// conversation turn needs - while still forcing SD-Turbo to trade against the LLM, which is the
-    /// pairing that actually OOM'd the device and crashed the page.
+    /// to read. It holds a chat and SD-Turbo side by side (measured in Chrome, 2026-12-27: 1.1 + 4.75 GB), so that
+    /// a talk with pictures does not load both again for every turn; a third model has to trade against them.
+    /// It was 4 GB before, with SD-Turbo counted as 2.7: the same pair was let in then, and took the same 5.86 GB.
     /// </remarks>
-    private const long BrowserVramBudgetBytes = 4L * 1024 * 1024 * 1024;
+    private const long BrowserVramBudgetBytes = 6_300_000_000;
 
     private AiSpeechEngine? _speech;
     private AiVoiceEngine? _voice;
