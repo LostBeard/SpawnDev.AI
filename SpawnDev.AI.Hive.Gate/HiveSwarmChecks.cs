@@ -273,9 +273,11 @@ internal static class HiveSwarmChecks
                 if (asked.Status == 404 && asked.Terminal.Data!.Contains("unknown route") && straight[0].Data?.Contains("unknown route") != true) refusedPaths.Add(path);
             }
             router.AllowHiveDirectives = router.AllowModelChanges = false;
-            // Served comes after the answer is on its way.
-            bool told = await WaitUntilAsync(() => b.Served.Count(s => s.Refused) >= 7, TimeSpan.FromSeconds(10));
-            Check(told && b.Served.Count(s => s.Refused) == 7 && b.Served.Any(s => !s.Refused), $"unit: the host is told which requests were refused ({b.Served.Count(s => s.Refused)} of {b.Served.Count})");
+            // Every path that was asked for and refused, the one that nobody has included. Served comes after the answer is on its way.
+            string[] mustBeRefused = ["/ai/hive/resume", "/ai/hive/state", "/ai/hive/state/", "/ai/hive/state?cached=0", "/api/delete", "/api/pull", "/api/warm", "/no/such/route"];
+            string[] Told() => [.. b.Served.Where(s => s.Refused).Select(s => s.Path).Order(StringComparer.Ordinal)];
+            await WaitUntilAsync(() => Told().Length >= mustBeRefused.Length, TimeSpan.FromSeconds(10));
+            Check(Told().SequenceEqual(mustBeRefused) && b.Served.Any(s => !s.Refused), $"unit: the host is told which requests were refused ({string.Join(" ", Told())}; {b.Served.Count} served)");
             Check(refusedPaths.Count == 7, $"unit: a peer cannot steer this server or change its models: unknown routes to it, answered when asked directly ({string.Join(" ", refusedPaths)})");
             Check(b.Server.ProtocolError == null && b.ClientSide.ProtocolError == null && !b.Pair.A.Closed.IsCompleted && !b.Pair.B.Closed.IsCompleted
                 && b.Client.InFlight == 0 && b.Server.Host!.InFlight == 0,
