@@ -63,6 +63,30 @@ public sealed class HiveAiServerTransport : AiWireFrameTransport
 /// <param name="SendFailure">The channel's send failed (the response could not be finished), else null.</param>
 public sealed record HiveAiServed(Guid RequestId, string Method, string Path, uint FramesSent, bool Cancelled, bool ChannelClosed, Exception? SendFailure);
 
+/// <summary>
+/// What other members of a hive may ask of this one, unless the host decides otherwise (<see cref="HiveAiServerHost.Allows"/>): to answer chats and to make embeddings, which models it has, and what
+/// an answer has made (<c>/ai/artifacts/{id}</c>). Not to download, add or delete models, to steer what is loaded, or to use its tools and voices.
+/// </summary>
+public static class HivePeerRoutes
+{
+    private static readonly HashSet<string> Known = new(StringComparer.Ordinal)
+    {
+        "GET /", "HEAD /", "GET /api/version", "GET /api/tags", "GET /v1/models", "GET /api/ps", "POST /api/show",
+        "POST /api/chat", "POST /api/generate", "POST /v1/chat/completions", "POST /v1/completions", "POST /v1/responses", "POST /v1/messages", "POST /v1/messages/count_tokens",
+        "POST /api/embed", "POST /api/embeddings", "POST /v1/embeddings",
+    };
+
+    /// <summary>Whether this request is one of them. The path is read as <see cref="AiApiRouter.TryHandleAsync"/> reads it.</summary>
+    public static bool Allows(string method, string path)
+    {
+        int query = path.IndexOf('?');
+        if (query >= 0) path = path[..query];
+        path = path.TrimEnd('/');
+        method = method.ToUpperInvariant();
+        return Known.Contains($"{method} {(path.Length == 0 ? "/" : path)}") || method == "GET" && path.StartsWith("/ai/artifacts/", StringComparison.Ordinal);
+    }
+}
+
 /// <summary>Serves one hive request onto its frame transport, to the terminal frame (<see cref="HiveAiServerHost"/>'s serving).</summary>
 /// <param name="request">The request.</param>
 /// <param name="t">Its transport (hive shape: the terminal frame ends the response).</param>
@@ -112,6 +136,11 @@ public sealed class HiveAiServerHost
     public static HiveAiServe ChannelServe(IAiFrameChannel server) => (request, t) => AiFrameRelay.ServeAsync(server, t, request.Method, request.Path,
         request.Body.IsEmpty ? null : System.Text.Encoding.UTF8.GetString(request.Body.Span));
 
+    /// <summary>
+    /// Whether the peer may ask this (method, path). A request that it refuses gets the 404 of an unknown route and never reaches the server. <see cref="HivePeerRoutes.Allows"/> unless set.
+    /// </summary>
+    public Func<string, string, bool> Allows { get; set; } = HivePeerRoutes.Allows;
+
     /// <summary>Raised before each request is served (on the serving task, after it was registered): diagnostics and gates.</summary>
     public event Action<HiveAiRequest>? Serving;
 
@@ -157,7 +186,12 @@ public sealed class HiveAiServerHost
         try
         {
             Serving?.Invoke(request);
-            await _serve(request, t).ConfigureAwait(false);
+            if (Allows(request.Method, request.Path)) await _serve(request, t).ConfigureAwait(false);
+            else
+            {
+                await t.WriteJsonAsync(404, new { error = $"unknown route {request.Method} {request.Path}" }).ConfigureAwait(false);
+                await t.EndAsync().ConfigureAwait(false);
+            }
         }
         catch (Exception ex)
         {

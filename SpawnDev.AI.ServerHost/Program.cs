@@ -67,10 +67,38 @@ if (args.Length > 0 && args[0] == "voice-pull-test")
     return;
 }
 
+// Gate: `train-test [toy|smollm2|<name of a model>] [cuda|opencl|cpu] [folder]` - AiTrainingEngine teaches a model, and the model then says it in a chat (TrainingChecks.cs). `toy` needs 1 MB.
+if (args.Length > 0 && args[0] == "train-test")
+{
+    Environment.ExitCode = await TrainingChecks.RunAsync(args);
+    return;
+}
+
+// Gate: `mesh-test [none|cut|trellis2] [cuda|opencl|cpu] [folder] [picture.png]` - AiMeshEngine makes 3D objects from pictures (MeshChecks.cs). `none` needs no download.
+if (args.Length > 0 && args[0] == "mesh-test")
+{
+    Environment.ExitCode = await MeshChecks.RunAsync(args);
+    return;
+}
+
+// Gate: `video-test [none|ltx-video] [cuda|opencl|cpu] [folder]` - AiVideoEngine makes videos from words and pictures (VideoChecks.cs). `none` needs no download.
+if (args.Length > 0 && args[0] == "video-test")
+{
+    Environment.ExitCode = await VideoChecks.RunAsync(args);
+    return;
+}
+
 // Gate: `picture-test [toy|sd-turbo|flux2-klein|files] [cuda|opencl|cpu] [folder]` - AiImageEngine draws, tells how far it is, can be stopped and dropped (PictureChecks.cs). `toy` needs no download.
 if (args.Length > 0 && args[0] == "picture-test")
 {
     Environment.ExitCode = await PictureChecks.RunAsync(args);
+    return;
+}
+
+// Gate: `own-voice-test [cuda|opencl|cpu]` - one pull brings all that a recorded voice needs, and it says other words without a network (OwnVoiceChecks.cs).
+if (args.Length > 0 && args[0] == "own-voice-test")
+{
+    Environment.ExitCode = await OwnVoiceChecks.RunAsync(args);
     return;
 }
 
@@ -119,10 +147,24 @@ if (args.Length > 0 && args[0] == "thinking-test")
     return;
 }
 
+// Gate: `split-model-test` - a model in several files is listed, pulled, continued and deleted as one (SplitModelChecks.cs). No network, no GPU.
+if (args.Length > 0 && args[0] == "split-model-test")
+{
+    Environment.ExitCode = await SplitModelChecks.RunAsync();
+    return;
+}
+
 // Gate: `hugging-face-test` - search, files, names and pulls of GGUF models on Hugging Face (HuggingFaceChecks.cs). Network, about 3 MB, no GPU.
 if (args.Length > 0 && args[0] == "hugging-face-test")
 {
     Environment.ExitCode = await HuggingFaceChecks.RunAsync();
+    return;
+}
+
+// Gate: `ollama-registry-test` - models by their names at Ollama: names, headers, pulls that break off, damaged files (OllamaRegistryChecks.cs). Network, about 6 MB, no GPU.
+if (args.Length > 0 && args[0] == "ollama-registry-test")
+{
+    Environment.ExitCode = await OllamaRegistryChecks.RunAsync();
     return;
 }
 

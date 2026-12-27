@@ -20,6 +20,9 @@ Design history and every finding: [`Plans/hive-m1-managed-residency.md`](../Plan
 
 Current dependencies of SpawnDev.AI.Hive: SpawnDev.Hive 0.3.12, SpawnDev.Swarm 0.3.20, SpawnDev.RTC 2.5.23.
 
+The routes are off unless the host sets `AiApiRouter.AllowHiveDirectives` (1.6.0+). What another member may ask over the peer wire is `HivePeerRoutes`: chats, embeddings, the lists of models and
+`/ai/artifacts/{id}`. Everything else is an unknown route to it, the `/ai/hive/*` routes too. `HiveAiServerHost.Allows` changes that; a `HiveLoopback` lets everything pass, as both of its ends are this program.
+
 ## Desktop peer
 
 `SpawnDevAiHiveHost : IHiveSkillHost` drives the in-process Managed `ModelRegistry` (no HTTP hop).

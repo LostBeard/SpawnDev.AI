@@ -259,7 +259,7 @@ internal static class HiveBrowserUnit
         using var acc = MLContext.CreateCpuAccelerator(context);
         await using var residency = new ModelResidency(acc);
         await using var registry = new ModelRegistry(new OllamaCacheModelProvider(new OllamaModelStore()), acc, 8192, residency);
-        var router = new AiApiRouter(new AiChatEngine(registry));
+        var router = new AiApiRouter(new AiChatEngine(registry)) { AllowHiveDirectives = true }; // as the worker's
         var worker = new DirectWorker(router);
         string id = await registry.Provider.ResolveAsync(model) ?? throw new FileNotFoundException(model);
         long estimate = await registry.Provider.EstimateDeviceBytesAsync(id, 8192);

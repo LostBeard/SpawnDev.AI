@@ -27,7 +27,7 @@ public sealed class HiveLoopback
         {
             client!.OnFrame(id, seq, frame.Span);
             return Task.CompletedTask;
-        });
+        }) { Allows = (_, _) => true }; // both ends are this program
         client = new HiveAiClient((request, ct) =>
         {
             _ = ObserveAsync(host.ServeAsync(request), client!);

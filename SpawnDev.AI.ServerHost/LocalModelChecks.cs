@@ -42,6 +42,15 @@ static class LocalModelChecks
             File.Copy(toy, to);
             return to;
         }
+        // The same model in three files, as llama.cpp's gguf-split writes them
+        var pieces = Cut(await File.ReadAllBytesAsync(toy), 3);
+        string Piece(int no, params string[] parts)
+        {
+            var to = Path.Combine([folder, .. parts]) + $"-{no:D5}-of-00003.gguf";
+            Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+            File.WriteAllBytes(to, pieces[no - 1]);
+            return to;
+        }
 
         // Hugging Face: a link into its blobs where the system allows links, a copy where it does not (Windows without developer mode), as its own library does it
         var blob = Copy("hf", "models--Some-One--Toy--Model-GGUF", "blobs", "abc");
@@ -50,17 +59,27 @@ static class LocalModelChecks
         bool linked = true;
         try { File.CreateSymbolicLink(link, blob); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { File.Copy(toy, link); linked = false; }
         Copy("hf", "models--Some-One--Toy--Model-GGUF", "snapshots", "0123abc", "mmproj-toy-model-f16.gguf");
-        Copy("hf", "models--Big--Cut-GGUF", "snapshots", "1", "cut-Q8_0-00001-of-00002.gguf");
+        Copy("hf", "models--Big--Cut-GGUF", "snapshots", "1", "cut-Q8_0-00001-of-00002.gguf"); // the second one is still on its way
+        foreach (var no in new[] { 1, 2, 3 })
+        {
+            // its blobs have names that say nothing, so each link has to be followed
+            var part = Piece(no, "hf", "models--Big--Cut-GGUF", "snapshots", "1", "Q6_K", "cut-Q6_K");
+            var bytes = Path.Combine(folder, "hf", "models--Big--Cut-GGUF", "blobs", "f" + (9 - no));
+            if (linked) { Directory.CreateDirectory(Path.GetDirectoryName(bytes)!); File.Move(part, bytes); File.CreateSymbolicLink(part, bytes); }
+        }
         var hf = LocalModels.FindHuggingFace(Path.Combine(folder, "hf"));
-        Check(hf is [{ Name: "hf.co/Some-One/Toy--Model-GGUF:Q4_K_M", SizeBytes: 1_185_376, Owner: "Hugging Face" }], $"Hugging Face ({(linked ? "a link" : "a copy")}), without picture readers and cut models: {string.Join(", ", hf.Select(m => m.Name))}");
+        Check(hf is [{ Name: "hf.co/Big/Cut-GGUF:Q6_K", Parts.Count: 3, Owner: "Hugging Face" } cut, { Name: "hf.co/Some-One/Toy--Model-GGUF:Q4_K_M", SizeBytes: 1_185_376, Parts.Count: 1, Owner: "Hugging Face" }] && cut.SizeBytes == pieces.Sum(p => (long)p.Length) && cut.Path == cut.Parts[0],
+            $"Hugging Face ({(linked ? "links" : "copies")}), without picture readers and models with a missing file: {string.Join(", ", hf.Select(m => m.Name))}");
 
         Copy("lms", "bartowski", "Toy-GGUF", "Toy-IQ3_XS.gguf"); Copy("lms", "bartowski", "Toy-GGUF", "Toy-bf16.gguf"); Copy("lms", "bartowski", "Toy-GGUF", "toy-of-qwen3.gguf");
         var lms = LocalModels.FindLmStudio(Path.Combine(folder, "lms"));
         Check(lms.Select(m => m.Name).SequenceEqual(["hf.co/bartowski/Toy-GGUF:BF16", "hf.co/bartowski/Toy-GGUF:IQ3_XS", "hf.co/bartowski/Toy-GGUF:toy-of-qwen3"]), $"LM Studio: {string.Join(", ", lms.Select(m => m.Name))}");
 
+        foreach (var no in new[] { 3, 1, 2 }) Piece(no, "mine", "a cut toy");
+        Piece(2, "mine", "without its first"); Piece(1, "mine", "without its last"); Piece(2, "mine", "without its last");
         Copy("mine", "deep", "er", "my toy.gguf"); File.WriteAllBytes(Path.Combine(folder, "mine", "empty.gguf"), []); File.WriteAllText(Path.Combine(folder, "mine", "notes.txt"), "no model");
         var mine = LocalModels.FindFolder(Path.Combine(folder, "mine"));
-        Check(mine is [{ Name: "my toy" }], $"any folder: {string.Join(", ", mine.Select(m => m.Name))}");
+        Check(mine is [{ Name: "a cut toy", Parts.Count: 3 }, { Name: "my toy" }], $"any folder: {string.Join(", ", mine.Select(m => m.Name))}");
         Check(LocalModels.FindFolder(Path.Combine(folder, "nowhere")).Count + LocalModels.FindOllama(Path.Combine(folder, "nowhere")).Count + LocalModels.FindHuggingFace(Path.Combine(folder, "nowhere")).Count
             + LocalModels.FindLmStudio(Path.Combine(folder, "nowhere")).Count == 0, "folders that are not there have none");
         _ = LocalModels.FindAll();   // whatever this computer has: it must not throw
@@ -107,8 +126,11 @@ static class LocalModelChecks
             var expected = await Ask(Toy);
             foreach (var model in local.Models.Select(m => m.Name).Append("MY-TOY").Where(m => m != "MY-TOY" || ollama.Count > 0))
                 Check(expected.Length > 20 && await Ask(model) == expected, $"{model} answers like our own copy");
-            var shown = await registry.Provider.ShowAsync(hf[0].Name);
-            Check(shown is { Family: "llama", ContextLength: > 0, QuantizationLevel: "Q4_K_M" } && await registry.Provider.EstimateDeviceBytesAsync(hf[0].Name, 512) > hf[0].SizeBytes, $"show reads the header: {shown}");
+            foreach (var (model, format) in new[] { (hf[0], "Q6_K"), (hf[1], "Q4_K_M") })
+            {
+                var shown = await registry.Provider.ShowAsync(model.Name);
+                Check(shown is { Family: "llama", ContextLength: > 0 } && shown.QuantizationLevel == format && shown.SizeBytes == model.SizeBytes && await registry.Provider.EstimateDeviceBytesAsync(model.Name, 512) > model.SizeBytes, $"show reads the header: {shown}");
+            }
             var listed = await registry.Provider.ListAsync();
             Check(listed.Count == 1 + local.Models.Count && listed[0].Name == Toy, $"all are listed, ours first: {listed.Count}");
 
@@ -116,12 +138,41 @@ static class LocalModelChecks
             var refused = new Recorder();
             await router.TryHandleAsync("DELETE", "/api/delete", System.Text.Json.JsonSerializer.SerializeToElement(new { model = hf[0].Name }), refused);
             Check(refused.Status == 403 && refused.Body.Contains("belongs to another program"), $"deleting another program's model: {refused.Status} {refused.Body}");
+            // A model that is not offered: as if it were not there, also while it is loaded, and whatever way its name is written.
+            var secret = hf[0].Name;
+            var choosy = new AiApiRouter(engine) { AllowModelChanges = true, InstalledModelsOnly = true, Offers = name => name != secret };
+            async Task<Recorder> Tell(string method, string path, object? body = null, AiApiRouter? by = null)
+            {
+                var told = new Recorder();
+                await (by ?? choosy).TryHandleAsync(method, path, body is null ? null : System.Text.Json.JsonSerializer.SerializeToElement(body), told);
+                return told;
+            }
+            var question = new[] { new { role = "user", content = "Once upon a time" } };
+            await Ask(secret);
+            var lists = new List<(string Path, bool All, bool Choosy)>();
+            foreach (var path in new[] { "/api/tags", "/v1/models", "/api/ps" }) lists.Add((path, (await Tell("GET", path, by: router)).Body.Contains(secret), (await Tell("GET", path)).Body.Contains(secret)));
+            Check(lists.TrueForAll(l => l is { All: true, Choosy: false }), $"a model that is not offered is on no list: {string.Join(", ", lists)}");
+            var asked = new List<int>();
+            foreach (var name in new[] { secret, secret.ToUpperInvariant() })
+                foreach (var (method, path, body) in new (string, string, object)[] { ("POST", "/api/chat", new { model = name, messages = question, stream = false }), ("POST", "/api/generate", new { model = name, prompt = "Once", stream = false }), ("POST", "/api/show", new { model = name }), ("DELETE", "/api/delete", new { model = name }),
+                    ("POST", "/v1/chat/completions", new { model = name, messages = question }), ("POST", "/v1/messages", new { model = name, max_tokens = 8, messages = question }), ("POST", "/v1/messages/count_tokens", new { model = name, messages = question }) }) asked.Add((await Tell(method, path, body)).Status);
+            Check(asked.TrueForAll(s => s == 404), $"and a question about it is a 404: {string.Join(" ", asked)}");
+            // Nor does a pull or a question with an adapter tell that it exists: word for word what a name gets that nobody has.
+            foreach (var (path, body) in new (string, Func<string, object>)[] { ("/api/pull", m => new { model = m, stream = false }), ("/api/pull", m => new { model = m }), ("/api/chat", m => new { model = m, messages = question, stream = false, adapter = new { name = "none" } }) })
+            {
+                var (hiddenOne, noOne) = (await Tell("POST", path, body(secret)), await Tell("POST", path, body("nobody-has-this")));
+                Check(hiddenOne.Status == noOne.Status && hiddenOne.Body.Replace(secret, "?") == noOne.Body.Replace("nobody-has-this", "?") && hiddenOne.Body.Contains("not found"), $"{path} says the same of it as of an unknown one: {hiddenOne.Status} {hiddenOne.Body}");
+            }
+            Check((await Tell("POST", "/api/chat", new { model = Toy, messages = question, stream = false, options = new { num_predict = 4 } })).Status == 200, "the others answer");
             Check(before.SequenceEqual(Hashes(folder)), "no file has been changed or removed");
 
             // The other program removes a model that is loaded here
-            await Ask(mine[0].Name);
-            File.Delete(mine[0].Path);
-            Check(!File.Exists(mine[0].Path) && await Ask(mine[0].Name) == expected, "its owner can delete a model that is loaded here, and it answers until it is unloaded");
+            foreach (var model in mine)
+            {
+                await Ask(model.Name);
+                foreach (var part in model.Parts) File.Delete(part);
+                Check(!model.Parts.Any(File.Exists) && await Ask(model.Name) == expected, $"its owner can delete a model that is loaded here, and it answers until it is unloaded: {model.Parts.Count} files");
+            }
         }
 
         // The same name twice: the one that is on the disk
@@ -136,6 +187,52 @@ static class LocalModelChecks
         Directory.Delete(folder, true);
         Console.WriteLine(failures == 0 ? "local-models-test: all passed" : $"local-models-test: {failures} FAILED");
         return failures == 0 ? 0 : 1;
+    }
+
+    /// <summary>What gguf-split makes of a model: files with a header each. The first one has all that is said about the model, and each one its share of the tensors.</summary>
+    static List<byte[]> Cut(byte[] model, int count)
+    {
+        const int Aligned = 32;
+        using var read = new BinaryReader(new MemoryStream(model));
+        read.ReadUInt32();
+        var (version, tensors, pairs) = (read.ReadUInt32(), (int)read.ReadUInt64(), read.ReadUInt64());
+        string Text() => System.Text.Encoding.UTF8.GetString(read.ReadBytes((int)read.ReadUInt64()));
+        void Skip(uint type)
+        {
+            if (type == 8) { Text(); return; }
+            if (type == 9) { var of = read.ReadUInt32(); for (var left = read.ReadUInt64(); left > 0; left--) Skip(of); return; }
+            read.BaseStream.Position += type switch { 0 or 1 or 7 => 1, 2 or 3 => 2, 10 or 11 or 12 => 8, _ => 4 };
+        }
+        var from = (int)read.BaseStream.Position;
+        for (var i = 0ul; i < pairs; i++) { Text(); Skip(read.ReadUInt32()); }
+        var said = model[from..(int)read.BaseStream.Position];
+        var all = Enumerable.Range(0, tensors).Select(_ => (Name: Text(), Sizes: Enumerable.Range(0, (int)read.ReadUInt32()).Select(_ => read.ReadUInt64()).ToArray(), Type: read.ReadUInt32(), At: (int)read.ReadUInt64())).OrderBy(t => t.At).ToList();
+        static int Up(long at) => (int)((at + Aligned - 1) / Aligned * Aligned);
+        var data = Up(read.BaseStream.Position);
+        var made = new List<byte[]>();
+        foreach (var share in all.Chunk((tensors + count - 1) / count))
+        {
+            using var file = new MemoryStream();
+            using var write = new BinaryWriter(file);
+            void Say(string text) { var bytes = System.Text.Encoding.UTF8.GetBytes(text); write.Write((ulong)bytes.Length); write.Write(bytes); }
+            void Pad() { while (file.Position % Aligned != 0) write.Write((byte)0); }
+            write.Write("GGUF"u8); write.Write(version); write.Write((ulong)share.Length); write.Write((made.Count == 0 ? pairs : 0) + 3);
+            if (made.Count == 0) write.Write(said);
+            Say("split.no"); write.Write(2u); write.Write((ushort)made.Count);
+            Say("split.count"); write.Write(2u); write.Write((ushort)count);
+            Say("split.tensors.count"); write.Write(5u); write.Write(tensors);
+            var bytes = share.Select(t => { var i = all.IndexOf(t); return model[(data + t.At)..(i + 1 < all.Count ? data + all[i + 1].At : model.Length)]; }).ToList();
+            var at = 0;
+            foreach (var (t, own) in share.Zip(bytes))
+            {
+                Say(t.Name); write.Write((uint)t.Sizes.Length); foreach (var size in t.Sizes) write.Write(size); write.Write(t.Type); write.Write((ulong)at);
+                at = Up(at + own.Length);
+            }
+            Pad();
+            foreach (var own in bytes) { write.Write(own); Pad(); }
+            made.Add(file.ToArray());
+        }
+        return made;
     }
 
     static string[] Hashes(string folder) => [.. Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Order().Select(f => { using var s = File.OpenRead(f); return f + Convert.ToHexString(SHA256.HashData(s)); })];
@@ -181,8 +278,8 @@ static class LocalModelChecks
         public CancellationToken Aborted => default;
         public Task WriteJsonAsync(int statusCode, object payload) => WriteTextAsync(statusCode, System.Text.Json.JsonSerializer.Serialize(payload));
         public Task WriteTextAsync(int statusCode, string text) { (Status, Body) = (statusCode, text); return Task.CompletedTask; }
-        public Task StartEventStreamAsync(AiEventStreamKind kind) => Task.CompletedTask;
-        public Task WriteEventAsync(string? eventName, object payload) => Task.CompletedTask;
+        public Task StartEventStreamAsync(AiEventStreamKind kind) { Status = 200; return Task.CompletedTask; }
+        public Task WriteEventAsync(string? eventName, object payload) { Body += System.Text.Json.JsonSerializer.Serialize(payload) + "\n"; return Task.CompletedTask; }
         public Task WriteRawAsync(string text) => Task.CompletedTask;
     }
 }

@@ -42,6 +42,9 @@ var router = new AiApiRouter(engine)
 - Without `InstalledModelsOnly`, a request for a model that is configured but not here downloads it, whatever its size.
 - `AllowModelChanges` lets whoever reaches the server fill or clear its disk. A web page can reach a server on localhost too, so answer only requests whose
   `Origin` header is missing or one you know. `HubModelProvider.RefusePull` can refuse a single download, for example when the disk is nearly full.
+- `AllowHiveDirectives` (1.6.0+, off by default) answers `/ai/hive/*`: whoever reaches these routes decides which models and adapters are loaded, and sees all of them. Turn it on only where the
+  caller is your own program. Up to 1.5.6 they were always answered.
+- `Offers` hides chat models from the callers of one router, for example one with an adapter that learned from private chats: `Offers = name => name != "my-own"`.
 - Models come and go through `HubModelProvider`. `OllamaCacheModelProvider` only reads Ollama's own store and refuses both routes.
 
 ## Browser (shared worker, WebGPU)

@@ -9,6 +9,8 @@ Notable changes per release. Stable from 1.1.0.
   - `HuggingFaceModels`: search, the files of a repository, the file a name means (`hf.co/owner/repo:Q4_K_M`, as with Ollama), and `StartOfAsync`: architecture, longest chat and
     cost of a chat from the first 128 KB of a file, before a download.
   - `HubModelProvider.HuggingFace` lets `/api/pull` fetch such names; `OnFound` tells the host, which can remember them, and `OnDeleted` when one's file is gone. Off by default. A question never looks there.
+  - `OllamaRegistry`: the same for the names of Ollama's registry (`llama3.2:1b`), on a server. With `HubModelProvider.Ollama` a pull of such a name downloads into the server's own store, goes on where it broke
+    off, and is compared with the registry's sha256. `HeaderAsync` reads what a model is before a download. Off by default. Gated by `ollama-registry-test`.
   - `HubModelProvider.Add` and `Remove` change the list while requests are answered. POST `/ai/models` (`AiApiRouter.AllowAddingModels`, on in `AiWorkerServer` only) does it for a page
     whose models run in a worker. The worker also takes `/api/pull` and `/api/delete` now: a page can download ahead of a chat.
 - Embeddings: `/api/embed`, `/api/embeddings` and `/v1/embeddings` with all-MiniLM-L6-v2 (`AiEmbeddingEngine`, `HubModelOption.Embedding`, `AiApiRouter.Embeddings`; off unless the host
@@ -44,6 +46,33 @@ Notable changes per release. Stable from 1.1.0.
   new one, because the old hive's trust state was still there. (Found by Seven)
 - Docs and demo name the licence of every voice and speech model. **Cloned voices (ZipVoice) are not for commercial use:** the code of ZipVoice is under the Apache license, its model
   files are CC BY-NC, as its model card says since October. Kokoro's built-in voices are Apache 2.0. (Found by Worf)
+- `AiMeshEngine`: a 3D object (GLB, with colours, metal and roughness) from one picture, with TRELLIS.2. A picture with a see-through background is taken as it is, from any other the object is
+  cut out first (RMBG-1.4). One download of 11.2 GB for files of four repositories; nothing stays on the chip between two objects. In a worker: `AiWorkerClient.MakeMeshAsync`. Gated by
+  `mesh-test` (`none` and `cut` need little; `trellis2` needs a card with 4 GB or more). **RMBG-1.4 is not for commercial use**, and the part that looks at pictures has the DINOv3 License.
+- Models learn from examples: `AiTrainingEngine` teaches a GGUF chat model with `SpawnDev.ILGPU.ML`'s LoRA trainer, on this device. A tenth of the examples is kept aside, the model is tried
+  with them before the first round and after each one, and the adapter of the best round is what comes back, in the files of PEFT. It can go on from an adapter, be stopped with what was learned
+  so far (`AiTrainingRequest.Enough`), and gives the same adapter for the same seed. `PreviewAsync` shows what the model sees of an example and which part it learns, without a chip.
+  Seen to learn: Llama's kind (SmolLM2 360M: 36 steps in 92 s on a GeForce 940MX with 2 GB) and Qwen3 (0.6B: 168 s there). From a file on a disk only, so not in a browser yet.
+  `AiTrainingData` reads what people have: JSON Lines, JSON and CSV, as OpenAI, ShareGPT and Alpaca write them, and says by line what is wrong. Gated by `train-test`.
+- Models learn from real chats: an example can have the assistant's tools (`AiTrainingExample.ToolsJson`), answers that are only shown (`OnlyShown`, OpenAI's `weight` 0) and thoughts (`Think`), and
+  `AiTrainingData` reads and writes all three. `AiTrainingRequest.Rival` is the adapter in use now: it is tried on the same examples kept aside, so a host can refuse a new one that is worse. The new
+  `train-test qwen3 cuda tokens` compares the token ids of real chats with those of a training. Answers with thoughts need the ILGPU.ML after 5.8.85: up to that one `<think>` in a text is read as three tokens.
+- `HubModelProvider.OpenAsync` opens the file of a chat model, and `HubModelOption.FilesOf` names the model whose files another one shares: deleting the second leaves the first its file.
+- **Changed: a router answers the hive's routes (`/ai/hive/*`) only if its host turns them on** (`AiApiRouter.AllowHiveDirectives`). They load and unload models, with any adapter that the server can
+  read, and change its budget and mode, and until now whoever reached the server could use them. Update every server that others can reach. `AiWorkerServer` turns them on for its own page. A program
+  that steers a server through these routes has to set it, and to answer them to nobody else. Gated by `hive-unit`.
+- **Changed: other members of a hive can ask a server for chats, embeddings, its lists of models and what an answer has made, and for nothing else** (`HivePeerRoutes`). Every request was passed on, in a
+  browser also those that delete or add models. `HiveAiServerHost.Allows` decides otherwise. Gated by `hive-swarm-unit`.
+- Changed: `AiVoiceEngine.SpeakWithVoiceAsync` and `AiWorkerClient.SpeakInVoicePcmJsAsync` have a new optional parameter before the cancellation token: pass that one by its name.
+- `AiApiRouter.Offers`: a host says which chat models a router answers for. The others are on none of its lists, and a request for one is a 404, word for word as for a name that nobody has. For what a model has learned from private chats, which it
+  could repeat to other programs. Gated by `local-models-test`.
+- `AiVoiceEngine.ZipVoice`: the model for recorded voices as one download (184 MB) and one deletion. Its vocoder is of another repository (`HubModelOption.FilesElsewhere`), and it comes from
+  the store now like every other file: until now a desktop fetched its 54 MB again at every load, and nothing worked offline. `VocoderArchiveUrl` and `VocoderMember` are obsolete.
+  Gated by `own-voice-test`.
+- A recorded voice says a long text in parts (`SpeakWithVoiceAsync`), as `SpeakAsync` did: past 250 characters it lost words. With `transcribe` it is heard, and a part with the wrong words is
+  said again, at most twice; `AiSpeech.WordErrorRate` tells. In a worker: `listenBack` of `SpeakInVoicePcmJsAsync`.
+- `AiWorkerClient.PrepareVoiceAsync(..., Float32Array, ...)` moves a recording to the worker (it went as JSON numbers), and `ForgetVoiceAsync` drops a voice there.
+- `AiVoiceEngine.MakeRoomForRecorded`, `IsRecordedLoaded`, `IsBuiltInLoaded`, `EvictRecordedAsync` and `EvictBuiltInAsync`: a host with little memory counts the two voice models one by one.
 - `AiVoiceEngine.Kokoro`: the Kokoro voice model with its 28 English voices as one download (340 MB) and one deletion. `HubModelOption.Speaks` marks a model that speaks, which no list
   offers to be asked. Gated by `voice-pull-test`.
 - Fixed: a model of several files counted as installed when its main file was there: one of the others that was missing was never fetched again, and the size was that of the main file.
@@ -63,6 +92,9 @@ Notable changes per release. Stable from 1.1.0.
 - In a browser, the pixels of `flux2-klein` go from the page to the chip and back, and never into .NET. `AiImageInput.Put` and `AiImageRequest.Take` do it for any host: the engine calls them
   while the model is its own, and `NeededBytes` counts the pictures while room is made for the model. Together they have 4096x4096 pixels at most. `sd-turbo` still hands out bytes: its pipeline has nothing else. Gated by `picture-test`.
 - `/v1/images/generations` heeds `size`. It was ignored; a size the model cannot draw is a 400 now.
+- Videos with LTX-Video 2B (`AiVideoEngine`): from words, and beginning or ending with a picture, up to 704x480 and 121 frames, the same again with the same seed. The host brings what makes a
+  file of the frames (`IAiVideoEncoder`), so this library depends on no codec. The frames stay on the chip, and nothing of the model between two videos. In a worker:
+  `AddSingleton<IAiVideoEncoder, ...>()` and `AiWorkerClient.MakeVideoAsync`. Its licence (LTXV Open Weights) has limits, see `VideoModelOption.License`. Gated by `video-test`.
 - Room is made for what the picture model takes (`AiImageEngine.NeededBytes`), not for 2.6 GB whichever it is.
 
 ## SpawnDev.AI.Server 1.5.6 + SpawnDev.AI 1.5.2 - 2026-12-23 - Ollama's own clients, Claude Code, the models of other programs
@@ -96,6 +128,7 @@ measured on e1266ab, after which only the voices changed).
 - Models that other programs keep on this computer, served from where they lie, without a copy (`local-models-test [cpu|cuda|opencl] [path of ollama.exe]`):
   - `LocalModels` finds those of Ollama, LM Studio, Hugging Face's cache and any folder; `LocalModelProvider` serves them and never changes or deletes one. Files in a folder laid out
     as owner/repo get the name Ollama gives them, `hf.co/owner/repo:Q4_K_M`.
+  - A model that is cut into several files (`name-00001-of-00003.gguf`) is one model, once all of them are there: `LocalModel.Parts`, and `OpenRead` for its bytes as one stream. Until now these were left out.
   - `CombinedModelProvider` makes several providers one: a server's own downloads and these. `/api/delete` of another program's model is a 403 that says so.
   - Fixed: `OllamaModelStore` found nothing of a current Ollama (0.40.25), which keeps its manifests in `manifests-v2`; the old folder is read after it. A manifest list (one manifest per
     runner) is read too. **Names change** for models from other hosts: `hf.co/bartowski/X:Q4_K_M` as Ollama shows it, no longer `bartowski/X:Q4_K_M`; requests may still leave the host out.

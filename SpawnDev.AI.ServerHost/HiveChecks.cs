@@ -60,7 +60,7 @@ internal static class HiveChecks
         await using var residency = new ModelResidency(acc) { Log = Console.WriteLine };
         await using var registry = new ModelRegistry(new OllamaCacheModelProvider(new OllamaModelStore()), acc, 8192, residency);
         var chat = new AiChatEngine(registry);
-        var router = new AiApiRouter(chat);
+        var router = new AiApiRouter(chat) { AllowHiveDirectives = true };
         string idA = await registry.Provider.ResolveAsync(modelA) ?? throw new FileNotFoundException(modelA);
         string idB = await registry.Provider.ResolveAsync(modelB) ?? throw new FileNotFoundException(modelB);
         var refA = new ModelRef(modelA);
@@ -749,9 +749,19 @@ internal static class HiveChecks
         Console.WriteLine($"accelerator: {acc.Name} ({acc.AcceleratorType}), model {model}");
         await using var residency = new ModelResidency(acc) { Log = Console.WriteLine };
         await using var registry = new ModelRegistry(new OllamaCacheModelProvider(new OllamaModelStore()), acc, 8192, residency);
-        var router = new AiApiRouter(new AiChatEngine(registry));
+        var router = new AiApiRouter(new AiChatEngine(registry)) { AllowHiveDirectives = true };
         int failures = await CanFitEmptyChecksAsync(registry, residency, acc, router, model, 8192);
         failures += await StateUnitChecksAsync(registry, residency, acc, router, model);
+        // A router whose host has not turned the hive's routes on knows none of them, and nothing changes.
+        var closed = new AiApiRouter(new AiChatEngine(registry));
+        var (mode, budget, answered) = (registry.Mode, residency.BudgetBytes, new List<string>());
+        foreach (var path in new[] { "/ai/hive/state", "/ai/hive/state?cached=0", "/ai/hive/canfit?model=x" })
+            if (await closed.TryHandleAsync("GET", path, null, new RecordingTransport())) answered.Add(path);
+        foreach (var directive in new[] { "mode", "load", "pin", "unpin", "unload", "drain", "resume", "budget", "expect" })
+            if (await closed.TryHandleAsync("POST", "/ai/hive/" + directive, JsonSerializer.SerializeToElement(new { mode = "managed", bytes = 1, model, id = model, ids = new[] { model } }), new RecordingTransport())) answered.Add(directive);
+        bool shut = answered.Count == 0 && registry.Mode == mode && residency.BudgetBytes == budget;
+        Console.WriteLine($"TEST: unit: without AllowHiveDirectives no hive route is answered ({string.Join(", ", answered)})|{(shut ? "PASS" : "FAIL")}");
+        if (!shut) failures++;
         failures += await CachedStoreChecksAsync(acc);
         failures += await BudgetUnitChecksAsync(registry, residency, acc, router, model);
         // Nothing loaded: no model resident, none ever measured by the residency (every finished load records its size), nothing dropped. Not LoadGeneration,

@@ -261,6 +261,17 @@ internal static class HiveSwarmChecks
             var hNo = await b.Client.SendAsync("POST", "/no/such/route", bigBody).WaitAsync(TimeSpan.FromSeconds(60));
             Check(hNo.Status == 404 && hNo.Terminal.ToJson() == dNo[0].ToJson() && b.BodyArrived(hNo.RequestId, bigBody),
                 $"unit: a {bigBody.Length:N0}-byte request body crosses on Control (fragmented) intact; the unknown route is the direct call's 404 frame");
+            // What a peer may not ask, although this router would answer it: the same request made directly is served.
+            router.AllowHiveDirectives = router.AllowModelChanges = true;
+            var refusedPaths = new List<string>();
+            foreach (var (method, path) in new[] { ("GET", "/ai/hive/state"), ("GET", "/ai/hive/state?cached=0"), ("get", "/ai/hive/state/"), ("POST", "/ai/hive/resume"), ("DELETE", "/api/delete"), ("POST", "/api/pull"), ("POST", "/api/warm") })
+            {
+                var straight = await DirectAsync(router, method, path, method == "GET" ? null : "{}");
+                var asked = await b.Client.SendAsync(method, path, method.ToUpperInvariant() == "GET" ? null : "{}").WaitAsync(TimeSpan.FromSeconds(30));
+                if (asked.Status == 404 && asked.Terminal.Data!.Contains("unknown route") && straight[0].Data?.Contains("unknown route") != true) refusedPaths.Add(path);
+            }
+            router.AllowHiveDirectives = router.AllowModelChanges = false;
+            Check(refusedPaths.Count == 7, $"unit: a peer cannot steer this server or change its models: unknown routes to it, answered when asked directly ({string.Join(" ", refusedPaths)})");
             Check(b.Server.ProtocolError == null && b.ClientSide.ProtocolError == null && !b.Pair.A.Closed.IsCompleted && !b.Pair.B.Closed.IsCompleted
                 && b.Client.InFlight == 0 && b.Server.Host!.InFlight == 0,
                 "unit: no protocol error, both sessions open, nothing in flight");

@@ -64,6 +64,15 @@ public interface IAiWorkerApi
     Task<ArrayBuffer> SpeakPcmAsync(string bodyJson, Action<string> onMeta, CancellationToken ct = default);
 
     /// <summary>
+    /// Prepare a recorded voice from transferable float32 PCM. Meta JSON: <c>{ voice_id, display_name?, reference_text, sample_rate }</c>.
+    /// Gives how many seconds were recorded, and how many of them are speech, as <c>{ reference_seconds, reference_speech_seconds }</c>.
+    /// </summary>
+    Task<string> PrepareVoicePcmAsync([WorkerTransfer] ArrayBuffer samples, string metaJson, CancellationToken ct = default);
+
+    /// <summary>Forget a recorded voice. False: there was none of that id.</summary>
+    Task<bool> ForgetVoiceAsync(string voiceId);
+
+    /// <summary>
     /// Draws a picture (<see cref="AiImageEngine"/>) and hands its pixels over, four bytes for each: the browser itself packs them into a file, with a canvas.
     /// </summary>
     /// <param name="pictures">The pixels of the pictures to change, one after the other. Empty without any.</param>
@@ -72,6 +81,22 @@ public interface IAiWorkerApi
     /// <param name="ct">Stops it.</param>
     [return: WorkerTransfer(true)]
     Task<ArrayBuffer> DrawAsync([WorkerTransfer] ArrayBuffer pictures, string bodyJson, Action<string> onTell, CancellationToken ct = default);
+
+    /// <summary>Makes a video (<see cref="AiVideoEngine"/>) and hands its file over. The app brings the <see cref="IAiVideoEncoder"/>.</summary>
+    /// <param name="pictures">The pixels of the pictures it begins and ends with, one after the other. Empty without any.</param>
+    /// <param name="bodyJson">An <see cref="AiVideoRequest"/> as JSON, with the sizes of these pictures.</param>
+    /// <param name="onTell">An <see cref="AiVideoProgress"/> as JSON for each point it reaches, and at the end what was made: width, height, frames, frameRate, seed, model, inferenceMs, mediaType.</param>
+    /// <param name="ct">Stops it.</param>
+    [return: WorkerTransfer(true)]
+    Task<ArrayBuffer> MakeVideoAsync([WorkerTransfer] ArrayBuffer pictures, string bodyJson, Action<string> onTell, CancellationToken ct = default);
+
+    /// <summary>Makes a 3D object from a picture (<see cref="AiMeshEngine"/>) and hands its GLB file over.</summary>
+    /// <param name="picture">The pixels of the picture, four bytes for each.</param>
+    /// <param name="bodyJson">An <see cref="AiMeshRequest"/> as JSON, with the size of the picture.</param>
+    /// <param name="onTell"><c>{ stage }</c> for each <see cref="AiMeshStage"/> that begins, and at the end what was made: seed, model, inferenceMs.</param>
+    /// <param name="ct">Stops it, at the latest when the next part of the model would be loaded.</param>
+    [return: WorkerTransfer(true)]
+    Task<ArrayBuffer> MakeMeshAsync([WorkerTransfer] ArrayBuffer picture, string bodyJson, Action<string> onTell, CancellationToken ct = default);
 
     /// <summary>
     /// Feed VAD with transferable float32 PCM. Meta JSON: <c>{ reset?, flush? }</c>.
@@ -175,6 +200,9 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     private ModelRegistry? _registry;
     private AiApiRouter? _router;
     private AiImageEngine? _images;
+    private AiVideoEngine? _videos;
+    private AiMeshEngine? _meshes;
+    private readonly IAiVideoEncoder? _encoder;
     /// <summary>
     /// What our models may hold on the GPU in the browser, in bytes.
     /// </summary>
@@ -196,8 +224,10 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     /// <param name="source">Model delivery - plain HTTP through the hub, cached in OPFS.</param>
     /// <param name="http">Shared HTTP client for engines that need it.</param>
     /// <param name="options">Worker catalogue and context caps.</param>
-    public AiWorkerServer(IModelSource source, HttpClient http, AiWorkerServerOptions options)
+    /// <param name="encoder">Makes files of videos, if the app has registered one.</param>
+    public AiWorkerServer(IModelSource source, HttpClient http, AiWorkerServerOptions options, IAiVideoEncoder? encoder = null)
     {
+        _encoder = encoder;
         _source = source;
         _http = http;
         _options = options;
@@ -229,19 +259,8 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
         var wish = JsonSerializer.Deserialize<AiImageRequest>(bodyJson, Pictures) ?? throw new ArgumentException("There is nothing to draw.");
         // The pixels go from the page to the chip and back, and never into .NET.
         using var given = pictures;
-        if (wish.References.Any(p => p.Width < 1 || p.Height < 1)) throw new ArgumentException("A picture has no size.");
-        var bytes = wish.References.Sum(p => 4L * p.Width * p.Height);
-        if (given.ByteLength != bytes) throw new ArgumentException($"The pictures should be {bytes} bytes in all, and {given.ByteLength} came.");
         using var all = new Uint8Array(given);
-        var at = 0L;
-        var references = new List<AiImageInput>();
-        foreach (var p in wish.References)
-        {
-            var from = at;
-            at += 4L * p.Width * p.Height;
-            var to = at;
-            references.Add(p with { Put = there => { using var one = all.SubArray(from, to); SpawnDev.ILGPU.ML.Preprocessing.MediaInterop.UploadToDevice(one, there); } });
-        }
+        var references = Outside(all, wish.References);
         ArrayBuffer? drawn = null;
         try
         {
@@ -270,7 +289,68 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
         }
     }
 
+    /// <summary>These pictures with their pixels in <paramref name="all"/>, one after the other, which has to stay until they are used.</summary>
+    private static List<AiImageInput> Outside(Uint8Array all, IReadOnlyList<AiImageInput> pictures)
+    {
+        if (pictures.Any(p => p.Width < 1 || p.Height < 1)) throw new ArgumentException("A picture has no size.");
+        var bytes = pictures.Sum(p => 4L * p.Width * p.Height);
+        if (all.ByteLength != bytes) throw new ArgumentException($"The pictures should be {bytes} bytes in all, and {all.ByteLength} came.");
+        var at = 0L;
+        var outside = new List<AiImageInput>();
+        foreach (var p in pictures)
+        {
+            var from = at;
+            at += 4L * p.Width * p.Height;
+            var to = at;
+            outside.Add(p with { Put = there => { using var one = all.SubArray(from, to); SpawnDev.ILGPU.ML.Preprocessing.MediaInterop.UploadToDevice(one, there); } });
+        }
+        return outside;
+    }
+
     internal static readonly JsonSerializerOptions Pictures = new(JsonSerializerDefaults.Web);
+
+    /// <inheritdoc/>
+    [return: WorkerTransfer(true)]
+    public async Task<ArrayBuffer> MakeVideoAsync([WorkerTransfer] ArrayBuffer pictures, string bodyJson, Action<string> onTell, CancellationToken ct = default)
+    {
+        await EnsureInitializedAsync().ConfigureAwait(false);
+        var wish = JsonSerializer.Deserialize<AiVideoRequest>(bodyJson, Pictures) ?? throw new ArgumentException("There is nothing to make.");
+        using var given = pictures;
+        using var all = new Uint8Array(given);
+        var ends = Outside(all, [.. new[] { wish.First, wish.Last }.OfType<AiImageInput>()]);
+        AiGeneratedVideo? made = null;
+        try
+        {
+            made = await _videos!.GenerateAsync(wish with
+            {
+                First = wish.First is null ? null : ends[0], Last = wish.Last is null ? null : ends[^1],
+                Progress = p => onTell(JsonSerializer.Serialize(p, Pictures)),
+            }, ct).ConfigureAwait(false);
+            onTell(JsonSerializer.Serialize(new { made.Width, made.Height, made.Frames, made.FrameRate, made.Seed, made.Model, made.InferenceMs, made.File.MediaType }, Pictures));
+            if (made.File.Outside is { } file) return file;
+            using var bytes = new Uint8Array(made.File.Bytes);
+            return bytes.Buffer;
+        }
+        catch
+        {
+            made?.File.Outside?.Dispose();
+            throw;
+        }
+    }
+
+    /// <inheritdoc/>
+    [return: WorkerTransfer(true)]
+    public async Task<ArrayBuffer> MakeMeshAsync([WorkerTransfer] ArrayBuffer picture, string bodyJson, Action<string> onTell, CancellationToken ct = default)
+    {
+        await EnsureInitializedAsync().ConfigureAwait(false);
+        var wish = JsonSerializer.Deserialize<AiMeshRequest>(bodyJson, Pictures) ?? throw new ArgumentException("There is nothing to make.");
+        using var given = picture;
+        using var all = new Uint8Array(given);
+        var made = await _meshes!.GenerateAsync(wish with { Picture = Outside(all, [wish.Picture])[0], Progress = stage => onTell(JsonSerializer.Serialize(new { stage }, Pictures)) }, ct).ConfigureAwait(false);
+        onTell(JsonSerializer.Serialize(new { made.Seed, made.Model, made.InferenceMs }, Pictures));
+        using var bytes = new Uint8Array(made.Glb);
+        return bytes.Buffer;
+    }
 
     /// <inheritdoc/>
     [return: WorkerTransfer(true)]
@@ -305,8 +385,10 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             if (!_voice!.HasVoice(voiceId))
                 throw new InvalidOperationException(
                     $"voice '{voiceId}' is not prepared - prepare it before speaking in it.");
-            result = await _voice.SpeakWithVoiceAsync(text: Str("text"), voiceId, maxSpoken, noiseSeed)
-                .ConfigureAwait(false);
+            // Listening to what a recorded voice has said takes a recogniser and its time, so only who asks for it gets it.
+            var listens = _speech != null && !AiVoiceEngine.IsKokoroVoice(voiceId) && body.TryGetProperty("listen_back", out var lEl) && lEl.ValueKind == JsonValueKind.True;
+            result = await _voice.SpeakWithVoiceAsync(Str("text"), voiceId, maxSpoken, noiseSeed,
+                listens ? async (sound, rate) => (await _speech!.TranscribeAsync(sound, rate, ct).ConfigureAwait(false)).Text : null, ct).ConfigureAwait(false);
         }
         else
         {
@@ -331,6 +413,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             inference_ms = result.InferenceMs,
             duration_seconds = result.DurationSeconds,
             spoken_text = result.SpokenText,
+            word_error_rate = result.WordErrorRate,
             samples = result.Samples.Length,
         }));
 
@@ -341,6 +424,27 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
         using var typed = new Float32Array(result.Samples);
         return typed.Buffer;
     }
+
+    /// <inheritdoc/>
+    public async Task<string> PrepareVoicePcmAsync([WorkerTransfer] ArrayBuffer samples, string metaJson, CancellationToken ct = default)
+    {
+        await EnsureInitializedAsync().ConfigureAwait(false);
+        var about = JsonSerializer.Deserialize<VoiceToPrepare>(metaJson, Voices) ?? throw new ArgumentException("what the voice is called and what it says is missing", nameof(metaJson));
+        using var view = new Float32Array(samples);
+        var voice = await _voice!.PrepareVoiceAsync(about.VoiceId, about.DisplayName ?? "", about.ReferenceText, view.ToArray(), about.SampleRate, ct).ConfigureAwait(false);
+        return JsonSerializer.Serialize(new PreparedAbout(voice.ReferenceSeconds, voice.ReferenceSpeechSeconds), Voices);
+    }
+
+    /// <inheritdoc/>
+    public async Task<bool> ForgetVoiceAsync(string voiceId)
+    {
+        await EnsureInitializedAsync().ConfigureAwait(false);
+        return _voice!.ForgetVoice(voiceId);
+    }
+
+    internal static readonly JsonSerializerOptions Voices = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
+    internal sealed record VoiceToPrepare(string VoiceId, string? DisplayName, string ReferenceText, int SampleRate);
+    internal sealed record PreparedAbout(double ReferenceSeconds, double ReferenceSpeechSeconds);
 
     /// <inheritdoc/>
     public async Task<string> VadPcmAsync([WorkerTransfer] ArrayBuffer samples, string metaJson,
@@ -518,6 +622,8 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             // serves the internal loop, /v1/images/generations, and /ai/artifacts over the worker
             // frames - the public page's chat can paint.
             _images = new AiImageEngine(_source, _http, _accelerator);
+            _videos = new AiVideoEngine(_source, _accelerator, _encoder);
+            _meshes = new AiMeshEngine(_source, _accelerator);
             // One large GPU model resident per device: each kind evicts the other before it loads/runs, so
             // the LLM and SD-Turbo never co-reside (co-residence OOM'd the WebGPU device -> page crash).
             _speech = new AiSpeechEngine(_source, _http, _accelerator);
@@ -559,6 +665,10 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             };
             _residency.Register("image", () => _images!.IsLoaded, () => _images!.NeededBytes,
                 async () => { await _images!.EvictAsync().ConfigureAwait(false); return true; });
+            _residency.Register("video", () => _videos!.IsLoaded, () => _videos!.NeededBytes,
+                async () => { await _videos!.EvictAsync().ConfigureAwait(false); return true; });
+            _residency.Register("mesh", () => _meshes!.IsLoaded, () => _meshes!.NeededBytes,
+                async () => { await _meshes!.EvictAsync().ConfigureAwait(false); return true; });
             _residency.Register("chat", () => _registry!.IsLoaded, () => 1_400L * 1024 * 1024,
                 async () => { await _registry!.EvictAsync().ConfigureAwait(false); return true; });
             _residency.Register("speech", () => _speech!.IsLoaded, () => _speech!.NeededBytes,
@@ -570,6 +680,8 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             // Its memory is still counted: the budget is the accelerator's, which counts every buffer it allocated.
 
             _images.EvictOtherKind = () => _residency.EnsureRoomForAsync("image");
+            _videos.EvictOtherKind = () => _residency.EnsureRoomForAsync("video");
+            _meshes.EvictOtherKind = () => _residency.EnsureRoomForAsync("mesh");
             _registry.EvictOtherKind = () => _residency.EnsureRoomForAsync("chat");
             _speech.EvictOtherKind = () => _residency.EnsureRoomForAsync("speech");
             _voice.EvictOtherKind = () => _residency.EnsureRoomForAsync("voice");
@@ -616,7 +728,8 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
                 // has it - the desktop Ollama-cache provider has everything locally by definition.
                 HubModels = provider,
                 // The worker serves the page it belongs to and nobody else: the page may add models, download them ahead of a chat and delete them.
-                AllowAddingModels = true, AllowModelChanges = true,
+                // Requests of other hive members come through the page, which lets only HivePeerRoutes pass (HiveAiServerHost.Allows).
+                AllowAddingModels = true, AllowModelChanges = true, AllowHiveDirectives = true,
             };
         }
         finally { _initGate.Release(); }
@@ -625,6 +738,8 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         _images?.Dispose();
+        _videos?.Dispose();
+        _meshes?.Dispose();
         if (_registry != null) await _registry.DisposeAsync().ConfigureAwait(false);
         _speech?.Dispose();
         _voice?.Dispose();
