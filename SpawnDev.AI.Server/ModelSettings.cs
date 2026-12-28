@@ -51,7 +51,8 @@ internal static class ModelSize
         int length = header.ContextLength > 0 ? (int)Math.Min(header.ContextLength, maxSeqLen) : maxSeqLen;
         try
         {
-            var needs = SpawnDev.ILGPU.ML.ModelNeeds.Of(header, fileBytes, length, settings?.KvPrecision ?? KVCachePrecision.F16, drafts: settings?.Drafts == true);
+            // (the automatic choice loads the block for drafts on CUDA)
+            var needs = SpawnDev.ILGPU.ML.ModelNeeds.Of(header, fileBytes, length, settings?.KvPrecision ?? KVCachePrecision.F16, drafts: settings?.Drafts != false);
             return settings?.ExpertCacheBytes is long limit && needs.CanRunInPart ? Math.Clamp(needs.DeviceBytes - needs.ExpertBytes + limit, needs.LeastDeviceBytes, needs.DeviceBytes) : needs.DeviceBytes;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return fileBytes + ModelRegistry.EstimateKvBytes(header, maxSeqLen); }

@@ -298,7 +298,7 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     }
 
     // The bytes a load of `key` makes room for, and where the number comes from (CanFitAsync reports both): the residency's measured size of the key
-    // (IDeviceSized, the largest it was measured at) when it loaded before, else the provider's estimate, else what ModelResidency assumes for a load of
+    // (IDeviceSized, the largest it was measured at) when it loaded before, or the provider's estimate if that is more, else what ModelResidency assumes for a load of
     // unknown size (UnknownSizeBytes, else the largest size it measured). ExpectedBytesAsync passes only the estimate on: the residency applies the rest itself.
     private async Task<(long Bytes, AiHiveFitBytesSource Source)> LoadSizeAsync(string key, string canonical, CancellationToken ct)
     {
@@ -307,9 +307,13 @@ public sealed partial class ModelRegistry : IAsyncDisposable
         ModelSettings? before; long held;
         lock (_loadedInfo) { var last = _loadedInfo.GetValueOrDefault(key); (before, held) = (last.Settings, last.Bytes); }
         // The residency keeps the largest size a key ever had, with whatever settings. (Without a load by this registry it is from an earlier session, whose settings nobody knows.)
-        if (before == settings && held > 0) return (held, AiHiveFitBytesSource.Measured);
-        if (before == null && known.TryGetValue(key, out long measured) && measured > 0) return (measured, AiHiveFitBytesSource.Measured);
-        long estimate = await _provider.EstimateDeviceBytesAsync(canonical, settings.ContextLength!.Value, settings, ct).ConfigureAwait(false);
+        long measured = before == settings ? held : before == null ? known.GetValueOrDefault(key) : 0;
+        if (measured > 0 && _residency.Resident.Any(r => r.Key == key)) return (measured, AiHiveFitBytesSource.Measured);
+        long estimate = 0;
+        try { estimate = await _provider.EstimateDeviceBytesAsync(canonical, settings.ContextLength!.Value, settings, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (measured > 0 && ex is not OperationCanceledException) { }   // (offline, say: what it held is known)
+        // A model counts its weights, its store and its buffers, not the kernels' own memory: on real models 6 to 26% less than the device had less free (model-size-test). The estimate has it.
+        if (measured > 0 && measured >= estimate) return (measured, AiHiveFitBytesSource.Measured);
         if (estimate > 0) return (estimate, AiHiveFitBytesSource.Estimate);
         if (_residency.UnknownSizeBytes is long unknown) return (unknown, AiHiveFitBytesSource.UnknownSizeBytes);
         long largest = known.Count > 0 ? known.Values.Max() : 0;

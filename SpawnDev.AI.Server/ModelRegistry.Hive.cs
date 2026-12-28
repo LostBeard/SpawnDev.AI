@@ -157,10 +157,11 @@ public sealed record AiHiveState(
 [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter<AiHiveFitBytesSource>))]
 public enum AiHiveFitBytesSource
 {
-    /// <summary>Measured: this residency key loaded before, and <see cref="ModelResidency.KnownSizes"/> holds the largest <see cref="LoadedModel.DeviceBytes"/> it was measured at (IDeviceSized).</summary>
+    /// <summary>Measured: this residency key loaded before, and <see cref="ModelResidency.KnownSizes"/> holds the largest <see cref="LoadedModel.DeviceBytes"/> it was measured at (IDeviceSized).
+    /// For a model that is not in memory only when that is more than the estimate.</summary>
     Measured,
-    /// <summary>The provider's estimate (<see cref="IAiModelProvider.EstimateDeviceBytesAsync"/>: GGUF file size + KV cache at the registry's max sequence length), what a first
-    /// load makes room for. It is the base model's: a LoRA adapter's own device bytes are not in it.</summary>
+    /// <summary>The provider's estimate (<see cref="IAiModelProvider.EstimateDeviceBytesAsync"/>: GGUF file size + KV cache at the registry's max sequence length), what a
+    /// load makes room for unless the model was measured to be larger. It is the base model's: a LoRA adapter's own device bytes are not in it.</summary>
     Estimate,
     /// <summary>No size from the provider: <see cref="ModelResidency.UnknownSizeBytes"/>, which a load of unknown size makes room for.</summary>
     UnknownSizeBytes,
