@@ -24,8 +24,17 @@ For BrainSpawn (Worf's number 3, 2026-12-28). A design, nothing is built. ML 5.8
 - Addresses on the web are refused as for drawing: the server fetches nothing on behalf of a stranger.
 - A model that reads no pictures: 400 that says so. A picture is never dropped in silence.
 
+## Decided (12-28)
+- `ModelSettings.Pictures` has three states (Worf): null loads the vision part with the first picture, true with the model, false never. TJ used such a switch in Unsloth Desktop.
+- ML gets `AddVisionAsync(stream)` for models loaded with `pictures: true` (Tuvok). Loading that way costs a text chat one small copy per step. The part itself is 0.64 GB for Inkling 2 and 0.99 GB for Gemma 4 E2B; for models with experts their pool has to give that back. Until then null means: with the model where there is room.
+
+## Through the hive
+- An id means nothing on another device, so the bytes are allowed in every route, the hive's too (Worf).
+- One message of the hive holds 64 MB at most (`SwarmSession.MaxMessageBytes`), as base64 about 48 MB of picture files.
+- **To change:** `HiveSwarmBinding.SendRequestAsync` always sends on the control channel. Answers go to the bulk channel above 16 KB (`HiveSwarmWire.ChannelFor`), and a request with a picture has to as well, or it holds up everything else.
+- To check: where a request over the limit is refused, and whether the text of that error says why.
+
 ## Open
-- Memory for people who never send a picture: load the tower with the model, or only when the first picture comes? The second needs ML to add a tower to a loaded model; loading a large model twice is no answer. Asked Tuvok.
 - WebP: no decoder in ML. In a browser the page decodes everything.
 
 ## Tests

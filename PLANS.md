@@ -21,6 +21,7 @@ Collected on 2026-12-28 from `todo.md`, from TJ's messages to Data since 2026-10
 | 3 | Pictures in a chat: a message that carries them, the mmproj file downloaded and deleted with its model, the Ollama and OpenAI routes | **Open.** ML has the encoder (`GgufVisionEncoder`) |
 | 4 | Chat memory that grows with the chat, for 256K on a 12 GB card | Waits for ML |
 | 5 | Which files are no chat models | `LocalModels.IsHelper` is public in 1.8.0 |
+| 6 | Search with orders, and more about each repository. TJ, 12-28: "The model search page will also need filters and sorting options" | Written: `HubSort`, `HubRepo.Created` and others. Tests run after ILGPU's gate |
 
 ## Wishes
 
