@@ -79,13 +79,18 @@ static class SplitModelChecks
         void Check(bool ok, string what) { Console.WriteLine($"TEST: {what}|{(ok ? "PASS" : "FAIL")}"); if (!ok) failures++; }
         await NamesAsync(Check);
         var host = new Host { [First] = Bytes(300_000, 1), [Second] = Bytes(200_000, 2), [Third] = Bytes(100_000, 3), ["toy-Q8_0.gguf"] = Bytes(50_000, 4), ["toy-F16-00001-of-00001.gguf"] = Bytes(60_000, 5),
-            ["toy-Q5_K_M-00001-of-00002.gguf"] = Bytes(1000, 6), ["toy-Q6_K-00002-of-00002.gguf"] = Bytes(1000, 7), ["mmproj-toy-F16.gguf"] = Bytes(1000, 8), ["other-Q8_0-00001-of-00002.gguf"] = Bytes(40_000, 9), ["other-Q8_0-00002-of-00002.gguf"] = Bytes(41_000, 10) };
+            ["toy-Q5_K_M-00001-of-00002.gguf"] = Bytes(1000, 6), ["toy-Q6_K-00002-of-00002.gguf"] = Bytes(1000, 7), ["mmproj-toy-F16.gguf"] = Bytes(1000, 8), ["MTP/mtp-toy-Q8_0.gguf"] = Bytes(1100, 11), ["toy-dflash2-Q4_K_M.gguf"] = Bytes(1200, 12), ["draft-toy-F16.gguf"] = Bytes(1300, 13), ["imatrix.gguf"] = Bytes(1400, 14), ["other-Q8_0-00001-of-00002.gguf"] = Bytes(40_000, 9), ["other-Q8_0-00002-of-00002.gguf"] = Bytes(41_000, 10) };
         using var web = new HttpClient(host);
         var hub = new HuggingFaceModels(web);
 
         var files = await hub.FilesAsync(Repo);
         Check(files.Select(f => (f.Name, f.SizeBytes, f.Parts)).SequenceEqual([($"hf.co/{Repo}:Q8_0", 50_000L, 1), ($"hf.co/{Repo}:F16", 60_000L, 1), ($"hf.co/{Repo}:other-Q8_0", 81_000L, 2), (Name, 600_000L, 3)]),
             $"each model is told once, with the size of all its files, and one that is not complete not at all: {string.Join("; ", files.Select(f => $"{f.Name} {f.SizeBytes:N0} in {f.Parts}"))}");
+        // A helper is no model: ":Q8_0" was the smallest file with that quantization, and so the helper. Whole models that have such a word in their names stay.
+        string[] helpers = ["mtp-gemma-4-E4B-it-Q8_0", "MTP_x", "draft-x-Q4_0", "imatrix", "imatrix.x", "x-mmproj", "gemma-4-E4B-it-mmproj-BF16", "x-dflash", "dflash2-x-Q8_0", "x.DFlash-F16"],
+            models = ["x-MTP-Q4_K_M", "x-NoMTP", "x-Q2_K-imatrix", "x-draft-Q8_0", "drafter-x-Q8_0", "mtpx-Q8_0", "x-dflashy-Q8_0", "imatrixed-x"];
+        Check((await hub.FindAsync($"hf.co/{Repo}:Q8_0"))?.File == "toy-Q8_0.gguf" && helpers.All(LocalModels.IsHelper) && !models.Any(LocalModels.IsHelper),
+            $"a helper is no model: {string.Join(", ", helpers.Where(h => !LocalModels.IsHelper(h)).Concat(models.Where(LocalModels.IsHelper)))}");
         Check(files[^1].File == First && files[^1].Sha256 == null && files[0].Sha256 != null, "it goes by its first file");
         foreach (var (name, file) in new[] { (Name, First), ($"hf.co/{Repo}:toy-Q4_K_M", First), ($"hf.co/{Repo}", First), ($"hf.co/{Repo}:Q5_K_M", null) })
             Check((await hub.FindAsync(name))?.File == file, $"{name} is {file ?? "nothing"}");

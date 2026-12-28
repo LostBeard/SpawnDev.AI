@@ -65,7 +65,7 @@ public static partial class LocalModels
         foreach (var path in Directory.EnumerateFiles(root, "*.gguf", all))
         {
             var file = System.IO.Path.GetFileNameWithoutExtension(path);
-            if (IsForPictures(file)) continue;   // not a model by itself
+            if (IsHelper(file)) continue;   // not a model by itself
             // A model in several files goes by its first one, and is there when all of them are: a download can still be on its way.
             var several = PartOfSeveral().Match(file);
             if (several.Success && several.Groups["no"].Value != "00001") continue;
@@ -95,13 +95,20 @@ public static partial class LocalModels
         }
     }
 
-    /// <summary>The part of a vision model that reads pictures, in a file of its own.</summary>
-    internal static bool IsForPictures(string fileName) => fileName.Contains("mmproj", StringComparison.OrdinalIgnoreCase);
+    /// <summary>
+    /// A file beside a model that is none by itself: the part of a vision model that reads pictures (mmproj), a small network that guesses the next tokens for the model (mtp, dflash, draft), and the
+    /// statistics a quantization was made with (imatrix). Whole models have some of these words in their names, too ("...-MTP-Q4_K_M", "...-Q2_K-imatrix"), so for those the place counts.
+    /// </summary>
+    /// <param name="fileName">The name without folders and without its ending.</param>
+    internal static bool IsHelper(string fileName) => Helper().IsMatch(fileName);
 
     /// <summary>What a file is called, without its folder, its ending and its place among several files of the same model.</summary>
     internal static string NameOf(string file) => PartOfSeveral().Replace(System.IO.Path.GetFileNameWithoutExtension(file), "");
 
     internal static string? QuantizationOf(string fileName) => Quantization().Match(fileName) is { Success: true } q ? q.Value.ToUpperInvariant() : null;
+
+    [GeneratedRegex(@"mmproj|^(mtp|draft|imatrix)([-_.]|\z)|(^|[-_.])dflash[0-9]*([-_.]|\z)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex Helper();
 
     /// <summary>The place of a file among several of the same model, at the end of its name without the ending.</summary>
     [GeneratedRegex(@"-(?<no>[0-9]{5})-of-(?<count>[0-9]{5})\z")]

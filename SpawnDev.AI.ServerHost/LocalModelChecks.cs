@@ -59,6 +59,7 @@ static class LocalModelChecks
         bool linked = true;
         try { File.CreateSymbolicLink(link, blob); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { File.Copy(toy, link); linked = false; }
         Copy("hf", "models--Some-One--Toy--Model-GGUF", "snapshots", "0123abc", "mmproj-toy-model-f16.gguf");
+        Copy("hf", "models--Some-One--Toy--Model-GGUF", "snapshots", "0123abc", "MTP", "mtp-toy-model-Q8_0.gguf"); Copy("hf", "models--Some-One--Toy--Model-GGUF", "snapshots", "0123abc", "imatrix.gguf");
         Copy("hf", "models--Big--Cut-GGUF", "snapshots", "1", "cut-Q8_0-00001-of-00002.gguf"); // the second one is still on its way
         foreach (var no in new[] { 1, 2, 3 })
         {
@@ -69,7 +70,7 @@ static class LocalModelChecks
         }
         var hf = LocalModels.FindHuggingFace(Path.Combine(folder, "hf"));
         Check(hf is [{ Name: "hf.co/Big/Cut-GGUF:Q6_K", Parts.Count: 3, Owner: "Hugging Face" } cut, { Name: "hf.co/Some-One/Toy--Model-GGUF:Q4_K_M", SizeBytes: 1_185_376, Parts.Count: 1, Owner: "Hugging Face" }] && cut.SizeBytes == pieces.Sum(p => (long)p.Length) && cut.Path == cut.Parts[0],
-            $"Hugging Face ({(linked ? "links" : "copies")}), without picture readers and models with a missing file: {string.Join(", ", hf.Select(m => m.Name))}");
+            $"Hugging Face ({(linked ? "links" : "copies")}), without helpers and models with a missing file: {string.Join(", ", hf.Select(m => m.Name))}");
 
         Copy("lms", "bartowski", "Toy-GGUF", "Toy-IQ3_XS.gguf"); Copy("lms", "bartowski", "Toy-GGUF", "Toy-bf16.gguf"); Copy("lms", "bartowski", "Toy-GGUF", "toy-of-qwen3.gguf");
         var lms = LocalModels.FindLmStudio(Path.Combine(folder, "lms"));

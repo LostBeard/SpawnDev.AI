@@ -86,12 +86,12 @@ public sealed class HuggingFaceModels(HttpClient http)
     }
 
     /// <summary>
-    /// The models among these files, each with all the files it is in. Not the parts of vision models that read pictures, and none of which a file is missing. Of files whose names differ only in upper
+    /// The models among these files, each with all the files it is in. Not the files that only help a model (<see cref="LocalModels.IsHelper"/>), and none of which a file is missing. Of files whose names differ only in upper
     /// and lower case it is the first: a store keeps them under one name on Windows and macOS, so each would overwrite the other (7 of 3,234 repositories have such pairs, 2026-12-25, the same model made twice).
     /// </summary>
     private static List<string[]> WholeModels(IEnumerable<string> files)
     {
-        var all = files.Where(f => f.EndsWith(Ending, StringComparison.OrdinalIgnoreCase) && !LocalModels.IsForPictures(Path.GetFileNameWithoutExtension(f))).Order(StringComparer.Ordinal)
+        var all = files.Where(f => f.EndsWith(Ending, StringComparison.OrdinalIgnoreCase) && !LocalModels.IsHelper(Path.GetFileNameWithoutExtension(f))).Order(StringComparer.Ordinal)
             .Select(f => (File: f, Part: LocalModels.PartOfSeveral().Match(f[..^Ending.Length]))).ToList();
         var there = all.Select(f => f.File).ToHashSet();
         // Anyone can write "-of-99999" into a name: no more names are made up than there are files of that kind.

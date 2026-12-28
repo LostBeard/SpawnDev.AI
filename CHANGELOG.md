@@ -7,6 +7,9 @@ Notable changes per release. Stable from 1.1.0.
 - **The repetition and the presence penalty rest inside a call of a tool**, and what stands there does not count for them afterwards. JSON has to repeat its names and quotes. With a penalty of 1.5 Qwen3 1.7B broke the arguments of a
   call with eight entries, with 2 Qwen3 8B did, too; now both write them correctly, and the text behind the call repeats itself as little as before. At 1.3 the calls were right without it. For models that put one token before and one
   behind a call (Qwen, Gemma 4, Seed, GLM, DeepSeek and others), not for Mistral and Llama. Gated by `reply-test`.
+- **Files that only help a model are no models any more.** Many newer repositories have a small network beside the model that guesses its next tokens (`mtp-...`, `...-dflash-...`, `draft-...`), or the statistics a quantization was made with (`imatrix`).
+  They were in the lists, and a name such as `hf.co/owner/repo:Q8_0` could mean the helper instead of the model, because it is the smallest file with that quantization. The same goes for files already on the disk (LM Studio, Hugging Face's cache).
+  Gated by `split-model-test` and `local-models-test`. Found by Lore and Worf.
 - A resumed answer goes on without the space that some vocabularies put in front of every text (`SentencePieceTokenizer.EncodeContinuation`).
 - An unloaded video model leaves nothing behind on the chip. A few small buffers stayed until the garbage collector came.
 - Looped models (Dory 2.0): `HubModelOption.Passes` chooses how often the model goes through its middle blocks, `passes` in a POST to `/ai/models`. Without it the number in the file counts.
