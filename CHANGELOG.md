@@ -4,6 +4,11 @@ Notable changes per release. Stable from 1.1.0.
 
 ## Next version (unreleased)
 
+- **The repetition and the presence penalty rest inside a call of a tool**, and what stands there does not count for them afterwards. JSON has to repeat its names and quotes. With a penalty of 1.5 Qwen3 1.7B broke the arguments of a
+  call with eight entries, with 2 Qwen3 8B did, too; now both write them correctly, and the text behind the call repeats itself as little as before. At 1.3 the calls were right without it. For models that put one token before and one
+  behind a call (Qwen, Gemma 4, Seed, GLM, DeepSeek and others), not for Mistral and Llama. Gated by `reply-test`.
+- A resumed answer goes on without the space that some vocabularies put in front of every text (`SentencePieceTokenizer.EncodeContinuation`).
+- An unloaded video model leaves nothing behind on the chip. A few small buffers stayed until the garbage collector came.
 - Looped models (Dory 2.0): `HubModelOption.Passes` chooses how often the model goes through its middle blocks, `passes` in a POST to `/ai/models`. Without it the number in the file counts.
 - With the reasoning off, a model whose template always opens a think block (DeepSeek R1, QwQ) gets that block closed. It got a second one inside the first.
 - `ModelRegistry.EstimateKvBytes` counts the stores that are really made when it has the complete header: one for each pass of a looped model, none for blocks without attention, and one for blocks that share it.

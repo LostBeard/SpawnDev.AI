@@ -18,6 +18,30 @@ internal static class ReplyChecks
         public Task<AiToolExecutionResult> ExecuteAsync(string argumentsJson, CancellationToken ct = default) { Asked.Add(argumentsJson); return Task.FromResult(new AiToolExecutionResult("Heavy snow, minus 7 degrees.")); }
     }
 
+    // Arguments that repeat themselves: every reading has the same names in it
+    sealed class Readings : IAiTool
+    {
+        public readonly List<string> Asked = [];
+        public string Name => "store_readings";
+        public string Description => "Stores the readings of weather stations.";
+        public string ParametersJsonSchema => """{"type":"object","properties":{"readings":{"type":"array","items":{"type":"object","properties":{"station":{"type":"string"},"temperature":{"type":"number"},"unit":{"type":"string","enum":["celsius"]}},"required":["station","temperature","unit"]}}},"required":["readings"]}""";
+        public Task<AiToolExecutionResult> ExecuteAsync(string argumentsJson, CancellationToken ct = default) { Asked.Add(argumentsJson); return Task.FromResult(new AiToolExecutionResult("Stored.")); }
+
+        public static readonly (string Station, double Temperature)[] All = [("north", 11), ("south", 14), ("east", 11), ("west", 12), ("harbour", 14), ("airport", 11), ("castle", 12), ("market", 14)];
+
+        /// <summary>What is wrong with the arguments, or null.</summary>
+        public static string? Fault(string json)
+        {
+            try
+            {
+                using var document = System.Text.Json.JsonDocument.Parse(json);
+                var got = document.RootElement.GetProperty("readings").EnumerateArray().Select(r => (r.GetProperty("station").GetString() ?? "", r.GetProperty("temperature").GetDouble(), r.GetProperty("unit").GetString())).ToArray();
+                return got.SequenceEqual(All.Select(r => (r.Station, r.Temperature, (string?)"celsius"))) ? null : $"{got.Length} readings: {string.Join(", ", got)}";
+            }
+            catch (Exception e) when (e is System.Text.Json.JsonException or KeyNotFoundException or InvalidOperationException or FormatException) { return e.Message; }
+        }
+    }
+
     public static async Task<int> RunAsync(string[] args)
     {
         int failures = 0, tested = 0;
@@ -49,6 +73,30 @@ internal static class ReplyChecks
             Check(thinks == thought.Length > 0 && !thought.Contains("think>") && !thought.Contains("tool_call>"), $"{name}: {thought.Length} characters of reasoning, apart from the answer");
             // The second prompt has the first reply as the model wrote it, so that what its template keeps of it is what it knows.
             Check(passes.Count == 2 && passes[1].RenderedPrompt.Contains("snow") && passes[1].RenderedPrompt.Contains("get_weather", StringComparison.Ordinal), $"{name}: {passes.Count} passes, the second one with the call and its result");
+        }
+        // Penalties that a client sends for its text must not reach into the JSON of a call, and still have to work on the text behind it.
+        foreach (var model in new[] { "qwen3:1.7b", "qwen3:8b", "gemma4:e2b", "gemma4:12b" })
+        {
+            if (here.Find(model) == null) { Console.WriteLine($"NOT TESTED: {model} is not on this computer"); continue; }
+            tested++;
+            var tool = new Readings(); var tools = new AiToolRegistry(); tools.Register(tool);
+            var passes = new List<AiChatPass>();
+            var engine = new AiChatEngine(registry) { Tools = tools, PassObserver = passes.Add };
+            foreach (var (repetition, presence, seed) in new[] { (1f, 0f, 0), (1.3f, 1.5f, 0), (1.3f, 0f, 1), (1.3f, 0f, 2), (1.3f, 1.5f, 3), (1f, 2f, 4), (1.5f, 0f, 0), (2f, 0f, 0) })
+            {
+                tool.Asked.Clear(); passes.Clear();
+                var result = await engine.ChatAsync(new AiChatRequest
+                {
+                    Model = model, Think = false,
+                    Messages = [new AiChatMessage("user", "Store these readings, all in degrees celsius, in one call and in this order: " + string.Join(", ", Readings.All.Select(r => $"{r.Station} {r.Temperature}")) + ". When they are stored, write a report of about 150 words on them.")],
+                    Options = new AiGenerationOptions { Temperature = seed == 0 ? 0 : 0.8f, Strategy = "top_p", TopP = 0.95f, Seed = seed, MaxOutputTokens = 600, RepetitionPenalty = repetition, PresencePenalty = presence, RepeatLastN = 256 },
+                });
+                var fault = tool.Asked.Count == 1 ? Readings.Fault(tool.Asked[0]) : $"{tool.Asked.Count} calls";
+                if (fault != null) foreach (var pass in passes) Console.WriteLine($"  {model} wrote: {pass.RawOutput.ReplaceLineEnding()}");
+                var words = result.Text.ToLowerInvariant().Split([' ', '\n', '.', ',', ':', '*', '(', ')'], StringSplitOptions.RemoveEmptyEntries);
+                Console.WriteLine($"  {model}, {repetition}, {presence}, seed {seed}: {words.Length} words behind the call, {100.0 * words.Distinct().Count() / Math.Max(1, words.Length):F0}% of them different: {result.Text.ReplaceLineEnding()}");
+                Check(fault == null, $"{model}, repetition penalty {repetition}, presence penalty {presence}{(seed == 0 ? "" : $", temperature 0.8, seed {seed}")}: eight readings in one call{(fault == null ? "" : ": " + fault)}");
+            }
         }
         if (tested == 0) Check(false, "none of the models is on this computer");
         Console.WriteLine($"RESULTS: Failed: {failures}");

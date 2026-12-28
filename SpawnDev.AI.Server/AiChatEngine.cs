@@ -414,7 +414,7 @@ public sealed class AiChatEngine : IAiChatService
             // Any vocabulary. The generation config below says Continuation, so a SentencePiece vocab keeps the leading space of the first generated
             // text (" orange" after "Red,"), which a fresh answer drops (SpawnDev.ILGPU.ML 5.8.47 GenerationConfig.Continuation; a byte-level BPE vocab
             // has no such trim, so it is unchanged).
-            var resumedIds = lm.Tokenizer.Encode(resumedText);
+            var resumedIds = lm.Tokenizer.EncodeContinuation(resumedText);
             resumedTokens = resumedIds.Length;
             promptIds = [.. promptIds, .. resumedIds];
             PerfLog?.Invoke($"resuming the final assistant message: +{resumedTokens} tokens ({resumedText.Length} chars) after the generation prompt");
@@ -427,6 +427,11 @@ public sealed class AiChatEngine : IAiChatService
         var replying = new ReplyStreamer(ChatTemplates.ReaderFor(lm.Gguf, lm.Tokenizer, resumedText != null ? [] : promptIds, toolsJson), onDelta, think ? request.OnThinking : null, tools: toolsJson != null);
 
         var cfg = ToConfig(request.Options, lm.Generator.Engine);
+        if (toolsJson != null && (cfg.RepetitionPenalty != 1f || cfg.PresencePenalty != 0f) && CallMarks(lm.Tokenizer, promptIds) is var (callOpens, callCloses))
+        {
+            cfg.PenaltyRestFrom = callOpens;
+            cfg.PenaltyRestTo = callCloses;
+        }
         if (resumedText != null)
         {
             // The text streamed from here CONTINUES the resumed message: on a SentencePiece vocab the detokenizer keeps the first token's leading space
@@ -765,6 +770,29 @@ public sealed class AiChatEngine : IAiChatService
 
     /// <summary>A reply without the model's reasoning, in whatever form it is written. A reasoning that never ends leaves nothing: it is a severed half-thought, not an answer.</summary>
     public static string StripThinking(string text) => string.IsNullOrEmpty(text) ? text : ChatTemplates.ReadReply(text).Answer;
+
+    // A call between two marks that are one token each. (Calls that begin with a mark and end with the message, such as Mistral's, are not here: without a call a text behind them would lose its penalties.)
+    private static readonly (string Opens, string Closes)[] Calls =
+    [
+        ("<tool_call>", "</tool_call>"), ("<|tool_call>", "<tool_call|>"), ("<seed:tool_call>", "</seed:tool_call>"), ("<ifm|tool_call>", "</ifm|tool_call>"),
+        ("<|tool_call_start|>", "<|tool_call_end|>"), ("<|tool_call|>", "<|/tool_call|>"), ("<\uFF5Ctool\u2581call\u2581begin\uFF5C>", "<\uFF5Ctool\u2581call\u2581end\uFF5C>"),
+    ];
+
+    /// <summary>
+    /// The tokens a model puts around its calls of tools: the repetition and the presence penalty rest between them. JSON has to repeat its quotes, braces and names, and a penalty breaks it. Null if the model has none.
+    /// A vocabulary can have the marks of several formats; the one the prompt explains comes first.
+    /// </summary>
+    internal static (int Opens, int Closes)? CallMarks(SentencePieceTokenizer tokenizer, int[] promptIds)
+    {
+        (int, int)? any = null;
+        foreach (var (opens, closes) in Calls)
+        {
+            if (!tokenizer.TryGetId(opens, out int from) || !tokenizer.TryGetId(closes, out int to)) continue;
+            if (Array.IndexOf(promptIds, from) >= 0) return (from, to);
+            any ??= (from, to);
+        }
+        return any;
+    }
 
     // ── Mapping helpers ──
     private GenerationConfig ToConfig(AiGenerationOptions o, GgufEngine engine)
