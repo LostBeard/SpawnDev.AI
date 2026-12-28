@@ -169,6 +169,19 @@ public sealed class AiWorkerServerOptions
     public List<HubModelOption> Models { get; } = new();
     /// <summary>Context cap per loaded model.</summary>
     public int MaxSeqLen { get; set; } = 4096;
+    /// <summary>
+    /// How each model is loaded, by its name, when the page has not said it for that model (<c>POST /ai/models/settings</c>): see <see cref="ModelRegistry.SettingsFor"/>. Null: all of it automatic.
+    /// </summary>
+    public Func<string, ModelSettings?>? SettingsFor { get; set; }
+    /// <summary>
+    /// What all models may hold on the GPU together, in bytes, before anything is measured. Not a limit: a chat model that needs more has the memory of the device measured first
+    /// (<see cref="SpawnDev.ILGPU.ML.DeviceRoom"/>, some seconds), and what is there is the budget from then on. Safari gets less when less is known to be safe there.
+    /// </summary>
+    /// <remarks>
+    /// A guess, and necessarily so: WebGPU reports buffer LIMITS, not free memory. The default holds a chat and SD-Turbo side by side (measured in Chrome, 2026-12-27: 1.1 + 5.1 GB at most), so that a
+    /// talk with pictures does not load both again for every turn; a third model has to trade against them.
+    /// </remarks>
+    public long VramBudgetBytes { get; set; } = 6_300_000_000;
     /// <summary>Server-wide output-token clamp.</summary>
     public int MaxOutputTokens { get; set; } = 1024;
     /// <summary>
@@ -203,16 +216,40 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     private AiVideoEngine? _videos;
     private AiMeshEngine? _meshes;
     private readonly IAiVideoEncoder? _encoder;
+    private readonly ModelSettingsTable _settings = new();
+    private readonly SemaphoreSlim _measuring = new(1, 1);
+
     /// <summary>
-    /// What our models may hold on the GPU in the browser, in bytes.
+    /// A chat model that needs more than the budget: everything idle goes, the device is measured, and what is there becomes the budget. ML measures nothing for a mixture of experts while an application
+    /// has set a budget, so without this its experts got what the start value left (Worf, 2026-12-28: Qwen4 35B-A3B held 10 to 11 GB on ML's own page, and could not here).
     /// </summary>
-    /// <remarks>
-    /// ⚠️ A guess, and necessarily so: WebGPU reports buffer LIMITS, not free memory, so there is nothing
-    /// to read. It holds a chat and SD-Turbo side by side (measured in Chrome, 2026-12-27: 1.1 + 5.1 GB at most), so that
-    /// a talk with pictures does not load both again for every turn; a third model has to trade against them.
-    /// It was 4 GB before, with SD-Turbo counted as 2.7: the same pair was let in then, and took the same.
-    /// </remarks>
-    private const long BrowserVramBudgetBytes = 6_300_000_000;
+    private async Task MeasureRoomAsync(string model, long need, CancellationToken ct)
+    {
+        await _measuring.WaitAsync(ct).ConfigureAwait(false);
+        long? before = _residency!.BudgetBytes;
+        try
+        {
+            if (before is not long budget || need + _residency.ReserveBytes <= budget) return;
+            // Idle models would make the measured room smaller than it is. (The budget stays until they are gone: it also bounds every allocation, those of a picture in work too)
+            await _registry!.EvictAsync().ConfigureAwait(false);     // (the next chat model takes the place of this one)
+            await _residency.EnsureRoomForAsync("chat", need).ConfigureAwait(false);
+            _accelerator!.ReclaimDeviceMemory(long.MaxValue);
+            _residency.BudgetBytes = null;
+            var found = await SpawnDev.ILGPU.ML.DeviceRoom.LimitAsync(_accelerator, need + _residency.ReserveBytes, ct).ConfigureAwait(false);
+            before = found is { Full: true } && _accelerator.DeviceMemoryBudgetBytes is long there ? there : Math.Max(budget, _accelerator.AllocatedDeviceBytes + need + _residency.ReserveBytes);
+            Console.WriteLine($"[AiWorkerServer] {model} needs {need >> 20} MB; the budget was {budget >> 20} MB and is {before >> 20} MB now, {_accelerator.AllocatedDeviceBytes >> 20} MB of it in use");
+        }
+        finally { _residency.BudgetBytes = before; _measuring.Release(); }
+    }
+
+    /// <summary>The first budget. In Safari ML knows what is safe without measuring, and more than that ends the page.</summary>
+    private async Task<long> FirstBudgetAsync(Accelerator accelerator)
+    {
+        if (!OperatingSystem.IsBrowser() || SpawnDev.SpawnJS.SpawnJSRuntime.Instance.Get<string?>("navigator.userAgent") is not string agent
+            || !agent.Contains("AppleWebKit/") || agent.Contains("Chrome/") || agent.Contains("Chromium/")) return _options.VramBudgetBytes;
+        await SpawnDev.ILGPU.ML.DeviceRoom.LimitAsync(accelerator, _options.VramBudgetBytes).ConfigureAwait(false);     // (nothing is allocated there)
+        return Math.Min(_options.VramBudgetBytes, accelerator.DeviceMemoryBudgetBytes ?? long.MaxValue);
+    }
 
     private AiSpeechEngine? _speech;
     private AiVoiceEngine? _voice;
@@ -615,7 +652,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
                 _progress.ReportStage(provider.LoadingModel, stage, pct);
                 Console.WriteLine($"[model-load] {loadClock.Elapsed.TotalSeconds,7:F1}s {stage} {pct}%");
             };
-            _registry = new ModelRegistry(provider, _accelerator, _options.MaxSeqLen);
+            _registry = new ModelRegistry(provider, _accelerator, _options.MaxSeqLen) { SettingsFor = name => _settings[name] ?? _options.SettingsFor?.Invoke(name), BeforeLoad = MeasureRoomAsync };
             var engine = new AiChatEngine(_registry) { MaxOutputTokens = _options.MaxOutputTokens };
             // Image generation + the agentic tool loop IN THE BROWSER: SD-Turbo streams from the
             // hub onto the same WebGPU device (E2E-gated path); generate_image registers once and
@@ -660,7 +697,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             // scratch pools included, and idle pooled scratch is reclaimed before any model is dropped.
             _residency = new SpawnDev.ILGPU.ML.ModelResidency(_accelerator)
             {
-                BudgetBytes = BrowserVramBudgetBytes,
+                BudgetBytes = await FirstBudgetAsync(_accelerator).ConfigureAwait(false),
                 Log = msg => Console.WriteLine(msg),   // its own lines, evictions included ("dropped ...")
             };
             _residency.Register("image", () => _images!.IsLoaded, () => _images!.NeededBytes,
@@ -726,7 +763,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
                 Progress = _progress,
                 // Only the hub provider knows a model's download size and whether this device already
                 // has it - the desktop Ollama-cache provider has everything locally by definition.
-                HubModels = provider,
+                HubModels = provider, Settings = _settings,
                 // The worker serves the page it belongs to and nobody else: the page may add models, download them ahead of a chat and delete them.
                 // Requests of other hive members come through the page, which lets only HivePeerRoutes pass (HiveAiServerHost.Allows).
                 AllowAddingModels = true, AllowModelChanges = true, AllowHiveDirectives = true,

@@ -122,6 +122,12 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     /// </summary>
     public Func<string, ModelSettings?>? SettingsFor { get; init; }
 
+    /// <summary>
+    /// Called before a request that will load its model, with the name and the bytes it is expected to hold (0: unknown). For a host whose device cannot say what is free: it can find out here. Like
+    /// <see cref="EvictOtherKind"/> it is called without the gate, so it may drop models, this registry's own too; requests can call it at the same time.
+    /// </summary>
+    internal Func<string, long, CancellationToken, Task>? BeforeLoad { get; set; }
+
     // With the context length filled in, so that two of them are equal when nothing about the load is different.
     private ModelSettings SettingsOf(string canonical)
     {
@@ -223,6 +229,12 @@ public sealed partial class ModelRegistry : IAsyncDisposable
             var canonical = await _provider.ResolveAsync(modelName, ct).ConfigureAwait(false)
                 ?? throw new FileNotFoundException($"Model '{modelName}' is not available from this provider.");
             string key = KeyPrefix + canonical;
+            if (BeforeLoad != null)
+            {
+                bool here = _residency.Resident.Any(r => r.Key == key);
+                if (here) lock (_loadedInfo) here = _loadedInfo.GetValueOrDefault(key).Settings == SettingsOf(canonical);
+                if (!here) await BeforeLoad(canonical, await ExpectedBytesAsync(key, canonical, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
+            }
             await WaitGateAsync(key, ct).ConfigureAwait(false);
             try
             {
@@ -244,8 +256,8 @@ public sealed partial class ModelRegistry : IAsyncDisposable
                     _slotKey = null;
                     (LoraAdapterSet Set, string Label, string? Dir) current;
                     lock (_adapters) _adapters.TryGetValue(canonical, out current);
-                    lease = await _residency.AcquireAsync(key, () => LoadModelAsync(key, canonical, current.Set, current.Label, ct),
-                        await ExpectedBytesAsync(key, canonical, ct).ConfigureAwait(false), key).ConfigureAwait(false);
+                    long expected = await ExpectedBytesAsync(key, canonical, ct).ConfigureAwait(false);
+                    lease = await _residency.AcquireAsync(key, () => LoadModelAsync(key, canonical, current.Set, current.Label, ct), expected, key).ConfigureAwait(false);
                 }
                 _slotKey = key;
                 return new Lease(this, lease);

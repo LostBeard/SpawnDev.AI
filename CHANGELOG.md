@@ -13,6 +13,10 @@ Notable changes per release. Stable from 1.1.0.
 - **Settings per model: `ModelRegistry.SettingsFor`.** A host says for each model how long its context is, how precise its keys and values are kept, how much memory its experts get, and whether it drafts its next tokens; what it leaves out is automatic.
   The answer may change at any time: the model is loaded again for the next request. `ModelRegistry.RunInfo` tells what a loaded model really runs with, how many of its last drafts were right, and for a mixture of experts how many were missing on the device and whether they
   are read from the file while the model answers. Gated by `local-models-test`.
+- **In a browser, too: `/ai/models/settings`.** The page tells the worker how a model is loaded (POST: `name`, `contextLength`, `kvPrecision`, `expertCacheBytes`, `drafts`; the name alone makes all of it automatic), and reads what it runs with (GET `?name=`). The same settings again
+  cost nothing, so a page can send them before each question. `AiWorkerServerOptions.SettingsFor` is the worker's own choice for the others. An HTTP host has the route when it sets `AiApiRouter.Settings`.
+- **A browser's worker gives a large model the memory there is.** 6.3 GB for all models together was fixed. Now it is where the worker starts (`AiWorkerServerOptions.VramBudgetBytes`): before a chat model that needs more is loaded, the device is measured, which takes some seconds, and what is there is the budget.
+  In Safari the start is what is known to be safe there.
 - The memory a model on the disk is expected to need before its first load comes from SpawnDev.ILGPU.ML's `ModelNeeds`, which knows blocks without a store of their own and what a model works with, no longer from the size of the file and an equal store for each block.
   On eight real models it was from 7% too low to 7% too high against what the device had less free, only for one of 270M 13 to 30% too high (`model-size-test`).
 - A resumed answer goes on without the space that some vocabularies put in front of every text (`SentencePieceTokenizer.EncodeContinuation`).

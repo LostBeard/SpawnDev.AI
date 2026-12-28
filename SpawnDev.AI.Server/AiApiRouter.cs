@@ -97,6 +97,12 @@ public sealed partial class AiApiRouter
     /// </summary>
     public bool AllowHiveDirectives { get; set; }
 
+    /// <summary>
+    /// Let clients say how a model is loaded (<c>POST /ai/models/settings</c>) and read what it runs with (GET). Null, the default: no such route. The host hands the table to its registry
+    /// (<see cref="ModelRegistry.SettingsFor"/>); whoever reaches this decides how much memory a model takes.
+    /// </summary>
+    public ModelSettingsTable? Settings { get; set; }
+
     /// <summary>Server version string reported by /api/version.</summary>
     public string Version { get; set; } = "0.1.0-spawndev";
 
@@ -184,6 +190,8 @@ public sealed partial class AiApiRouter
                 await t.WriteJsonAsync(200, new { status = "success" });
                 return true;
             }
+            case ("GET", "/ai/models/settings") when Settings != null: await GetModelSettings(ParseQuery(query).GetValueOrDefault("name"), t); return true;
+            case ("POST", "/ai/models/settings") when Settings != null: await SetModelSettings(Body(body), t); return true;
             case ("GET", "/ai/progress") when Progress != null:
                 await t.WriteJsonAsync(200, Progress.Snapshot()); return true;
             case ("GET", "/ai/image-models") when Images != null:
@@ -196,6 +204,47 @@ public sealed partial class AiApiRouter
             default: return false;
         }
     }
+
+    // ── How a model is loaded: { name, contextLength, kvPrecision ("F16", "BF16", "F32"), expertCacheBytes, drafts }. What is null or missing is automatic, so { name } alone takes all of it back.
+    // Nothing is loaded here: the registry compares the settings before the next request, and the same ones again change nothing. ──
+    private async Task SetModelSettings(JsonElement req, IAiServerTransport t)
+    {
+        if (await SettingsModel(GetString(req, "name"), t) is not string canonical) return;
+        ModelSettings settings;
+        try { settings = req.Deserialize<ModelSettings>(SettingsJson)!; }
+        catch (JsonException ex) { await OllamaError(t, "not settings of a model: " + ex.Message, 400); return; }
+        if (settings.ContextLength is <= 0 || settings.ExpertCacheBytes is < 0) { await OllamaError(t, "contextLength has to be above 0, expertCacheBytes not below", 400); return; }
+        Settings![canonical] = settings == new ModelSettings() ? null : settings;
+        await t.WriteJsonAsync(200, new { status = "success" });
+    }
+
+    private async Task GetModelSettings(string? name, IAiServerTransport t)
+    {
+        if (await SettingsModel(name, t) is not string canonical) return;
+        var own = Settings![canonical] ?? new();
+        var run = _engine.Registry.RunInfo(canonical);
+        await t.WriteJsonAsync(200, new
+        {
+            name = canonical,
+            settings = new { contextLength = own.ContextLength, kvPrecision = own.KvPrecision?.ToString(), expertCacheBytes = own.ExpertCacheBytes, drafts = own.Drafts },
+            running = run == null ? null : new
+            {
+                engine = run.Engine.ToString(), contextLength = run.ContextLength, kvPrecision = run.KvPrecision?.ToString(), drafts = run.Drafts,
+                lastDrafts = run.LastDrafts is { } last ? new { steps = last.Steps, drafted = last.Drafted, right = last.Right } : null,
+                expertMemoryBytes = run.ExpertMemoryBytes, expertMisses = run.ExpertMisses, expertsStayInFile = run.ExpertsStayInFile,
+            },
+        });
+    }
+
+    private async Task<string?> SettingsModel(string? name, IAiServerTransport t)
+    {
+        if (string.IsNullOrEmpty(name)) { await OllamaError(t, "name is required", 400); return null; }
+        var canonical = await _engine.Registry.Provider.ResolveAsync(name, t.Aborted);
+        if (canonical == null || Offers?.Invoke(canonical) == false) { await OllamaError(t, $"model '{name}' not found", 404); return null; }
+        return canonical;
+    }
+
+    private static readonly JsonSerializerOptions SettingsJson = new(JsonSerializerDefaults.Web) { Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter<SpawnDev.ILGPU.ML.Kernels.KVCachePrecision>() } };
 
     // ── OpenAI: POST /v1/images/generations (DALL-E-compatible; b64_json response), and /v1/images/edits with
     // the pictures in the JSON body, as "images": [{ "image_url": "data:image/png;base64,..." }] or "image". A

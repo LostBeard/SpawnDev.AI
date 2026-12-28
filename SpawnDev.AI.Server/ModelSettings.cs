@@ -40,6 +40,21 @@ public sealed record ModelRunInfo(GgufEngine Engine, int ContextLength, KVCacheP
         model.Generator.ExpertMemoryBytes, model.Generator.ExpertMisses, model.Generator.ExpertsStayInFile);
 }
 
+/// <summary>
+/// Settings that a client gave for each model (<c>POST /ai/models/settings</c>, <see cref="AiApiRouter.Settings"/>), for a host that hands them on as <see cref="ModelRegistry.SettingsFor"/>.
+/// They live as long as this object: a client that sends them before each question needs nothing else after a restart, and the same ones again load nothing.
+/// </summary>
+public sealed class ModelSettingsTable
+{
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, ModelSettings> _of = new(StringComparer.Ordinal);
+    /// <summary>The settings of a model, by its canonical name. Null: none were given.</summary>
+    public ModelSettings? this[string canonical]
+    {
+        get => _of.GetValueOrDefault(canonical);
+        set { if (value == null) _of.TryRemove(canonical, out _); else _of[canonical] = value; }
+    }
+}
+
 internal static class ModelSize
 {
     /// <summary>

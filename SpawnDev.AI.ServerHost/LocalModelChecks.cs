@@ -368,6 +368,43 @@ static class LocalModelChecks
             check(estimate >= held && estimate < 1.3 * held + (100 << 20), $"the estimate for {settings?.KvPrecision?.ToString() ?? "the defaults"}: {estimate:N0} bytes, it holds {held:N0}");
         }
         check(estimates[1] - estimates[0] == exact.Bytes - shorter.Bytes, $"32 bits a value: {estimates[1] - estimates[0]:N0} bytes more expected, {exact.Bytes - shorter.Bytes:N0} more held");
+        await SettingsOverTheRouteAsync(accelerator, provider, model, check);
+    }
+
+    /// <summary>A client chooses (<c>/ai/models/settings</c>, as the page of a worker does): before each question, the same again and again.</summary>
+    static async Task SettingsOverTheRouteAsync(Accelerator accelerator, IAiModelProvider provider, string model, Action<bool, string> check)
+    {
+        var table = new ModelSettingsTable(); var asked = new List<(string Model, long Bytes)>();
+        await using var registry = new ModelRegistry(provider, accelerator, 256) { SettingsFor = name => table[name], BeforeLoad = (name, bytes, _) => { asked.Add((name, bytes)); return Task.CompletedTask; } };
+        var router = new AiApiRouter(new AiChatEngine(registry));
+        async Task<(int Status, string Body)> Tell(string method, string path, object? body = null)
+        {
+            var told = new Recorder();
+            bool known = await router.TryHandleAsync(method, path, body is null ? null : System.Text.Json.JsonSerializer.SerializeToElement(body), told);
+            return known ? (told.Status, told.Body) : (0, "");
+        }
+        const string Path = "/ai/models/settings"; string mine = $"{Path}?name={Uri.EscapeDataString(model)}";
+        check((await Tell("POST", Path, new { name = model, contextLength = 100 })).Status == 0 && (await Tell("GET", mine)).Status == 0, "there is no such route where the host did not make one");
+        router.Settings = table;
+        async Task<long> Chat() { var r = await Tell("POST", "/api/chat", new { model, messages = new[] { new { role = "user", content = "Once upon a time" } }, stream = false, options = new { num_predict = 4 } }); return r.Status == 200 ? registry.LoadGeneration : -1; }
+        System.Text.Json.JsonElement Json(string s) => System.Text.Json.JsonDocument.Parse(s).RootElement;
+        var before = Json((await Tell("GET", mine)).Body);
+        check(before.GetProperty("running").ValueKind == System.Text.Json.JsonValueKind.Null && before.GetProperty("settings").GetProperty("contextLength").ValueKind == System.Text.Json.JsonValueKind.Null, $"before anything: {before}");
+        long loads = await Chat();
+        var own = new { name = model, contextLength = 100, kvPrecision = "F32", drafts = (bool?)null };
+        bool taken = (await Tell("POST", Path, own)).Status == 200 && registry.LoadGeneration == loads;
+        long second = await Chat();
+        check(taken && second > loads, "new settings load nothing themselves, but the next question does");
+        for (int i = 0; i < 3; i++) await Tell("POST", Path, own);
+        check(await Chat() == second && asked.Count == 2 && asked.TrueForAll(a => a.Model == model && a.Bytes > 0), $"the same ones again load nothing; before each load the host was asked, and only then: {string.Join(", ", asked)}");
+        var now = Json((await Tell("GET", mine)).Body);
+        check(now.GetProperty("running").GetProperty("contextLength").GetInt32() == 100 && now.GetProperty("running").GetProperty("kvPrecision").GetString() == "F32" && now.GetProperty("settings").GetProperty("kvPrecision").GetString() == "F32", $"what it runs with: {now}");
+        var refused = new List<int>();
+        foreach (var body in new object[] { new { contextLength = 5 }, new { name = model, contextLength = 0 }, new { name = model, expertCacheBytes = -1 }, new { name = model, kvPrecision = "F7" }, new { name = model, contextLength = "long" } }) refused.Add((await Tell("POST", Path, body)).Status);
+        check(refused.TrueForAll(s => s == 400) && (await Tell("POST", Path, new { name = "nobody", contextLength = 5 })).Status == 404 && await Chat() == second, $"what is no setting is refused, and changes nothing: {string.Join(" ", refused)}");
+        check((await Tell("POST", Path, new { name = model })).Status == 200 && table[model] == null && await Chat() > second && registry.RunInfo(model)!.ContextLength == 256, "the name alone makes all of it automatic again");
+        router.Offers = name => name != model;
+        check((await Tell("POST", Path, own)).Status == 404 && (await Tell("GET", mine)).Status == 404, "a model that is not offered has no settings either");
     }
 
     /// <summary>Every model this library brings that is no chat model: on no list to be asked, and a question for it is refused before the loaded model has to go.</summary>
