@@ -1,19 +1,19 @@
 # Pictures in a chat (SpawnDev.AI 1.8 or 1.9)
 
-For BrainSpawn (Worf's number 3, 2026-12-28). A design, nothing is built. ML 5.8.88 has what is under it: `GgufVisionEncoder` (Qwen4, Qwen3.5, Gemma 4, Inkling 2, Muse Glimmer), `ChatTemplates.BuildChatPrompt(..., pictures)`, `GgufGenerator.CreateAsync(..., mmproj)` and `GenerateAsync(..., pictures)`, decoders for PNG and JPEG.
+For BrainSpawn (Worf's number 3, 2026-12-28). Written, not tested yet (branch `data/ai-pictures`). ML 5.8.88 has what is under it: `GgufVisionEncoder` (Qwen4, Qwen3.5, Gemma 4, Inkling 2, Muse Glimmer), `ChatTemplates.BuildChatPrompt(..., pictures)`, `GgufGenerator.CreateAsync(..., mmproj)` and `GenerateAsync(..., pictures)`, decoders for PNG and JPEG.
 
 ## The message
 - `AiChatMessage` gets `IReadOnlyList<AiChatPicture>? Pictures`, null for text. `new AiChatMessage("user", "...")` stays as it is.
-- `AiChatPicture` is one of two: the bytes of a PNG or JPEG file, or the id of a picture the server has already.
+- `AiChatPicture` is one of two: the bytes of a picture's file, or its id. The id is the SHA-256 of the file, so a client can work it out itself and no route for uploads is needed.
 - They stand before the text of their message, user messages only (that is what the templates know).
 
 ## A picture is sent and read once
 - Every turn needs all pictures of the conversation again (`GenerateAsync`: "those of earlier turns too"). So the server keeps what the vision tower made of a picture, by a hash of its bytes, as long as the model is loaded and up to a bound. The second turn costs nothing for the first turn's picture, and the prefix cache still counts (`EncodedPicture.Key`).
-- In a browser a page gives the pixels once (`ArrayBuffer`, transferred, never in .NET: `GgufVisionEncoder.EncodeAsync(TypedArray, ...)`), gets an id, and sends the id.
+- In a browser the worker lets the browser read the file (`createImageBitmap`), and the pixels go to the device without passing through .NET (`GgufVisionEncoder.EncodeAsync(TypedArray, ...)`).
 - An unknown id is an error that says so, so that the page can send the picture again after the model was loaded anew.
 
 ## The file beside the model (mmproj)
-- Hugging Face: found in the same repository, F16 before BF16 before F32; downloaded with the model and deleted with it; counted in the size that is shown. Ollama's cache has the path already (`OllamaModelStore.MmprojPath`). LM Studio and Hugging Face's cache: beside the model.
+- Hugging Face: found in the same repository, F16 before BF16 before F32; fetched by a pull after the model, when the model's header says that it takes pictures; deleted with the last quantization that uses it. The model is complete without it, so its size is told apart. Ollama's cache has the path already (`OllamaModelStore.MmprojPath`). LM Studio and Hugging Face's cache: beside the model.
 - `AiModelInfo` capabilities: "vision" when the file is there and `GGUFGraphBuilder.TakesPictures` says yes.
 - Its memory belongs to the model's (`ModelSettingsTable.Estimate`, `ModelNeeds`).
 
@@ -29,13 +29,15 @@ For BrainSpawn (Worf's number 3, 2026-12-28). A design, nothing is built. ML 5.8
 - ML gets `AddVisionAsync(stream)` for models loaded with `pictures: true` (Tuvok). Loading that way costs a text chat one small copy per step. The part itself is 0.64 GB for Inkling 2 and 0.99 GB for Gemma 4 E2B; for models with experts their pool has to give that back. Until then null means: with the model where there is room.
 
 ## Through the hive
-- An id means nothing on another device, so the bytes are allowed in every route, the hive's too (Worf).
+- Another device may not have seen a picture, and then answers its id with an error that names it. The bytes are allowed in every route, the hive's too (Worf).
 - One message of the hive holds 64 MB at most (`SwarmSession.MaxMessageBytes`), as base64 about 48 MB of picture files.
-- **To change:** `HiveSwarmBinding.SendRequestAsync` always sends on the control channel. Answers go to the bulk channel above 16 KB (`HiveSwarmWire.ChannelFor`), and a request with a picture has to as well, or it holds up everything else.
-- To check: where a request over the limit is refused, and whether the text of that error says why.
+- A request above 16 KB goes over the bulk channel, as answers do, or it would hold up everything else. Its cancel goes over both channels: on the control channel alone it could arrive first and stop nothing.
+- A request over the limit is refused by the sender, with the reason. The receiver would close the connection, and end everybody's requests.
 
 ## Open
-- WebP: no decoder in ML. In a browser the page decodes everything.
+- A picture in the result of a tool stands before `<tool_response>`, not in it, and some templates know such a result by its first words. To be tried with Gemma 4, Qwen3.5 and Inkling 2 (Tuvok builds another way if it answers badly).
+- Whether a vision file belongs to a model is told by the width of its last layer; `GGUFGraphBuilder.WhyTowerDoesNotFit` takes over with the next ML.
+- JPEG and WebP on a desktop: the host sets `PictureDecoder.Other` (`PhotoDecoder.cs` in SpawnDev.AI.ServerHost, with SpawnDev.Codecs).
 
 ## Tests
 - Real models, on CUDA and in a browser: a picture with known text and colours; two pictures of the same size in one conversation, asked about the first and the second (a mix-up is what the key is for); a second turn that encodes nothing; each route with the clients of Ollama and OpenAI.
