@@ -2,7 +2,7 @@
 
 Notable changes per release. Stable from 1.1.0.
 
-## Next version (unreleased)
+## SpawnDev.AI.Server 1.8.0 (unreleased)
 
 - **The repetition and the presence penalty rest inside a call of a tool**, and what stands there does not count for them afterwards. JSON has to repeat its names and quotes. With a penalty of 1.5 Qwen3 1.7B broke the arguments of a
   call with eight entries, with 2 Qwen3 8B did, too; now both write them correctly, and the text behind the call repeats itself as little as before. At 1.3 the calls were right without it. For models that put one token before and one
