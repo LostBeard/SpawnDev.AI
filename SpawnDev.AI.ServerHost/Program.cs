@@ -182,6 +182,13 @@ if (args.Length > 0 && args[0] == "local-models-test")
     return;
 }
 
+// Gate: `model-size-test [cuda|opencl] <model> ...` - what Ollama's models on this computer are expected to need, and what they hold (LocalModelChecks.cs).
+if (args.Length > 0 && args[0] == "model-size-test")
+{
+    Environment.ExitCode = await LocalModelChecks.RunSizesAsync(args);
+    return;
+}
+
 // Gate: `hive-test [modelA] [modelB] [cuda|opencl|cpu] [adapterDir]` - ModelRegistry's Managed mode and the hive directives (Load / Pin / Unload / Drain, 409 / 503),
 // the planner telemetry and the request adapter field (HiveChecks.cs).
 if (args.Length > 0 && args[0] == "hive-test")

@@ -32,7 +32,7 @@ public sealed record ModelSettings
 /// <param name="ExpertMemoryBytes">Device memory for the experts of a mixture of experts when not all of them are there. Null for other models, and when every expert is on the device.</param>
 /// <param name="ExpertMisses">How many experts a token wanted that were not on the device, since the load. Null as above.</param>
 /// <param name="ExpertsStayInFile">Whether those experts are read from the model's file while it answers, because host memory had no room for them at the load: much slower on the desktop, so worth telling the user. In a browser they always are.</param>
-public sealed record ModelRunInfo(GgufEngine Engine, int ContextLength, KVCachePrecision KvPrecision, bool Drafts, (int Steps, int Drafted, int Right)? LastDrafts,
+public sealed record ModelRunInfo(GgufEngine Engine, int ContextLength, KVCachePrecision? KvPrecision, bool Drafts, (int Steps, int Drafted, int Right)? LastDrafts,
     long? ExpertMemoryBytes, long? ExpertMisses, bool ExpertsStayInFile)
 {
     internal static ModelRunInfo Of(LoadedModel model) => new(model.Generator.Engine, model.ContextLength, model.Generator.KvPrecision,

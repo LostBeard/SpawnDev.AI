@@ -302,6 +302,39 @@ static class LocalModelChecks
         Is("an earlier answer's block, then the open one", [Word, .. block, Word, Open, Line], [Word, .. block, Word, .. block]);
     }
 
+    /// <summary>What models of Ollama on this computer are expected to need and what they hold, after the load and after an answer to a prompt that fills half of their context.</summary>
+    public static async Task<int> RunSizesAsync(string[] args)
+    {
+        using var context = MLContext.Create().ToContext();
+        using var accelerator = context.Devices.First(d => d.AcceleratorType == (args.ElementAtOrDefault(1) == "opencl" ? AcceleratorType.OpenCL : AcceleratorType.Cuda)).CreateAccelerator(context);
+        long Free() => accelerator is ILGPU.Runtime.Cuda.CudaAccelerator cuda ? cuda.GetFreeMemory() : 0;
+        int failures = 0;
+        var provider = new LocalModelProvider(() => LocalModels.FindOllama());
+        foreach (var model in args.Skip(2))
+            foreach (var settings in new ModelSettings[] { new() { ContextLength = 2048 }, new() { ContextLength = 8192 }, new() { ContextLength = 8192, KvPrecision = SpawnDev.ILGPU.ML.Kernels.KVCachePrecision.F32 } })
+            {
+                try
+                {
+                    long before = Free(), estimate = await provider.EstimateDeviceBytesAsync(model, settings.ContextLength!.Value, settings);
+                    await using var registry = new ModelRegistry(provider, accelerator, 2048) { SettingsFor = _ => settings };
+                    var engine = new AiChatEngine(registry);
+                    async Task<long> Ask(string text)
+                    {
+                        await engine.ChatAsync(new AiChatRequest { Model = model, Messages = [new("user", text)], Options = new() { Temperature = 0, MaxOutputTokens = 8 } });
+                        return registry.Loaded().Single().Bytes;
+                    }
+                    long loaded = await Ask("Hello"), used = await Ask(string.Join(" ", Enumerable.Repeat("one two three four", settings.ContextLength.Value / 8)) + ". What comes next?"), taken = before - Free();
+                    var run = registry.RunInfo(model)!;
+                    bool ok = estimate >= 0.8 * used && estimate <= 1.35 * used + (100 << 20);
+                    if (!ok) failures++;
+                    Console.WriteLine($"TEST: {model}, {run.Engine}, {run.ContextLength} tokens, {run.KvPrecision}: expected {estimate / 1048576.0:F0} MB, holds {loaded / 1048576.0:F0} after a short answer, {used / 1048576.0:F0} after a long prompt; the device has {taken / 1048576.0:F0} MB less free|{(ok ? "PASS" : "FAIL")}");
+                }
+                catch (Exception ex) { failures++; Console.WriteLine($"TEST: {model}, {settings.ContextLength} tokens, {settings.KvPrecision}: {ex.GetType().Name}: {ex.Message}|FAIL"); }
+            }
+        Console.WriteLine(failures == 0 ? "model-size-test: all passed" : $"model-size-test: {failures} FAILED");
+        return failures;
+    }
+
     /// <summary>A host chooses how a model is loaded, changes its mind, and can read what came of it.</summary>
     static async Task SettingsPerModelAsync(Accelerator accelerator, IAiModelProvider provider, string model, Action<bool, string> check)
     {
@@ -325,13 +358,16 @@ static class LocalModelChecks
         wanted = new() { ContextLength = 100, ExpertCacheBytes = 1 << 20, Drafts = true };
         var nothing = await Ask();
         check(nothing.Run is { ContextLength: 100, Drafts: false, ExpertMemoryBytes: null, ExpertMisses: null, ExpertsStayInFile: false } && nothing.Text == first.Text, $"settings a model has no use for change nothing: {nothing.Run}");
-        // The estimate before a first load, against what the model holds then
+        // The estimate before a first load, against what the model holds then. It counts what a model works with, too, of which this one of a megabyte needs next to nothing (real ones: `model-size-test`)
+        var estimates = new List<long>();
         foreach (var settings in new ModelSettings?[] { null, new() { KvPrecision = SpawnDev.ILGPU.ML.Kernels.KVCachePrecision.F32 } })
         {
             long estimate = await provider.EstimateDeviceBytesAsync(model, 100, settings);
             long held = settings == null ? shorter.Bytes : exact.Bytes;
-            check(estimate > 0.7 * held && estimate < 1.6 * held, $"the estimate for {settings?.KvPrecision?.ToString() ?? "the defaults"}: {estimate:N0} bytes, it holds {held:N0}");
+            estimates.Add(estimate);
+            check(estimate >= held && estimate < 1.3 * held + (100 << 20), $"the estimate for {settings?.KvPrecision?.ToString() ?? "the defaults"}: {estimate:N0} bytes, it holds {held:N0}");
         }
+        check(estimates[1] - estimates[0] == exact.Bytes - shorter.Bytes, $"32 bits a value: {estimates[1] - estimates[0]:N0} bytes more expected, {exact.Bytes - shorter.Bytes:N0} more held");
     }
 
     /// <summary>Every model this library brings that is no chat model: on no list to be asked, and a question for it is refused before the loaded model has to go.</summary>
