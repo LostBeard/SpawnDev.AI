@@ -175,11 +175,12 @@ public sealed partial class AiApiRouter
                 return true;
             case ("POST", "/ai/models") when HubModels != null && AllowAddingModels:
             {
-                // { name, repo, file, sizeBytes, description }: what HubModelOption has. The same again changes nothing.
+                // { name, repo, file, sizeBytes, description, passes }: what HubModelOption has. The same again changes nothing.
                 var b = Body(body);
                 string Field(string name) => b.ValueKind == JsonValueKind.Object && b.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "";
                 if (Field("name").Length == 0 || Field("repo").Split('/').Length != 2 || Field("file").Length == 0) { await OllamaError(t, "name, repo (owner/name) and file are required", 400); return true; }
-                HubModels.Add(new HubModelOption(Field("name"), Field("repo"), Field("file"), b.TryGetProperty("sizeBytes", out var size) && size.ValueKind == JsonValueKind.Number && size.TryGetInt64(out var bytes) ? bytes : 0, Field("description")));
+                HubModels.Add(new HubModelOption(Field("name"), Field("repo"), Field("file"), b.TryGetProperty("sizeBytes", out var size) && size.ValueKind == JsonValueKind.Number && size.TryGetInt64(out var bytes) ? bytes : 0, Field("description"))
+                    { Passes = b.TryGetProperty("passes", out var passes) && passes.ValueKind == JsonValueKind.Number && passes.TryGetInt32(out var times) ? times : null });
                 await t.WriteJsonAsync(200, new { status = "success" });
                 return true;
             }

@@ -287,7 +287,17 @@ static class LocalModelChecks
         var makers = typeof(HubModelOption).Assembly.GetTypes().SelectMany(t => t.GetProperties(Statics).Where(p => p.PropertyType == typeof(HubModelOption)).Select(p => (HubModelOption)p.GetValue(null)!)
             .Concat(t.GetFields(Statics).Where(f => f.FieldType == typeof(HubModelOption)).Select(f => (HubModelOption)f.GetValue(null)!))).ToList();
         check(makers.Count >= 8 && makers.Contains(AiMeshEngine.Trellis2) && makers.Contains(AiVideoEngine.LtxVideo), $"models that are for something else: {string.Join(", ", makers.Select(m => m.Name))}");
-        var provider = new HubModelProvider(source, web, [new(Toy, "ggml-org/models", "tinyllamas/stories260K.gguf", 1_185_376), .. makers]);
+        var looped = new HubModelOption("looped", "ggml-org/models", "tinyllamas/stories260K.gguf", 1_185_376) { Passes = 2 };
+        var provider = new HubModelProvider(source, web, [new(Toy, "ggml-org/models", "tinyllamas/stories260K.gguf", 1_185_376), looped, .. makers]);
+        try { using var wrong = await provider.LoadAsync("looped", accelerator, 256, false); check(false, "a number of passes for a model without loops"); }
+        catch (NotSupportedException ex) { check(ex.Message.Contains("passes"), $"a number of passes for a model without loops: {ex.Message}"); }
+        using (var file = await provider.OpenAsync(Toy))
+        {
+            var header = await SpawnDev.ILGPU.ML.GGUF.GGUFParser.ParseHeaderAsync(file);
+            var exact = ModelRegistry.EstimateKvBytes(header, 100);
+            header.Tensors = [];
+            check(exact > 0 && exact == ModelRegistry.EstimateKvBytes(header, 100), $"the complete header and the numbers alone say the same of an ordinary model: {exact:N0} bytes for 100 tokens");
+        }
         // Their files are on the disk, as after a pull: with InstalledModelsOnly a model is on the lists only then, and ListCachedAsync never names one without them. A few bytes each: nothing may read them.
         var files = makers.SelectMany(m => m.Others.Append((m.Repo, m.File))).Select(f => source.CacheKey(f.Repo, f.File)).Distinct().ToList();
         foreach (var file in files) await source.Store.PutAsync(file, new MemoryStream([1, 2, 3, 4]));

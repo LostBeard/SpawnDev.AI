@@ -339,12 +339,20 @@ public sealed partial class ModelRegistry : IAsyncDisposable
 
     /// <summary>
     /// The size estimate of a GGUF's KV cache at <paramref name="maxSeqLen"/> (capped by the model's own context length, as the loaders cap it): every layer's
-    /// K and V rows at 16 bits (both engines' default precision). For <see cref="IAiModelProvider.EstimateDeviceBytesAsync"/> before a model's first load;
+    /// K and V rows at 16 bits (both engines' default precision). With the complete header it counts the stores that are made: one for each pass of a looped model
+    /// (<see cref="GGUFModel.Passes"/>), none for blocks that keep no K and V; of the start of a file only its numbers are known. For <see cref="IAiModelProvider.EstimateDeviceBytesAsync"/> before a model's first load;
     /// after it, <see cref="LoadedModel.DeviceBytes"/> is the size.
     /// </summary>
     public static long EstimateKvBytes(GGUFModel header, int maxSeqLen)
     {
         long ctx = header.ContextLength > 0 ? Math.Min(header.ContextLength, maxSeqLen) : maxSeqLen;
+        if (header.Tensors.Length > 0 || header.Passes != null)
+            try
+            {
+                var (stores, widths) = GGUFGraphBuilder.GetKvCacheGeometry(header);
+                return stores.Zip(widths, (n, width) => 4L * n * width).Sum() * ctx;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { }   // a kind that is not built here, or a number of passes it does not have: the load says so
         long heads = header.AttentionHeadCount;
         long kvHeads = header.AttentionHeadCountKV > 0 ? header.AttentionHeadCountKV : heads;
         long keyLen = header.GetMetadataInt($"{header.Architecture}.attention.key_length", heads > 0 ? header.EmbeddingLength / heads : 0);

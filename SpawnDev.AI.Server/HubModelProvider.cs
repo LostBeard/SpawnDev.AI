@@ -37,6 +37,12 @@ public sealed record HubModelOption(string Name, string Repo, string File, long 
     /// <summary>Whether the model can reason before it answers. Null: not known until its file has been read.</summary>
     public bool? Thinks { get; init; }
 
+    /// <summary>
+    /// For a looped model (Dory 2.0): how often it goes through its middle blocks, from 1 to the number it was trained with. More passes give better answers and take more time and memory. Null: as its file says.
+    /// The same file can be on the list twice, with different numbers (<see cref="FilesOf"/>). Any other kind of model refuses to load with a number.
+    /// </summary>
+    public int? Passes { get; init; }
+
     /// <summary>Set for a model that makes embeddings and cannot chat (<see cref="AiEmbeddingEngine"/>).</summary>
     public HubEmbedding? Embedding { get; init; }
 
@@ -439,7 +445,7 @@ public sealed class HubModelProvider : IAiModelProvider
             int ctxCap = gguf.ContextLength > 0 ? Math.Min((int)gguf.ContextLength, maxSeqLen) : maxSeqLen;
             // The weights stream JS -> GPU on either engine (no managed copy); the generator owns the stream from here (ownsStream).
             var gen = await GgufGenerator.CreateAsync(accelerator, stream, ctxCap, model: gguf, onProgress: OnLoadProgress,
-                engine: Engine, ownsStream: true, ct: ct, lora: lora).ConfigureAwait(false);
+                engine: Engine, ownsStream: true, ct: ct, lora: lora, passes: opt.Passes).ConfigureAwait(false);
             gen.EnableWebGPUDecodeCapture = enableWebGPUDecodeCapture;
             Console.WriteLine($"[SpawnDev.AI] {opt.Name}: decoding with {gen.Engine}{(gen.EngineReason.Length > 0 ? " (" + gen.EngineReason + ")" : "")}");
             var can = GgufFiles.With(GgufFiles.Capabilities, gguf);

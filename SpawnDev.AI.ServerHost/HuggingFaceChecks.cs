@@ -48,6 +48,11 @@ static class HuggingFaceChecks
             Check(start != null && ModelRegistry.EstimateKvBytes(start, 1) == cache && start.ContextLength == chat, $"the start of {file}: {start?.Architecture}, {(start == null ? 0 : ModelRegistry.EstimateKvBytes(start, 1))} bytes per token, {start?.ContextLength} tokens");
         }
 
+        // A looped model keeps its past once for every pass. From the start of its file, before a download.
+        var dory = await hub.StartOfAsync("niruai/NVIDIA-Nemotron-Labs-Dory2.0-4B-GGUF", "Dory2.0-4B-Q4_K_M.gguf");
+        long Cache(int passes) { dory!.Passes = passes; return ModelRegistry.EstimateKvBytes(dory, 1); }
+        Check(dory?.Architecture == "dory2" && Cache(1) > 0 && Cache(2) > Cache(1) && Cache(4) - Cache(2) == 2 * (Cache(2) - Cache(1)), $"{dory?.Architecture}: {Cache(1):N0}, {Cache(2):N0} and {Cache(4):N0} bytes per token with one, two and four passes");
+
         // Of a file in one piece, of one in several, and of a kind that is no chat model
         foreach (var (repo, file, kind, task) in new[] { ("ggml-org/models", "tinyllamas/stories260K.gguf", "llama", GgufTask.Text), ("Qwen/Qwen2.5-7B-Instruct-GGUF", cut.Last(f => f.Parts > 1).File, "qwen2", GgufTask.Text),
             ("nomic-ai/nomic-embed-text-v1.5-GGUF", "nomic-embed-text-v1.5.Q4_0.gguf", "nomic-bert", GgufTask.Embedding) })

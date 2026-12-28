@@ -2,6 +2,11 @@
 
 Notable changes per release. Stable from 1.1.0.
 
+## Next version (unreleased)
+
+- Looped models (Dory 2.0): `HubModelOption.Passes` chooses how often the model goes through its middle blocks, `passes` in a POST to `/ai/models`. Without it the number in the file counts.
+- `ModelRegistry.EstimateKvBytes` counts the stores that are really made when it has the complete header: one for each pass of a looped model, none for blocks without attention, and one for blocks that share it.
+
 ## SpawnDev.AI.Server 1.7.0 + SpawnDev.AI 1.7.0 + SpawnDev.AI.Hive 1.7.0 - 2026-12-28 - Every model in its own words
 
 - **Reasoning and tool calls of every model family stay out of the answer.** Only Qwen's `<think>` and Gemma's channels were known, so the reasoning of Mistral, Seed or gpt-oss models went to the screen and
