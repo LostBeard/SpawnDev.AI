@@ -9,9 +9,12 @@ Notable changes per release. Stable from 1.1.0.
   - After a call the model gets its own words back unchanged (`AiChatResult.Written`), reasoning included, as its chat template expects; it was given the text without its reasoning.
   - `AiChatResult.Text` has every call as JSON between `<tool_call>` and `</tool_call>`, whichever form the model used.
   - Text behind a call, or behind a code block in a reply with a call, is streamed; it was only in the finished result.
+  - Gated by `reply-test` with Ministral 3, Llama 3.1 and Qwen3, and by text tests at every split.
   - Gone: `AiChatEngine.ThinkingStreamer` and `AiChatEngine.StripToolCalls`. `StripThinking` knows all forms.
 - FLUX.2 stays loaded, however many pictures it draws. It was dropped and loaded again after 128 pictures of 512x512 (sooner with larger ones), because SpawnDev.ILGPU.ML 5.8.86 left memory on the
   chip for each one. 5.8.87 gives it back, and what was here to work around it is gone. `picture-test` now allows 1 MB between two rounds of stopped, failed and finished pictures, not 8.
+- Greedy answers can differ from 1.6.1's, by SpawnDev.ILGPU.ML 5.8.87: Llama 3.1's prompt has the header with the end of its knowledge, as its template writes it, and models that run on the session engine
+  keep their past at an eighth of the rounding error.
 - SpawnDev.ILGPU 5.4.101, SpawnDev.ILGPU.ML 5.8.87, SpawnDev.Hive 0.3.13, SpawnDev.Swarm 0.3.21, SpawnDev.SpawnJS 3.0.23.
 
 ## SpawnDev.AI.Server 1.6.1 + SpawnDev.AI 1.6.1 + SpawnDev.AI.Hive 1.6.1 - 2026-12-27 - Room for pictures by what they take

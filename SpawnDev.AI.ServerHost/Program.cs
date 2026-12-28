@@ -140,6 +140,13 @@ if (args.Length > 0 && args[0] == "embedding-test")
     return;
 }
 
+// Gate: `reply-test [cuda|opencl]` - tool calls as real models write them, each family in its own form (ReplyChecks.cs).
+if (args.Length > 0 && args[0] == "reply-test")
+{
+    Environment.ExitCode = await ReplyChecks.RunAsync(args);
+    return;
+}
+
 // Gate: `thinking-test [cpu|cuda|opencl] [models folder]` - reasoning on request, on every chat route, with Qwen3 0.6B (ThinkingChecks.cs).
 if (args.Length > 0 && args[0] == "thinking-test")
 {
