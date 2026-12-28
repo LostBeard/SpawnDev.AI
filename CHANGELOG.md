@@ -2,6 +2,12 @@
 
 Notable changes per release. Stable from 1.1.0.
 
+## SpawnDev.AI.Hive 1.7.1 - 2026-12-28 - Security
+
+- **Security, desktop: anyone who joined the hive's tracker room could hang a connection; please update.** One malformed packet was enough, and each connection that hung kept a processor core busy until the process ended. It gave no access to the hive. Browsers are not affected.
+  Fixed in SpawnDev.RTC 2.5.25, which this version needs. SpawnDev.AI and SpawnDev.AI.Server stay at 1.7.0.
+- On SpawnDev.Hive 0.3.14 and SpawnDev.Swarm 0.3.22: a lost connection between two devices comes back within seconds, no longer only when the tracker lists the peers again, and desktop data channels are faster.
+
 ## SpawnDev.AI.Server 1.7.0 + SpawnDev.AI 1.7.0 + SpawnDev.AI.Hive 1.7.0 - 2026-12-28 - Every model in its own words
 
 - **Reasoning and tool calls of every model family stay out of the answer.** Only Qwen's `<think>` and Gemma's channels were known, so the reasoning of Mistral, Seed or gpt-oss models went to the screen and
