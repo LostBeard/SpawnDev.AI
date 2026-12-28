@@ -1,12 +1,13 @@
 # SpawnDev.AI: plans
 
 What TJ asked for, with date and state. Read it at the start of a session, add a new wish the same day, go through it before each release.
-Collected on 2026-12-28 from `todo.md`, from TJ's messages to Data since 2026-11-27, and from what Worf passed on. Older wishes may be missing: add them when they turn up.
+Collected on 2026-12-28 from `todo.md`, from TJ's messages to Data since 2026-10-13, and from what Worf passed on. Older wishes may be missing: add them when they turn up.
 
 | Date | Wish | State |
 |---|---|---|
 | before 11-27 (`todo.md`) | Hands-free voice chat: speech to text, text to speech | Built: endpointer, recogniser and voices are in the worker and the demo |
 | before 11-27 (`todo.md`) | Animated avatar, face, characters | **Open in part.** The group chat has characters with a voice each and a moving body in the shape of the Reachy Mini; no face, and no other body |
+| 11-06 | Demo: after a reply the message box has the focus again, no click needed | in, with a check of its own (`tools/check-composer-focus.cs`) |
 | 12-21 | Check that we support RAG at some point (said to Tuvok, about ML) | **Open.** Embeddings are served (`/api/embed`, `/v1/embeddings`); storing and finding documents is not there |
 | 12-21 | Qwen 4 35B-A3B from our own library, as well as in Unsloth: 23 tokens a second, 256K context, 12 GB card | Runs on the desktop through ML. Settings for it come with 1.8.0 |
 | 12-25 | Models with a non-commercial licence are fine, also as the default | holds |
