@@ -6,7 +6,6 @@ Collected on 2026-12-28 from `todo.md`, from TJ's messages to Data since 2026-10
 | Date | Wish | State |
 |---|---|---|
 | before 11-27 (`todo.md`) | Hands-free voice chat: speech to text, text to speech | Built: endpointer, recogniser and voices are in the worker and the demo |
-| before 11-27 (`todo.md`) | Animated avatar, face, characters | **Open in part.** The group chat has characters with a voice each and a moving body in the shape of the Reachy Mini; no face, and no other body |
 | 11-06 | Demo: after a reply the message box has the focus again, no click needed | in, with a check of its own (`tools/check-composer-focus.cs`) |
 | 12-21 | Check that we support RAG at some point (said to Tuvok, about ML) | **Open.** Embeddings are served (`/api/embed`, `/v1/embeddings`); storing and finding documents is not there |
 | 12-21 | Qwen 4 35B-A3B from our own library, as well as in Unsloth: 23 tokens a second, 256K context, 12 GB card | Runs on the desktop through ML. Settings for it come with 1.8.0 |
@@ -14,3 +13,13 @@ Collected on 2026-12-28 from `todo.md`, from TJ's messages to Data since 2026-10
 | 12-28 (through Worf) | BrainSpawn: the user chooses context, precision, memory for experts and drafts | On the desktop in 1.8.0-local.1. For the browser written, not run in one yet |
 | 12-28 (through Worf) | Qwen 4 in BrainSpawn's page | **Open.** The worker measures the memory of the device for it now; to be tried in a browser |
 | 12-28 (through Worf) | An estimate of memory may warn, never forbid or shorten | On the desktop so. The browser's fixed 6.3 GB is only a start value in 1.8.0 |
+| 12-26 (said to Lore) | Qwen 4 on public pages, likely also in the demo of SpawnDev.AI | **Open.** Follows Qwen 4 in the browser |
+
+## From older sessions: may no longer apply
+
+Found on 2026-12-28 while going through old sessions. Plans change: ask TJ before starting on one, then move it up or delete it.
+
+| Date | Wish | State |
+|---|---|---|
+| before 11-27 (`todo.md`) | Animated avatar, face, characters | **Open in part.** The group chat has characters with a voice each and a moving body in the shape of the Reachy Mini; no face, and no other body |
+| 11-06 (said to Tuvok) | Real speed figures against Ollama | No comparison in the README |
