@@ -205,7 +205,7 @@ public sealed partial class AiApiRouter
         }
     }
 
-    // ── How a model is loaded: { name, contextLength, kvPrecision ("F16", "BF16", "F32"), expertCacheBytes, drafts }. What is null or missing is automatic, so { name } alone takes all of it back.
+    // ── How a model is loaded: { name, contextLength, kvPrecision ("F16", "BF16", "F32"), expertCacheBytes, drafts, pictures }. What is null or missing is automatic, so { name } alone takes all of it back.
     // Nothing is loaded here: the registry compares the settings before the next request, and the same ones again change nothing. ──
     private async Task SetModelSettings(JsonElement req, IAiServerTransport t)
     {
@@ -226,12 +226,13 @@ public sealed partial class AiApiRouter
         await t.WriteJsonAsync(200, new
         {
             name = canonical,
-            settings = new { contextLength = own.ContextLength, kvPrecision = own.KvPrecision?.ToString(), expertCacheBytes = own.ExpertCacheBytes, drafts = own.Drafts },
+            settings = new { contextLength = own.ContextLength, kvPrecision = own.KvPrecision?.ToString(), expertCacheBytes = own.ExpertCacheBytes, drafts = own.Drafts, pictures = own.Pictures },
             running = run == null ? null : new
             {
                 engine = run.Engine.ToString(), contextLength = run.ContextLength, kvPrecision = run.KvPrecision?.ToString(), drafts = run.Drafts,
                 lastDrafts = run.LastDrafts is { } last ? new { steps = last.Steps, drafted = last.Drafted, right = last.Right } : null,
                 expertMemoryBytes = run.ExpertMemoryBytes, expertMisses = run.ExpertMisses, expertsStayInFile = run.ExpertsStayInFile,
+                pictures = run.Pictures, noPicturesBecause = run.NoPicturesBecause,
             },
         });
     }
@@ -1119,7 +1120,7 @@ public sealed partial class AiApiRouter
         var request = new AiChatRequest
         {
             Model = model,
-            Messages = GetString(req, "system") is { Length: > 0 } system ? [new AiChatMessage("system", system), new AiChatMessage("user", prompt)] : [new AiChatMessage("user", prompt)],
+            Messages = GetString(req, "system") is { Length: > 0 } system ? [new AiChatMessage("system", system), new AiChatMessage("user", prompt) { Pictures = PicturesOf(req) }] : [new AiChatMessage("user", prompt) { Pictures = PicturesOf(req) }],
             Options = options, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, Think = ReadThink(req),
             OnThinking = stream ? async thought => await t.WriteEventAsync(null, new { model, created_at = created, response = "", thinking = thought, done = false }) : null,
         };
@@ -1334,10 +1335,53 @@ public sealed partial class AiApiRouter
                     content = $"<tool_response>\n{content}\n</tool_response>";
                     role = "user";
                 }
-                list.Add(new AiChatMessage(role, content));
+                list.Add(new AiChatMessage(role, content) { Pictures = PicturesOf(m) });
             }
         }
         return list;
+    }
+
+    /// <summary>
+    /// The pictures of a message in each protocol's form: Ollama's <c>images</c> (base64), OpenAI's <c>image_url</c> and <c>input_image</c>, Anthropic's <c>image</c>, also inside the result of a tool. In the place of the data
+    /// can stand the id of a picture that was sent before (<see cref="AiChatPicture.Id"/>). Nothing is fetched from an address: a stranger could have the server ask for anything in its network.
+    /// </summary>
+    private static List<AiChatPicture>? PicturesOf(JsonElement message)
+    {
+        List<AiChatPicture>? found = null;
+        if (message.TryGetProperty("images", out var images) && images.ValueKind == JsonValueKind.Array)
+            foreach (var image in images.EnumerateArray()) Add(image.ValueKind == JsonValueKind.String ? image.GetString() : null);
+        if (message.TryGetProperty("content", out var content)) Blocks(content);
+        return found;
+
+        void Blocks(JsonElement blocks)
+        {
+            if (blocks.ValueKind != JsonValueKind.Array) return;
+            foreach (var block in blocks.EnumerateArray())
+            {
+                if (block.ValueKind != JsonValueKind.Object) continue;
+                switch (GetString(block, "type"))
+                {
+                    case "image_url" or "input_image":
+                        Add(block.TryGetProperty("image_url", out var url) && url.ValueKind == JsonValueKind.Object ? GetString(url, "url") : GetString(block, "image_url"));
+                        break;
+                    case "image":
+                        Add(block.TryGetProperty("source", out var source) && source.ValueKind == JsonValueKind.Object ? GetString(source, "data") ?? GetString(source, "url") : null);
+                        break;
+                    case "tool_result":
+                        if (block.TryGetProperty("content", out var inside)) Blocks(inside);
+                        break;
+                }
+            }
+        }
+
+        void Add(string? text)
+        {
+            if (string.IsNullOrEmpty(text)) throw new AiPictureException("a picture of the chat has no data: send it as base64 or as a data URL");
+            if (text.StartsWith("http:", StringComparison.OrdinalIgnoreCase) || text.StartsWith("https:", StringComparison.OrdinalIgnoreCase)) throw new AiPictureException("pictures are not fetched from an address: send them as data URLs");
+            if (AiChatPicture.IsId(text)) { (found ??= []).Add(AiChatPicture.FromId(text)); return; }
+            try { (found ??= []).Add(AiChatPicture.FromFile(Convert.FromBase64String(text.StartsWith("data:", StringComparison.Ordinal) ? text[(text.IndexOf(',') + 1)..] : text))); }
+            catch (FormatException) { throw new AiPictureException("a picture of the chat is no valid base64"); }
+        }
     }
 
     private static string ExtractContent(JsonElement c)

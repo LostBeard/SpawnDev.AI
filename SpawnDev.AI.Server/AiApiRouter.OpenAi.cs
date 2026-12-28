@@ -231,24 +231,24 @@ public sealed partial class AiApiRouter
                 {
                     case "message":
                         string role = GetString(item, "role") ?? "user";
-                        Say(role == "developer" ? "system" : role, item.TryGetProperty("content", out var content) ? ResponsesText(content) : "");
+                        Say(role == "developer" ? "system" : role, item.TryGetProperty("content", out var content) ? ResponsesText(content) : "", PicturesOf(item));
                         break;
                     case "function_call":
                         string arguments = GetString(item, "arguments") is { Length: > 0 } json ? json : "{}";
                         Say("assistant", $"\n<tool_call>\n{{\"name\": {JsonSerializer.Serialize(GetString(item, "name") ?? "")}, \"arguments\": {arguments}}}\n</tool_call>");
                         break;
                     case "function_call_output":
-                        list.Add(new("user", $"<tool_response>\n{(item.TryGetProperty("output", out var output) ? ResponsesText(output) : "")}\n</tool_response>"));
+                        list.Add(new("user", $"<tool_response>\n{(item.TryGetProperty("output", out var output) ? ResponsesText(output) : "")}\n</tool_response>") { Pictures = output.ValueKind == JsonValueKind.Array ? PicturesOf(JsonSerializer.SerializeToElement(new { content = output })) : null });
                         break;
                     case "reasoning": break;
                     default: throw new NotSupportedException($"input of the type '{type}' is not supported");
                 }
             }
         // One turn of the assistant comes as several items: its text, then each of its calls.
-        void Say(string role, string text)
+        void Say(string role, string text, List<AiChatPicture>? pictures = null)
         {
             if (role == "assistant" && list.Count > 0 && list[^1].Role == role) list[^1] = new(role, list[^1].Content + text);
-            else list.Add(new(role, text));
+            else list.Add(new(role, text) { Pictures = pictures });
         }
         return list.Count == 0 ? list : WithInstructions(list, GetString(req, "instructions") ?? "");
     }
@@ -257,7 +257,7 @@ public sealed partial class AiApiRouter
     {
         if (content.ValueKind == JsonValueKind.Array)
             foreach (var part in content.EnumerateArray())
-                if (part.ValueKind == JsonValueKind.Object && GetString(part, "type") is { } type && type is not ("input_text" or "output_text" or "text" or "refusal"))
+                if (part.ValueKind == JsonValueKind.Object && GetString(part, "type") is { } type && type is not ("input_text" or "output_text" or "text" or "refusal" or "input_image"))
                     throw new NotSupportedException($"content of the type '{type}' is not supported");
         return ExtractContent(content);
     }

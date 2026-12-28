@@ -20,7 +20,7 @@ internal static class AiChatWire
     {
         model,
         think,
-        messages = messages.Select(m => new { role = m.Role, content = m.Content }),
+        messages = messages.Select(m => new { role = m.Role, content = m.Content, images = m.Pictures?.Select(p => p.File is { } file ? Convert.ToBase64String(file) : p.Id) }),
         // Embedded as parsed JSON, not as strings: the router requires a real array of tool objects
         // and would read an array of quoted strings as no tools at all - silently, since absent tools
         // is a legitimate state.

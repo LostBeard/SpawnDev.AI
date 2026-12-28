@@ -37,6 +37,22 @@ cloner.
   observer costs nothing; one that throws is reported through PerfLog and does not fail the chat.
 - **`TokenizeAsync(model, text)` / `DecodeAsync(model, ids)`**: the tokenizer exactly as the chat template uses it.
 
+### Pictures in a chat
+
+```csharp
+var answer = await engine.ChatAsync(new AiChatRequest
+{
+    Model = "hf.co/unsloth/Qwen3.5-2B-GGUF:Q4_K_M",
+    Messages = [new("user", "What is on this photo?") { Pictures = [AiChatPicture.FromFile(await File.ReadAllBytesAsync("photo.png"))] }],
+});
+```
+
+- A model that sees has a second file, the `mmproj`. A pull brings it, and one in the folder of a model from Ollama, LM Studio or Hugging Face is found. A model without it is complete, and answers texts.
+- It takes memory on the device, so `ModelSettings.Pictures` decides: null (the default) loads it where there is room, true always, false never. `ModelRegistry.RunInfo(name)` tells what came of it: `Pictures`, and `NoPicturesBecause`.
+- Each picture is read once per loaded model. `AiChatPicture.FromId(id)` names one that it has seen.
+- PNG, BMP, TIFF and PNM are read everywhere, and in a browser all that it can show. For JPEG and WebP on a desktop the host sets `PictureDecoder.Other`, for example with SpawnDev.Codecs:
+  [PhotoDecoder.cs](../SpawnDev.AI.ServerHost/PhotoDecoder.cs) is all it takes.
+
 ### LoRA adapters
 
 ```csharp

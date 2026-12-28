@@ -23,7 +23,7 @@
 		<PackageTags>AI;LLM;Ollama;DotNetWebAssembly;WebGPU;GGUF;ToolCalling</PackageTags>
 		<Title>SpawnDev.AI.Server</Title>
 		<Version>1.8.0</Version>
-		<PackageReleaseNotes>v1.8.0 - Settings per model: context length, precision of keys and values, memory for experts, drafts. Files that only help a model are no longer listed as models. Penalties rest inside tool calls. Full history: CHANGELOG.md</PackageReleaseNotes>
+		<PackageReleaseNotes>v1.8.0 - Pictures in a chat, for models that see. Settings per model: context length, precision of keys and values, memory for experts, drafts. Files that only help a model are no longer listed as models. Penalties rest inside tool calls. Full history: CHANGELOG.md</PackageReleaseNotes>
 		<Description>Ollama/OpenAI-compatible model server on the SpawnDev.ILGPU.ML inference engine (GGUF, KV-cache decode, WebGPU dispatch-plan capture/replay). One handler core, two transports: HTTP on desktop (drop-in for Ollama clients on :11434), MessagePort in the browser (shared/dedicated worker) - the same request/response shapes either way.</Description>
 	</PropertyGroup>
 

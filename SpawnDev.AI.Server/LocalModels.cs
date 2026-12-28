@@ -20,6 +20,8 @@ public sealed record LocalModel(string Name, string Path, long SizeBytes, DateTi
     public string? DefaultOptionsJson { get; init; }
     /// <summary>All files of the model, in order. Large ones are cut into several (<c>name-00001-of-00003.gguf</c>), and the engine reads them as one.</summary>
     public IReadOnlyList<string> Parts { get => field ?? [Path]; init; }
+    /// <summary>Files beside it that may hold the part of it that sees (mmproj), the likeliest first. Which one belongs to it, if any, is known when it is loaded.</summary>
+    public IReadOnlyList<string> VisionFiles { get; init; } = [];
 
     /// <summary>Its bytes, all files as one stream. Others may delete them meanwhile, as Ollama does with a model it is told to remove: the name goes at once, the bytes when the stream is closed.</summary>
     public Stream OpenRead() => GgufFiles.Open(Parts);
@@ -33,7 +35,7 @@ public static partial class LocalModels
 
     /// <param name="root">Default: <see cref="OllamaModelStore.DefaultRoot"/> (<c>OLLAMA_MODELS</c>, or <c>.ollama/models</c> in the user's folder).</param>
     public static IReadOnlyList<LocalModel> FindOllama(string? root = null) => [.. new OllamaModelStore(root).List()
-        .Select(m => new LocalModel(m.Name, m.GgufPath, m.GgufSize, m.ModifiedUtc, "Ollama") { Digest = m.ManifestDigest, DefaultOptionsJson = m.ParamsJson })];
+        .Select(m => new LocalModel(m.Name, m.GgufPath, m.GgufSize, m.ModifiedUtc, "Ollama") { Digest = m.ManifestDigest, DefaultOptionsJson = m.ParamsJson, VisionFiles = m.MmprojPath is { } eye ? [eye] : [] })];
 
     /// <summary>LM Studio's folder: <c>owner/repo/file.gguf</c>.</summary>
     /// <param name="root">Default: <c>.lmstudio/models</c> in the user's folder, or the older <c>.cache/lm-studio/models</c>.</param>
@@ -62,7 +64,9 @@ public static partial class LocalModels
         if (!Directory.Exists(root)) return [];
         // A folder we may not read is somebody else's business; the others still count. Hugging Face's cache links to its blobs, so links are followed for files, not for folders.
         var all = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = 0, MaxRecursionDepth = 8 };
-        foreach (var path in Directory.EnumerateFiles(root, "*.gguf", all))
+        var paths = Directory.EnumerateFiles(root, "*.gguf", all).ToList();
+        var eyes = paths.Where(VisionPart.Is).ToLookup(p => System.IO.Path.GetDirectoryName(p)!, StringComparer.OrdinalIgnoreCase);
+        foreach (var path in paths)
         {
             var file = System.IO.Path.GetFileNameWithoutExtension(path);
             if (IsHelper(file)) continue;   // not a model by itself
@@ -79,6 +83,10 @@ public static partial class LocalModels
             var name = repoOf(path) is { } repo ? $"hf.co/{repo}:{QuantizationOf(file) ?? NameOf(path)}" : NameOf(path);
             var model = new LocalModel(name, parts[0].FullName, parts.Sum(p => p.Length), parts.Max(p => p.LastWriteTimeUtc), owner);
             if (parts.Count > 1) model = model with { Parts = [.. parts.Select(p => p.FullName)] };
+            // beside it, or in the folder above when each quantization has one of its own
+            var folder = System.IO.Path.GetDirectoryName(path)!;
+            var beside = eyes[folder].Any() ? eyes[folder] : folder.Length > root.Length && System.IO.Path.GetDirectoryName(folder) is { } above ? eyes[above] : [];
+            if (beside.Any()) model = model with { VisionFiles = [.. VisionPart.InOrder(beside, path).Select(Real).OfType<FileInfo>().Select(f => f.FullName)] };
             if (!found.TryGetValue(name, out var other) || other.ModifiedUtc < model.ModifiedUtc) found[name] = model;
         }
         return [.. found.Values.OrderBy(m => m.Name, StringComparer.OrdinalIgnoreCase)];
@@ -165,7 +173,7 @@ public sealed class LocalModelProvider(Func<IReadOnlyList<LocalModel>> find) : I
         try
         {
             var header = await GgufFiles.HeaderAsync(m, ct).ConfigureAwait(false);
-            (family, context, can) = (header.Architecture, header.ContextLength, GgufFiles.With(can, header));
+            (family, context, can) = (header.Architecture, header.ContextLength, GgufFiles.With(can, header, m.VisionFiles.Count > 0));
         }
         catch (Exception ex) when (ex is not OperationCanceledException) { }   // the load says what is wrong with the file
         return new AiModelInfo(m.Name, m.SizeBytes, family, OllamaCacheModelProvider.QuantOf(m.Name), context, can) { DefaultOptionsJson = m.DefaultOptionsJson };
@@ -183,7 +191,7 @@ public sealed class LocalModelProvider(Func<IReadOnlyList<LocalModel>> find) : I
     public async Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, ModelSettings? settings, CancellationToken ct = default)
     {
         if (Find(name) is not { } m) return 0;
-        try { return ModelSize.Estimate(await GgufFiles.HeaderAsync(m, ct).ConfigureAwait(false), m.SizeBytes, maxSeqLen, settings); }
+        try { return ModelSize.Estimate(await GgufFiles.HeaderAsync(m, ct).ConfigureAwait(false), m.SizeBytes, maxSeqLen, settings, GgufFiles.SizeOf(m.VisionFiles)); }
         catch (Exception ex) when (ex is not OperationCanceledException) { return m.SizeBytes; }
     }
 
@@ -196,7 +204,7 @@ public sealed class LocalModelProvider(Func<IReadOnlyList<LocalModel>> find) : I
     public Task<LoadedModel> LoadAsync(string name, Accelerator accelerator, int maxSeqLen, bool enableWebGPUDecodeCapture, SpawnDev.ILGPU.ML.Training.LoraAdapterSet? lora, ModelSettings? settings, CancellationToken ct = default)
         => Find(name) is { } m
             ? GgufFiles.LoadAsync(m.Parts, new AiModelInfo(m.Name, m.SizeBytes, "gguf", OllamaCacheModelProvider.QuantOf(m.Name), 0, GgufFiles.Capabilities) { DefaultOptionsJson = m.DefaultOptionsJson },
-                accelerator, maxSeqLen, enableWebGPUDecodeCapture, Engine, lora, settings, ct)
+                accelerator, maxSeqLen, enableWebGPUDecodeCapture, Engine, lora, settings, m.VisionFiles, ct)
             : throw new FileNotFoundException($"The model '{name}' is not on this computer any more.");
 }
 
@@ -206,8 +214,17 @@ internal static class GgufFiles
     public static readonly IReadOnlyList<string> Capabilities = ["completion", "tools"];
 
     /// <summary>"thinking" as well when the model's chat template says that it reasons first (<see cref="AiChatRequest.Think"/>).</summary>
-    public static IReadOnlyList<string> With(IReadOnlyList<string> capabilities, GGUFModel header)
-        => ModelRegistry.CanThink(header) && !capabilities.Contains("thinking") ? [.. capabilities, "thinking"] : capabilities;
+    /// <param name="sees">The part that sees is there. It counts for a model that takes pictures here ("vision", <see cref="AiChatMessage.Pictures"/>).</param>
+    public static IReadOnlyList<string> With(IReadOnlyList<string> capabilities, GGUFModel header, bool sees)
+    {
+        List<string> all = [.. capabilities.Where(c => c != "vision")];
+        if (sees && GGUFGraphBuilder.TakesPictures(header)) all.Add("vision");
+        if (ModelRegistry.CanThink(header) && !all.Contains("thinking")) all.Add("thinking");
+        return all;
+    }
+
+    /// <summary>Of the file that would be tried first.</summary>
+    public static long SizeOf(IReadOnlyList<string> visionFiles) => visionFiles.Count > 0 && new FileInfo(visionFiles[0]) is { Exists: true } file ? file.Length : 0;
 
     /// <summary>Qwen3 and DeepSeek write their reasoning between think tags, gemma4 has a token that asks for it.</summary>
     public static bool CanThink(string? chatTemplate) => chatTemplate != null
@@ -237,17 +254,19 @@ internal static class GgufFiles
     /// <param name="info">What is known without the file; family and context length are filled in from its header.</param>
     /// <param name="parts">All files of the model, in order.</param>
     public static async Task<LoadedModel> LoadAsync(IReadOnlyList<string> parts, AiModelInfo info, Accelerator accelerator, int maxSeqLen, bool enableWebGPUDecodeCapture, GgufEngine engine,
-        SpawnDev.ILGPU.ML.Training.LoraAdapterSet? lora, ModelSettings? settings, CancellationToken ct)
+        SpawnDev.ILGPU.ML.Training.LoraAdapterSet? lora, ModelSettings? settings, IReadOnlyList<string> visionFiles, CancellationToken ct)
     {
         // The generator owns this stream on either engine (ownsStream): the session engine reads weights from it on demand.
         var fs = Open(parts);
-        GgufGenerator gen; GGUFModel gguf; SentencePieceTokenizer tok;
+        GgufGenerator gen; GGUFModel gguf; SentencePieceTokenizer tok; string? blind;
         try
         {
             gguf = await GGUFParser.ParseHeaderAsync(fs, ct).ConfigureAwait(false);
             tok = SentencePieceTokenizer.FromGGUF(gguf) ?? throw new InvalidOperationException($"'{info.Name}' has no SentencePiece tokenizer metadata.");
             int ctxCap = gguf.ContextLength > 0 ? Math.Min((int)gguf.ContextLength, maxSeqLen) : maxSeqLen;
-            gen = await GgufGenerator.CreateAsync(accelerator, fs, ctxCap, model: gguf, engine: engine, ownsStream: true, ct: ct, lora: lora,
+            (var eye, blind) = await VisionPart.OpenAsync(gguf, fs.Length, ctxCap, [.. visionFiles.Select(path => (Func<Task<Stream?>>)(() => Task.FromResult<Stream?>(File.Exists(path) ? Open([path]) : null)))], accelerator, engine, settings, ct).ConfigureAwait(false);
+            await using var _ = eye;     // (read during the load only)
+            gen = await GgufGenerator.CreateAsync(accelerator, fs, ctxCap, model: gguf, engine: engine, ownsStream: true, ct: ct, lora: lora, mmproj: eye,
                 expertCacheBytes: settings?.ExpertCacheBytes, drafts: settings?.Drafts, kvPrecision: settings?.KvPrecision ?? SpawnDev.ILGPU.ML.Kernels.KVCachePrecision.F16).ConfigureAwait(false);
         }
         catch { fs.Dispose(); throw; }
@@ -255,7 +274,8 @@ internal static class GgufFiles
         Console.WriteLine($"[SpawnDev.AI] {info.Name}: decoding with {gen.Engine}{(gen.EngineReason.Length > 0 ? " (" + gen.EngineReason + ")" : "")}");
         return new LoadedModel
         {
-            Info = info with { Family = string.IsNullOrEmpty(gguf.Architecture) ? "gguf" : gguf.Architecture, ContextLength = gguf.ContextLength, Capabilities = With(info.Capabilities, gguf) },
+            Info = info with { Family = string.IsNullOrEmpty(gguf.Architecture) ? "gguf" : gguf.Architecture, ContextLength = gguf.ContextLength, Capabilities = With(info.Capabilities, gguf, gen.Vision != null) },
+            BlindBecause = blind,
             Gguf = gguf,
             Session = gen.Engine == GgufEngine.Generator ? gen.Session : null,
             Generator = gen,

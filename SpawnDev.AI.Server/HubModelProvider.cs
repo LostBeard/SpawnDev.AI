@@ -72,6 +72,15 @@ public sealed record HubModelOption(string Name, string Repo, string File, long 
     /// </summary>
     public IReadOnlyList<string> Parts => IsOllama ? [] : GGUFSplitStream.PartNames(File);
 
+    /// <summary>
+    /// The file of the repository with the part of the model that sees (mmproj), for pictures in a chat. A pull fetches it when the model is complete, and it goes with the last model that uses it. The model is complete without
+    /// it: <see cref="IAiModelProvider.InstalledAsync"/> and <see cref="ApproxSizeBytes"/> do not count it. Null: it has none, or a pull has not looked yet (<see cref="HubModelProvider.HuggingFace"/>).
+    /// </summary>
+    public string? VisionFile { get; init; }
+
+    /// <summary>The size of <see cref="VisionFile"/>.</summary>
+    public long VisionBytes { get; init; }
+
     internal IEnumerable<(string Repo, string File)> Others => (Embedding is { } made ? MoreFiles.Append(made.TokenizerFile) : MoreFiles).Concat(Parts.Where(p => p != File)).Select(file => (Repo, file)).Concat(FilesElsewhere);
 
     /// <summary>True when this model comes from the ollama registry rather than Hugging Face.</summary>
@@ -178,7 +187,7 @@ public sealed class HubModelProvider : IAiModelProvider
         if (HuggingFace == null || await HuggingFace.FindAsync(name, ct).ConfigureAwait(false) is not { } file) return null;
         // the same file under a name of the host's own
         if (_models.FirstOrDefault(m => m.Repo == file.Repo && m.File == file.File) is { } known) return known;
-        var found = new HubModelOption(file.Name, file.Repo, file.File, file.SizeBytes);
+        var found = new HubModelOption(file.Name, file.Repo, file.File, file.SizeBytes) { VisionFile = file.VisionFile, VisionBytes = file.VisionBytes };
         Add(found);
         OnFound?.Invoke(found);
         return found;
@@ -312,7 +321,10 @@ public sealed class HubModelProvider : IAiModelProvider
             : $"'{name}' is not a model this server can download. It can download: {string.Join(", ", _models.Select(m => m.Name))}{(HuggingFace != null ? ", and GGUF files from Hugging Face: hf.co/owner/repo:Q4_K_M" : "")}.");
         name = opt.Name;
         if (_source is not ICachingModelSource caching) throw new NotSupportedException($"{_source.GetType().Name} does not keep what it downloads.");
-        if (await InstalledAsync(name, ct).ConfigureAwait(false) is { } here)
+        opt = await WithVisionAsync(opt, ct).ConfigureAwait(false);
+        long eyes = opt.VisionFile is { } eye && !await IsHereAsync(caching.CacheKey(opt.Repo, eye), caching, ct).ConfigureAwait(false) ? opt.VisionBytes : -1;     // -1: nothing to fetch
+        var here = await InstalledAsync(name, ct).ConfigureAwait(false);
+        if (here != null && eyes < 0)
         {
             await report(new(here.Digest is { } sha ? "sha256:" + sha : opt.CacheFileHint, here.SizeBytes, here.SizeBytes)).ConfigureAwait(false);
             return;
@@ -321,7 +333,7 @@ public sealed class HubModelProvider : IAiModelProvider
         long started = 0;
         if (caching.Store is IResumableModelStore resumable)
             foreach (var part in KeysOf(opt, caching)) started += (await resumable.GetStateAsync(part, ct).ConfigureAwait(false)).BytesWritten;
-        if (RefusePull != null && await RefusePull(opt, Math.Max(0, opt.ApproxSizeBytes - started), ct).ConfigureAwait(false) is { } refusal) throw new IOException(refusal);
+        if (RefusePull != null && await RefusePull(opt, (here != null ? 0 : Math.Max(0, opt.ApproxSizeBytes - started)) + Math.Max(0, eyes), ct).ConfigureAwait(false) is { } refusal) throw new IOException(refusal);
 
         string digest = (opt.IsOllama ? null : await _source.GetContentIdAsync(opt.Repo, opt.File, ct).ConfigureAwait(false)) ?? opt.CacheFileHint;
         await report(new(digest, 0, opt.ApproxSizeBytes)).ConfigureAwait(false);
@@ -330,6 +342,23 @@ public sealed class HubModelProvider : IAiModelProvider
         foreach (var (repo, file) in opt.Others) before += await FetchFileAsync(repo, file).ConfigureAwait(false);
         before += opt.IsOllama ? await FetchAsync(key, token => OpenModelAsync(opt, token)).ConfigureAwait(false) : await FetchFileAsync(opt.Repo, opt.File).ConfigureAwait(false);
         await report(new(digest, before, before)).ConfigureAwait(false);
+        if (eyes >= 0 && await TakesPicturesAsync().ConfigureAwait(false))
+        {
+            // The model answers already; this only adds to what it can do. Its own name, as Ollama's clients show a bar for each file.
+            digest = await _source.GetContentIdAsync(opt.Repo, opt.VisionFile!, ct).ConfigureAwait(false) ?? opt.VisionFile!;
+            var last = caching.CacheKey(opt.Repo, opt.VisionFile!);
+            before = 0;
+            long size = await FetchAsync(last, token => _source.OpenAsync(opt.Repo, opt.VisionFile!, token), last, eyes).ConfigureAwait(false);
+            await report(new(digest, size, size)).ConfigureAwait(false);
+        }
+
+        // The model is here now, so its header says whether that file would be of any use.
+        async Task<bool> TakesPicturesAsync()
+        {
+            await using var model = await OpenModelAsync(opt, ct).ConfigureAwait(false);
+            try { return GGUFGraphBuilder.TakesPictures(await GGUFParser.ParseHeaderAsync(model, ct).ConfigureAwait(false)); }
+            catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or EndOfStreamException or OverflowException) { return false; }   // the load says what is wrong with the file
+        }
 
         async Task<long> FetchFileAsync(string repo, string file)
         {
@@ -340,8 +369,9 @@ public sealed class HubModelProvider : IAiModelProvider
             }
         }
 
-        async Task<long> FetchAsync(string part, Func<CancellationToken, Task<Stream>> open)
+        async Task<long> FetchAsync(string part, Func<CancellationToken, Task<Stream>> open, string? alone = null, long expected = 0)
         {
+            var (main, whole) = alone != null ? (alone, expected) : (key, opt.ApproxSizeBytes);
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var opening = open(stop.Token);
             try
@@ -349,7 +379,7 @@ public sealed class HubModelProvider : IAiModelProvider
                 // The bytes come from the source's own list, which every ICachingModelSource has; reported from here alone, so never two writes at once.
                 while (await Task.WhenAny(opening, Task.Delay(250, CancellationToken.None)).ConfigureAwait(false) != opening)
                     foreach (var d in Active(caching))
-                        if (d.Key == part) await report(new(digest, before + d.BytesReceived, part == key && d.TotalBytes > 0 ? before + d.TotalBytes : opt.ApproxSizeBytes)).ConfigureAwait(false);
+                        if (d.Key == part) await report(new(digest, before + d.BytesReceived, part == main && d.TotalBytes > 0 ? before + d.TotalBytes : whole)).ConfigureAwait(false);
             }
             catch
             {
@@ -361,6 +391,41 @@ public sealed class HubModelProvider : IAiModelProvider
             return file.Length;
         }
     }
+
+    /// <summary>
+    /// The same model with its vision file, if its repository has one: a model that was pulled before versions knew these files, or that the host listed itself. Without a connection the model stays as it is known.
+    /// </summary>
+    private async Task<HubModelOption> WithVisionAsync(HubModelOption opt, CancellationToken ct)
+    {
+        if (opt.VisionFile != null || HuggingFace == null || opt.IsOllama || !opt.Chats || opt.FilesOf != null) return opt;
+        try
+        {
+            if ((await HuggingFace.FilesAsync(opt.Repo, ct).ConfigureAwait(false)).FirstOrDefault(f => f.File == opt.File) is not { VisionFile: { } eye } file) return opt;
+            var seeing = opt with { VisionFile = eye, VisionBytes = file.VisionBytes };
+            Add(seeing);
+            OnFound?.Invoke(seeing);
+            return seeing;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or FileNotFoundException or IOException or System.Text.Json.JsonException || (ex is TaskCanceledException && !ct.IsCancellationRequested)) { return opt; }
+    }
+
+    private static async Task<bool> IsHereAsync(string key, ICachingModelSource caching, CancellationToken ct) => caching.Store is IResumableModelStore resumable
+        ? await resumable.GetStateAsync(key, ct).ConfigureAwait(false) is { Exists: true, Complete: true } : await caching.Store.ExistsAsync(key, ct).ConfigureAwait(false);
+
+    private async Task<Stream?> OpenVisionAsync(HubModelOption opt, ModelSettings? settings, CancellationToken ct)
+    {
+        if (opt.VisionFile is not { } file) return null;
+        // Only when the user asked for it is a file of a gigabyte fetched by a question.
+        if (settings?.Pictures != true && _source is ICachingModelSource caching && !await IsHereAsync(caching.CacheKey(opt.Repo, file), caching, ct).ConfigureAwait(false)) return null;
+        return await _source.OpenAsync(opt.Repo, file, ct).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, CancellationToken ct = default) => EstimateDeviceBytesAsync(name, maxSeqLen, null, ct);
+
+    /// <summary>The files' size: the header is not read for it, since the file may not be here.</summary>
+    public Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, ModelSettings? settings, CancellationToken ct = default)
+        => Task.FromResult(Find(name) is { } opt ? opt.ApproxSizeBytes + (settings?.Pictures != false ? opt.VisionBytes : 0) : 0);
 
     private static List<string> KeysOf(HubModelOption opt, ICachingModelSource caching) => [.. opt.Others.Select(f => caching.CacheKey(f.Repo, f.File)), StoreKey(opt, caching)];
 
@@ -376,6 +441,7 @@ public sealed class HubModelProvider : IAiModelProvider
         }
         if (_source is not ICachingModelSource caching) throw new NotSupportedException($"{_source.GetType().Name} does not keep what it downloads.");
         var keys = KeysOf(opt, caching);
+        if (opt.VisionFile is { } eye && await IsLastWithAsync(eye).ConfigureAwait(false)) keys.Add(caching.CacheKey(opt.Repo, eye));
         if (Active(caching).Any(d => keys.Contains(d.Key))) throw new InvalidOperationException($"'{opt.Name}' is being downloaded right now.");
         bool here = false;
         foreach (var key in keys)
@@ -386,6 +452,14 @@ public sealed class HubModelProvider : IAiModelProvider
         foreach (var key in keys) await caching.Store.RemoveAsync(key, ct).ConfigureAwait(false);
         OnDeleted?.Invoke(opt.Name);
         return true;
+
+        // The quantizations of a model share this file.
+        async Task<bool> IsLastWithAsync(string vision)
+        {
+            foreach (var other in _models)
+                if (other.Repo == opt.Repo && other.File != opt.File && other.VisionFile == vision && await InstalledAsync(other.Name, ct).ConfigureAwait(false) != null) return false;
+            return true;
+        }
     }
 
     /// <summary>Name, size, purpose and how much is cached - what a picker needs before asking.</summary>
@@ -449,12 +523,14 @@ public sealed class HubModelProvider : IAiModelProvider
                 ?? throw new InvalidOperationException($"'{opt.Name}' has no SentencePiece tokenizer metadata.");
             int ctxCap = gguf.ContextLength > 0 ? Math.Min((int)gguf.ContextLength, maxSeqLen) : maxSeqLen;
             // The weights stream JS -> GPU on either engine (no managed copy); the generator owns the stream from here (ownsStream).
-            var gen = await GgufGenerator.CreateAsync(accelerator, stream, ctxCap, model: gguf, onProgress: OnLoadProgress,
+            var (eye, blind) = await VisionPart.OpenAsync(gguf, stream.Length, ctxCap, [() => OpenVisionAsync(opt, settings, ct)], accelerator, Engine, settings, ct).ConfigureAwait(false);
+            await using var _ = eye;     // (read during the load only)
+            var gen = await GgufGenerator.CreateAsync(accelerator, stream, ctxCap, model: gguf, onProgress: OnLoadProgress, mmproj: eye,
                 engine: Engine, ownsStream: true, ct: ct, lora: lora, passes: opt.Passes,
                 expertCacheBytes: settings?.ExpertCacheBytes, drafts: settings?.Drafts, kvPrecision: settings?.KvPrecision ?? SpawnDev.ILGPU.ML.Kernels.KVCachePrecision.F16).ConfigureAwait(false);
             gen.EnableWebGPUDecodeCapture = enableWebGPUDecodeCapture;
             Console.WriteLine($"[SpawnDev.AI] {opt.Name}: decoding with {gen.Engine}{(gen.EngineReason.Length > 0 ? " (" + gen.EngineReason + ")" : "")}");
-            var can = GgufFiles.With(GgufFiles.Capabilities, gguf);
+            var can = GgufFiles.With(GgufFiles.Capabilities, gguf, gen.Vision != null);
             _thinks[opt.Name] = can.Contains("thinking");
             return new LoadedModel
             {
@@ -466,6 +542,7 @@ public sealed class HubModelProvider : IAiModelProvider
                 Session = gen.Engine == GgufEngine.Generator ? gen.Session : null,
                 Generator = gen,       // owns the delivery stream now (ownsStream): it lives and dies with the loaded model
                 Tokenizer = tok,
+                BlindBecause = blind,
                 Format = ChatTemplates.DetectChatFormat(gguf),
             };
         }

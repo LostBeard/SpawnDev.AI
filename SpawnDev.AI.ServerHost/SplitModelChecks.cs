@@ -78,6 +78,7 @@ static class SplitModelChecks
         var failures = 0;
         void Check(bool ok, string what) { Console.WriteLine($"TEST: {what}|{(ok ? "PASS" : "FAIL")}"); if (!ok) failures++; }
         await NamesAsync(Check);
+        await VisionAsync(Check);
         var host = new Host { [First] = Bytes(300_000, 1), [Second] = Bytes(200_000, 2), [Third] = Bytes(100_000, 3), ["toy-Q8_0.gguf"] = Bytes(50_000, 4), ["toy-F16-00001-of-00001.gguf"] = Bytes(60_000, 5),
             ["toy-Q5_K_M-00001-of-00002.gguf"] = Bytes(1000, 6), ["toy-Q6_K-00002-of-00002.gguf"] = Bytes(1000, 7), ["mmproj-toy-F16.gguf"] = Bytes(1000, 8), ["MTP/mtp-toy-Q8_0.gguf"] = Bytes(1100, 11), ["toy-dflash2-Q4_K_M.gguf"] = Bytes(1200, 12), ["draft-toy-F16.gguf"] = Bytes(1300, 13), ["imatrix.gguf"] = Bytes(1400, 14), ["other-Q8_0-00001-of-00002.gguf"] = Bytes(40_000, 9), ["other-Q8_0-00002-of-00002.gguf"] = Bytes(41_000, 10) };
         using var web = new HttpClient(host);
@@ -269,6 +270,60 @@ static class SplitModelChecks
             to.Write(data, (int)start, (int)(end - start));
             return file.ToArray();
         }
+    }
+
+    /// <summary>The file with the part of a model that sees: when it is fetched, who shares it, and when it goes.</summary>
+    static async Task VisionAsync(Action<bool, string> check)
+    {
+        const string Eye = "mmproj-F16.gguf", Small = "seer-Q4_K_M.gguf", Large = "seer-Q8_0.gguf", Reader = "reader-Q6_K.gguf";
+        // Gemma 4 takes pictures, Llama does not. Headers are all that is looked at.
+        var host = new Host { [Small] = Header("gemma4", 1), [Large] = Header("gemma4", 2), [Reader] = Header("llama", 3), [Eye] = Bytes(9000, 21), ["mmproj-BF16.gguf"] = Bytes(9001, 22), ["mmproj-F32.gguf"] = Bytes(18_000, 23) };
+        using var web = new HttpClient(host);
+        var hub = new HuggingFaceModels(web) { BaseUrl = "https://hub.test" };
+        var files = await hub.FilesAsync(Repo);
+        check(files.Count == 3 && files.All(f => f is { VisionFile: Eye, VisionBytes: 9000 }) && files.All(f => f.SizeBytes < 9000), $"every model of the repository names the file that sees, F16 first: {string.Join(", ", files.Select(f => f.VisionFile))}");
+        var folder = Directory.CreateTempSubdirectory("split-model-test-vision").FullName;
+        try
+        {
+            var store = new FileModelStore(folder);
+            var source = new HttpClientModelSource(web, store);
+            List<HubModelOption> told = [];
+            // the second one as a host remembers it from before there were such files
+            var provider = new HubModelProvider(source, web, [new($"hf.co/{Repo}:Q8_0", Repo, Large, 100)]) { HuggingFace = hub, OnFound = told.Add };
+            async Task<bool> Here(string file) => await store.GetStateAsync(source.CacheKey(Repo, file)) is { Exists: true, Complete: true };
+            async Task<List<string>> Pull(string tag)
+            {
+                lock (host.Asked) host.Asked.Clear();
+                await provider.PullAsync($"hf.co/{Repo}:{tag}", _ => Task.CompletedTask);
+                lock (host.Asked) return [.. host.Asked.Distinct()];
+            }
+            var first = await Pull("Q4_K_M");
+            check(first.SequenceEqual([Small, Eye]) && await Here(Small) && await Here(Eye), $"a pull brings the model and then the file that sees: {string.Join(", ", first)}");
+            check((await Pull("Q4_K_M")).Count == 0, "a second pull brings nothing");
+            var older = await Pull("Q8_0");
+            check(older.SequenceEqual([Large]) && told.Exists(o => o is { File: Large, VisionFile: Eye, VisionBytes: 9000 }), $"another quantization shares that file, and the host is told of it: {string.Join(", ", older)}");
+            var text = await Pull("Q6_K");
+            check(text.SequenceEqual([Reader]), $"a model that takes no pictures leaves it: {string.Join(", ", text)}");
+            await store.RemoveAsync(source.CacheKey(Repo, Eye));
+            check(await provider.InstalledAsync($"hf.co/{Repo}:Q8_0") != null, "a model without that file is complete all the same");
+            var missing = await Pull("Q8_0");
+            check(missing.SequenceEqual([Eye]) && await Here(Eye), $"pulled again, only that file comes: {string.Join(", ", missing)}");
+            check(await provider.DeleteAsync($"hf.co/{Repo}:Q4_K_M") && !await Here(Small) && await Here(Eye), "deleting one model leaves the file to the other");
+            check(await provider.DeleteAsync($"hf.co/{Repo}:Q8_0") && !await Here(Large) && await Here(Reader) && !await Here(Eye), "with the last one that uses it, it goes");
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    /// <summary>A GGUF file without tensors.</summary>
+    static byte[] Header(string architecture, int seed)
+    {
+        using var to = new MemoryStream(); using var w = new BinaryWriter(to);
+        void Text(string text) { var bytes = System.Text.Encoding.UTF8.GetBytes(text); w.Write((ulong)bytes.Length); w.Write(bytes); }
+        w.Write("GGUF"u8); w.Write(3u); w.Write(0ul); w.Write(2ul);
+        Text("general.architecture"); w.Write(8u); Text(architecture);
+        Text("general.name"); w.Write(8u); Text($"seed {seed}");
+        while (to.Length % 32 != 0) w.Write((byte)0);
+        return to.ToArray();
     }
 
     static byte[] Bytes(int length, int seed) { var bytes = new byte[length]; new Random(seed).NextBytes(bytes); return bytes; }

@@ -366,6 +366,32 @@ internal static class HiveSwarmChecks
                 Check(cancelled && resp is { Cancelled: true, Terminal.T: "end" }, "unit: cancelling a call sends Cancel { RequestId } over Swarm; the peer ends it and the call completes, Cancelled");
             }
 
+            // A request with pictures: large, so on Bulk. Its cancel goes there as well, since on Control it can arrive before the request it is meant for.
+            {
+                long small = r.ClientSide.RequestsSentBulk;
+                using var cts = new CancellationTokenSource();
+                string body = "{\"images\":[\"" + Convert.ToBase64String(RandomBytes(3 << 20, 5)) + "\"]}";
+                var call = r.Client.SendAsync("POST", "/x", body, cts.Token);
+                var req = await r.NextRequestAsync();
+                Check(small == 0 && r.ClientSide.RequestsSentBulk == 1 && req.Body.Span.SequenceEqual(Encoding.UTF8.GetBytes(body)), $"unit: a request of {body.Length:N0} bytes goes over Bulk and arrives whole; those before went over Control");
+                cts.Cancel();
+                bool both = await WaitUntilAsync(() => r.Cancels.Count(id => id == req.RequestId) == 2, TimeSpan.FromSeconds(10));
+                await new HiveAiServerTransport(req.RequestId, (seq, frame, ct) => HiveSwarmWire.SendFrameAsync(r.Pair.A, req.RequestId, seq, frame, ct), CancellationToken.None).EndAsync();
+                try { await call.WaitAsync(TimeSpan.FromSeconds(10)); } catch { }
+                Check(both, $"unit: its cancel goes over both channels ({r.Cancels.Count(id => id == req.RequestId)} arrived)");
+
+                // One that no message can hold: refused here with a reason. The peer would close the session, and all other calls with it.
+                Exception? refused = null;
+                int had = r.RequestCount;
+                try { await r.Client.SendUtf8Async("POST", "/x", new byte[r.Pair.B.MaxMessageBytes + 1]).WaitAsync(TimeSpan.FromSeconds(30)); } catch (Exception ex) { refused = ex; }
+                var next = r.Client.SendAsync("POST", "/after", "{}");
+                var after = await r.NextRequestAsync();
+                await new HiveAiServerTransport(after.RequestId, (seq, frame, ct) => HiveSwarmWire.SendFrameAsync(r.Pair.A, after.RequestId, seq, frame, ct), CancellationToken.None).EndAsync();
+                try { await next.WaitAsync(TimeSpan.FromSeconds(10)); } catch { }
+                Check(refused is NotSupportedException && refused.Message.Contains("smaller") && after.Path == "/after" && r.RequestCount == had + 1 && !r.Pair.A.Closed.IsCompleted && !r.Pair.B.Closed.IsCompleted,
+                    $"unit: a request larger than a message is refused before it is sent, and the session goes on: {refused?.GetType().Name}: {refused?.Message}");
+            }
+
             // The client closes its own session under an in-flight call (the binding's own path).
             await CloseUnderCallChecksAsync(r, closeServer: false, Check);
         }

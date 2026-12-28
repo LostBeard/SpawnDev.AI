@@ -14,6 +14,8 @@
 
 	<ItemGroup>
 		<PackageReference Include="SpawnDev.ILGPU" Version="5.4.102-local.8" />
+		<!-- JPEG and WebP in a chat (PhotoDecoder.cs) -->
+		<PackageReference Include="SpawnDev.Codecs" Version="1.1.23" />
 	</ItemGroup>
 
 </Project>

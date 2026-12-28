@@ -21,6 +21,12 @@ public sealed record ModelSettings
 
     /// <summary>Whether a model that can draft its own next tokens (Qwen4's MTP block) does so. Null: where that changes nothing but the speed.</summary>
     public bool? Drafts { get; init; }
+
+    /// <summary>
+    /// Whether a model that can see is loaded with the part that does it, a file of its own (mmproj) with 0.6 to 1 GB for most models. Null: where the device has room for both. False: the memory is for other things, and
+    /// pictures are refused.
+    /// </summary>
+    public bool? Pictures { get; init; }
 }
 
 /// <summary>What a loaded chat model runs with: what became of its <see cref="ModelSettings"/>.</summary>
@@ -35,9 +41,14 @@ public sealed record ModelSettings
 public sealed record ModelRunInfo(GgufEngine Engine, int ContextLength, KVCachePrecision? KvPrecision, bool Drafts, (int Steps, int Drafted, int Right)? LastDrafts,
     long? ExpertMemoryBytes, long? ExpertMisses, bool ExpertsStayInFile)
 {
+    /// <summary>Whether it can be shown pictures (<see cref="AiChatMessage.Pictures"/>).</summary>
+    public bool Pictures { get; init; }
+    /// <summary>Why not, when another setting or a file that is missing would change it.</summary>
+    public string? NoPicturesBecause { get; init; }
+
     internal static ModelRunInfo Of(LoadedModel model) => new(model.Generator.Engine, model.ContextLength, model.Generator.KvPrecision,
         model.Session?.HasMtp == true && model.Generator.UseDrafts, model.Generator.LastDrafts,
-        model.Generator.ExpertMemoryBytes, model.Generator.ExpertMisses, model.Generator.ExpertsStayInFile);
+        model.Generator.ExpertMemoryBytes, model.Generator.ExpertMisses, model.Generator.ExpertsStayInFile) { Pictures = model.Generator.Vision != null, NoPicturesBecause = model.BlindBecause };
 }
 
 /// <summary>
@@ -61,7 +72,24 @@ internal static class ModelSize
     /// What a model is expected to hold on the device, from its complete header: its weights and what it works with (<see cref="SpawnDev.ILGPU.ML.ModelNeeds"/>). Of a mixture of experts with a limit for
     /// them only that much. For a model that is not built here, its file and its keys and values: the load says what is wrong with it.
     /// </summary>
-    public static long Estimate(GGUFModel header, long fileBytes, int maxSeqLen, ModelSettings? settings)
+    /// <param name="visionBytes">The file of the part that sees, when there is one: it counts when it will be loaded.</param>
+    public static long Estimate(GGUFModel header, long fileBytes, int maxSeqLen, ModelSettings? settings, long visionBytes = 0)
+        => Alone(header, fileBytes, maxSeqLen, settings) + VisionPart.Bytes(header, visionBytes, settings);
+
+    /// <summary>
+    /// Whether the part that sees fits beside a model that fits. True when nobody can say (WebGPU without a budget), when not even the model alone would (then it is tried, and this file decides nothing), and for a mixture of
+    /// experts: it keeps fewer of them on the device.
+    /// </summary>
+    public static bool HasRoomFor(GGUFModel header, long fileBytes, int maxSeqLen, ModelSettings? settings, long visionBytes, global::ILGPU.Runtime.Accelerator accelerator)
+    {
+        if (!accelerator.TryGetFreeMemory(out long free)) return true;
+        long alone = Alone(header, fileBytes, maxSeqLen, settings);
+        try { if (SpawnDev.ILGPU.ML.ModelNeeds.Of(header, fileBytes, maxSeqLen, settings?.KvPrecision ?? KVCachePrecision.F16, drafts: settings?.Drafts != false).CanRunInPart) return true; }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return true; }
+        return alone > free || alone + visionBytes + visionBytes / 4 <= free;     // (a quarter: what a tower works with)
+    }
+
+    private static long Alone(GGUFModel header, long fileBytes, int maxSeqLen, ModelSettings? settings)
     {
         int length = header.ContextLength > 0 ? (int)Math.Min(header.ContextLength, maxSeqLen) : maxSeqLen;
         try

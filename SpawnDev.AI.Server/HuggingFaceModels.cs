@@ -68,6 +68,11 @@ public enum HubSort
 /// <param name="Sha256">As the host publishes it. Null for a model in several files, which has one for each.</param>
 public sealed record HubFile(string Name, string Repo, string File, long SizeBytes, string Quantization, string? Sha256)
 {
+    /// <summary>The file of the repository with the part of the model that sees (mmproj), which a pull fetches after the model. Null: none.</summary>
+    public string? VisionFile { get; init; }
+    /// <summary>Its size. <see cref="SizeBytes"/> does not count it.</summary>
+    public long VisionBytes { get; init; }
+
     /// <summary>How many files it is in: more than one after llama.cpp's gguf-split.</summary>
     public int Parts { get; init; } = 1;
 }
@@ -189,8 +194,10 @@ public sealed class HuggingFaceModels(HttpClient http)
     public async Task<IReadOnlyList<HubFile>> FilesAsync(string repo, CancellationToken ct = default)
     {
         var all = await TreeAsync(repo, ct).ConfigureAwait(false);
+        var eyes = all.Keys.Where(VisionPart.Is).ToList();
         List<HubFile> files = [.. WholeModels(all.Keys).Select(parts => new HubFile("", repo, parts[0], parts.Sum(p => all[p].Size), LocalModels.QuantizationOf(LocalModels.NameOf(parts[0])) ?? "",
-            parts.Length == 1 ? all[parts[0]].Sha256 : null) { Parts = parts.Length })];
+            parts.Length == 1 ? all[parts[0]].Sha256 : null) { Parts = parts.Length })
+            .Select(f => VisionPart.InOrder(eyes, f.File).FirstOrDefault() is { } eye ? f with { VisionFile = eye, VisionBytes = all[eye].Size } : f)];
         return [.. Named(repo, files).OrderBy(f => f.SizeBytes)];
     }
 

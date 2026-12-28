@@ -1,0 +1,104 @@
+using System.Runtime.InteropServices;
+using SpawnDev.ILGPU.ML.Pipelines;
+using SpawnDev.ILGPU.ML.Preprocessing;
+using SpawnDev.SpawnJS;
+using SpawnDev.SpawnJS.JSObjects;
+
+namespace SpawnDev.AI.Server;
+
+/// <summary>
+/// What a loaded model's vision part made of the pictures it was shown, so that a picture is read once and not again with every question about it. They lie on the device and go with the model.
+/// Used by one request at a time (the registry's gate); only <see cref="DeviceBytes"/> is read from elsewhere.
+/// </summary>
+internal sealed class PictureShelf : IDisposable
+{
+    /// <summary>What may stay of pictures that the last request did not show: some 25 to 100 of them. Those of the request itself always stay.</summary>
+    internal const long Spare = 256L << 20;
+    /// <summary>More than any camera of a phone has. A small file can name a huge size, and each pixel takes four bytes.</summary>
+    internal const long MostPixels = 210_000_000;
+
+    private readonly Dictionary<string, (EncodedPicture Picture, long Bytes, long Used)> _seen = new(StringComparer.Ordinal);
+    private long _clock, _bytes;
+
+    public long DeviceBytes => Interlocked.Read(ref _bytes);
+    /// <summary>How many the vision part has read since the model was loaded.</summary>
+    public int Encoded { get; private set; }
+
+    /// <summary>The pictures of a conversation, each read by the vision part unless it was before.</summary>
+    public async Task<IReadOnlyDictionary<string, EncodedPicture>> GetAsync(IEnumerable<AiChatPicture> pictures, GgufVisionEncoder eye, CancellationToken ct)
+    {
+        var wanted = new Dictionary<string, EncodedPicture>(StringComparer.Ordinal);
+        long now = ++_clock;
+        var asked = pictures.ToList();
+        // All that are only named first: an error must not come after minutes of reading the others.
+        foreach (var p in asked)
+            if (p.File == null && !_seen.ContainsKey(p.Id) && !asked.Exists(q => q.File != null && q.Id == p.Id))
+                throw new AiPictureException($"unknown picture {p.Id}: it was not sent to this model since it was loaded. Send the file.", p.Id);
+        foreach (var p in asked.OrderBy(p => p.File == null))
+        {
+            if (wanted.ContainsKey(p.Id)) continue;
+            ct.ThrowIfCancellationRequested();
+            if (!_seen.TryGetValue(p.Id, out var kept))
+            {
+                var made = await EncodeAsync(p.File!, eye).ConfigureAwait(false);
+                kept = (made, made.Rows.Length * sizeof(float), now);
+                Interlocked.Add(ref _bytes, kept.Bytes);
+                Encoded++;
+            }
+            _seen[p.Id] = kept with { Used = now };
+            wanted[p.Id] = kept.Picture;
+        }
+        long spare = _seen.Values.Where(k => k.Used != now).Sum(k => k.Bytes);
+        foreach (var (id, old) in _seen.Where(k => k.Value.Used != now).OrderBy(k => k.Value.Used).ToList())
+        {
+            if (spare <= Spare) break;
+            _seen.Remove(id);
+            old.Picture.Dispose();
+            Interlocked.Add(ref _bytes, -old.Bytes);
+            spare -= old.Bytes;
+        }
+        return wanted;
+    }
+
+    private static async Task<EncodedPicture> EncodeAsync(byte[] file, GgufVisionEncoder eye)
+    {
+        var format = PictureDecoder.FormatOf(file) ?? throw new AiPictureException("a picture of the chat is no picture file");
+        if (format == "PNG" && PngDecoder.GetDimensions(file) is var (wide, high) && (long)wide * high > MostPixels) throw new AiPictureException($"a picture of the chat is too large: {wide} x {high}");
+        if (OperatingSystem.IsBrowser() && PictureDecoder.Other == null && format is not ("TIFF" or "PNM")) return await EncodeInBrowserAsync(file, format, eye).ConfigureAwait(false);
+        DecodedPicture? picture;
+        try { picture = await PictureDecoder.DecodeAsync(file).ConfigureAwait(false); }
+        catch (NotSupportedException ex) { throw new AiPictureException($"this server reads no {format} files: {ex.Message}"); }
+        if (picture == null) throw new AiPictureException($"a picture of the chat is a damaged {format} file");
+        return await eye.EncodeAsync(MemoryMarshal.Cast<byte, int>(picture.Rgba).ToArray(), picture.Width, picture.Height).ConfigureAwait(false);     // (red is the low byte in both)
+    }
+
+    /// <summary>The browser reads every kind it can show, turned as the camera held it, and its pixels go to the device without passing through .NET.</summary>
+    private static async Task<EncodedPicture> EncodeInBrowserAsync(byte[] file, string format, GgufVisionEncoder eye)
+    {
+        var js = SpawnJSRuntime.Instance;
+        using var blob = new Blob(new[] { file });
+        using var worker = js.IsWindow ? null : js.Get<WorkerGlobalScope>("self");
+        ImageBitmap? bitmap = null;
+        try
+        {
+            try { bitmap = worker != null ? await worker.CreateImageBitmap(blob) : await js.WindowThis!.CreateImageBitmap(blob); }
+            catch (Exception ex) { throw new AiPictureException($"the browser cannot read a picture of the chat ({format}): {ex.Message}"); }
+            int wide = (int)bitmap.Width, high = (int)bitmap.Height;
+            if ((long)wide * high > MostPixels) throw new AiPictureException($"a picture of the chat is too large: {wide} x {high}");
+            using var canvas = new OffscreenCanvas(wide, high);
+            using var context = canvas.Get2DContext(new CanvasRenderingContext2DSettings { WillReadFrequently = true });
+            context.DrawImage(bitmap, 0, 0);
+            using var image = context.GetImageData(0, 0, wide, high);
+            using var pixels = image.Data;
+            return await eye.EncodeAsync(pixels, wide, high).ConfigureAwait(false);
+        }
+        finally { bitmap?.Close(); bitmap?.Dispose(); }
+    }
+
+    public void Dispose()
+    {
+        foreach (var kept in _seen.Values) kept.Picture.Dispose();
+        _seen.Clear();
+        Interlocked.Exchange(ref _bytes, 0);
+    }
+}

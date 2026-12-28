@@ -140,8 +140,43 @@ public sealed class AiChatEngine : IAiChatService
     {
         await using var lease = await _registry.AcquireAsync(FirstOrDefaultModel(model), ct).ConfigureAwait(false);
         var lm = lease.Model;
-        var (promptIds, _) = ChatTemplates.BuildChatPrompt(lm.Gguf, lm.Tokenizer, ToTuples(messages), thinking: !SuppressThinking, toolsJson: toolsJson);
-        return promptIds.Length;
+        messages = ToolPicturesAsWords(lm, messages);
+        // (a picture is read here, and for the question that is likely to follow it is known then)
+        return Build(lm, messages, toolsJson, !SuppressThinking, await SeeAsync(lm, model, messages, ct).ConfigureAwait(false)).Length;
+    }
+
+    /// <param name="Length">With the places that its pictures take.</param>
+    private sealed record Prompt(int[] Ids, int[] Stops, int Length, IReadOnlyList<EncodedPicture>? Pictures);
+
+    private static Prompt Build(LoadedModel lm, IReadOnlyList<AiChatMessage> messages, IReadOnlyList<string>? toolsJson, bool think, IReadOnlyDictionary<string, EncodedPicture>? seen)
+    {
+        var (ids, stops) = ChatTemplates.BuildChatPrompt(lm.Gguf, lm.Tokenizer, ToTuples(messages), thinking: think, toolsJson: toolsJson, pictures: seen == null ? null : [.. messages.Select(m => m.Pictures?.Count ?? 0)]);
+        if (seen == null) return new(ids, stops, ids.Length, null);
+        List<EncodedPicture> pictures = [.. messages.SelectMany(m => m.Pictures ?? []).Select(p => seen[p.Id])];
+        // Each stands in the prompt as one token; the generator makes it as many as it has, and some models get a mark before and behind.
+        return new(ids, stops, ids.Length + pictures.Sum(p => p.Tokens + 1), pictures);
+    }
+
+    /// <summary>
+    /// A model that cannot see and reads in a tool's result that there was a picture. A refusal would end such a conversation for good, since every later request has the picture again, and the user never sent it.
+    /// </summary>
+    private static IReadOnlyList<AiChatMessage> ToolPicturesAsWords(LoadedModel lm, IReadOnlyList<AiChatMessage> messages)
+    {
+        const string Begin = "<tool_response>", End = "\n</tool_response>";
+        static bool FromTool(AiChatMessage m) => m.Pictures is { Count: > 0 } && m.Content.StartsWith(Begin, StringComparison.Ordinal);
+        if (lm.Generator.Vision != null || !messages.Any(FromTool)) return messages;
+        return [.. messages.Select(m => !FromTool(m) || m.Content.LastIndexOf(End, StringComparison.Ordinal) is not (>= 0 and var at) ? m
+            : m with { Pictures = null, Content = m.Content.Insert(at, "\n[The tool returned a picture. You cannot see pictures.]") })];
+    }
+
+    /// <summary>The pictures of a conversation as the model takes them. Null when it has none.</summary>
+    private static async Task<IReadOnlyDictionary<string, EncodedPicture>?> SeeAsync(LoadedModel lm, string model, IReadOnlyList<AiChatMessage> messages, CancellationToken ct)
+    {
+        if (!messages.Any(m => m.Pictures is { Count: > 0 })) return null;
+        if (messages.FirstOrDefault(m => m.Pictures is { Count: > 0 } && !string.Equals(m.Role, "user", StringComparison.OrdinalIgnoreCase)) is { } other)
+            throw new AiPictureException($"only messages of the user can have pictures, not one of the role '{other.Role}'");
+        if (lm.Generator.Vision is not { } eye) throw new AiPictureException($"\"{model}\" cannot see pictures{(lm.BlindBecause is { } why ? ": " + why : "")}");
+        return await lm.Pictures.GetAsync(messages.SelectMany(m => m.Pictures ?? []), eye, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -251,7 +286,8 @@ public sealed class AiChatEngine : IAiChatService
         // Not when resuming (ResumeFinalMessage): the interrupted request already chose its path, and this one continues its text.
         if (ForceImageToolOnIntent && !request.ResumeFinalMessage && serverTools is { Count: > 0 }
             && serverTools.Any(t => string.Equals(t.Name, ImageToolName, StringComparison.OrdinalIgnoreCase))
-            && HasImageIntent(LastUserMessage(request.Messages)))
+            && HasImageIntent(LastUserMessage(request.Messages))
+            && request.Messages.LastOrDefault(m => m.Role == "user")?.Pictures is not { Count: > 0 })     // "give me a description of this picture" asks for none
         {
             var forced = await TryForcedImageAsync(request, toolsJson, onDelta, ct).ConfigureAwait(false);
             if (forced is not null) return forced;
@@ -339,44 +375,52 @@ public sealed class AiChatEngine : IAiChatService
     }
 
     // The prompt, as the request wants it when it is too long (AiLongPrompt). What still does not fit after that is cut by the decoder, which keeps the end.
-    private (int[] Ids, int[] Stops) FitPrompt(LoadedModel lm, AiGenerationOptions options, IReadOnlyList<AiChatMessage> messages, IReadOnlyList<string>? toolsJson, AiLongPrompt longPrompt, bool think)
+    private Prompt FitPrompt(LoadedModel lm, AiGenerationOptions options, IReadOnlyList<AiChatMessage> messages, IReadOnlyList<string>? toolsJson, AiLongPrompt longPrompt, bool think,
+        IReadOnlyDictionary<string, EncodedPicture>? seen)
     {
-        (int[] Ids, int[] Stops) Build(IReadOnlyList<AiChatMessage> m)
-            => ChatTemplates.BuildChatPrompt(lm.Gguf, lm.Tokenizer, ToTuples(m), thinking: think, toolsJson: toolsJson);
-        var prompt = Build(messages);
-        // The room the decoder leaves a prompt (SpawnDev.ILGPU.ML GenerationText.FitPrompt: the answer gets at most an eighth of the context when it is tight),
-        // less a few tokens for the closed think block, which is added after this.
-        const int ThinkBlock = 8;
-        int context = lm.ContextLength, answer = AnswerTokens(options);
-        if (context <= 0 || prompt.Ids.Length + ThinkBlock + answer <= context - 1) return prompt;
-        int room = context - 1 - ThinkBlock - Math.Clamp(answer, 64, Math.Max(64, context / 8));
-        if (prompt.Ids.Length <= room) return prompt;
-        if (longPrompt == AiLongPrompt.Refuse) throw new AiPromptTooLongException(prompt.Ids.Length, Math.Max(0, room));
-
-        // Whole steps: the same messages go, turn after turn, until the conversation has grown by another step.
-        int before = prompt.Ids.Length, step = Math.Max(1, room / 4), target = before - (before - room + step - 1) / step * step;
-        var turns = messages.Where(m => m.Role != "system").ToList();
-        static bool IsQuestion(AiChatMessage m) => m.Role == "user" && !m.Content.StartsWith("<tool_response>", StringComparison.Ordinal);
-        // A long run of tool calls has one question, at its start: it stays, whatever goes after it.
-        int question = turns.FindLastIndex(IsQuestion);
-        List<AiChatMessage> From(int oldest)
-        {
-            int turn = -1;
-            return messages.Where(m => m.Role == "system" || ++turn >= oldest || turn == question).ToList();
-        }
-        // It can go on with a question, or after the latest one with an answer or a call, but not with a tool's result whose call is gone.
-        var starts = Enumerable.Range(1, Math.Max(0, turns.Count - 1)).Where(i => i <= question ? IsQuestion(turns[i]) : turns[i].Role == "assistant").ToList();
-        if (starts.Count == 0) return prompt;
-        int low = 0, high = starts.Count - 1;
-        while (low < high)   // the fewest that are enough, measured with the real template
-        {
-            int middle = (low + high) / 2;
-            if (Build(From(starts[middle])).Ids.Length <= target) high = middle; else low = middle + 1;
-        }
-        var left = From(starts[low]);
-        prompt = Build(left);
-        PerfLog?.Invoke($"conversation too long: {before} tokens, room for {room}; dropped its {messages.Count - left.Count} oldest messages, {prompt.Ids.Length} tokens left");
+        var prompt = Shorten();
+        // The decoder keeps the end of a text that is too long. A picture cannot be cut.
+        if (seen != null && lm.ContextLength > 0 && prompt.Length + 8 >= lm.ContextLength) throw new AiPromptTooLongException(prompt.Length, lm.ContextLength - 9);
         return prompt;
+
+        Prompt Build(IReadOnlyList<AiChatMessage> m) => AiChatEngine.Build(lm, m, toolsJson, think, seen);
+        Prompt Shorten()
+        {
+            var prompt = Build(messages);
+            // The room the decoder leaves a prompt (SpawnDev.ILGPU.ML GenerationText.FitPrompt: the answer gets at most an eighth of the context when it is tight),
+            // less a few tokens for the closed think block, which is added after this.
+            const int ThinkBlock = 8;
+            int context = lm.ContextLength, answer = AnswerTokens(options);
+            if (context <= 0 || prompt.Length + ThinkBlock + answer <= context - 1) return prompt;
+            int room = context - 1 - ThinkBlock - Math.Clamp(answer, 64, Math.Max(64, context / 8));
+            if (prompt.Length <= room) return prompt;
+            if (longPrompt == AiLongPrompt.Refuse) throw new AiPromptTooLongException(prompt.Length, Math.Max(0, room));
+
+            // Whole steps: the same messages go, turn after turn, until the conversation has grown by another step.
+            int before = prompt.Length, step = Math.Max(1, room / 4), target = before - (before - room + step - 1) / step * step;
+            var turns = messages.Where(m => m.Role != "system").ToList();
+            static bool IsQuestion(AiChatMessage m) => m.Role == "user" && !m.Content.StartsWith("<tool_response>", StringComparison.Ordinal);
+            // A long run of tool calls has one question, at its start: it stays, whatever goes after it.
+            int question = turns.FindLastIndex(IsQuestion);
+            List<AiChatMessage> From(int oldest)
+            {
+                int turn = -1;
+                return messages.Where(m => m.Role == "system" || ++turn >= oldest || turn == question).ToList();
+            }
+            // It can go on with a question, or after the latest one with an answer or a call, but not with a tool's result whose call is gone.
+            var starts = Enumerable.Range(1, Math.Max(0, turns.Count - 1)).Where(i => i <= question ? IsQuestion(turns[i]) : turns[i].Role == "assistant").ToList();
+            if (starts.Count == 0) return prompt;
+            int low = 0, high = starts.Count - 1;
+            while (low < high)   // the fewest that are enough, measured with the real template
+            {
+                int middle = (low + high) / 2;
+                if (Build(From(starts[middle])).Length <= target) high = middle; else low = middle + 1;
+            }
+            var left = From(starts[low]);
+            prompt = Build(left);
+            PerfLog?.Invoke($"conversation too long: {before} tokens, room for {room}; dropped its {messages.Count - left.Count} oldest messages, {prompt.Length} tokens left");
+            return prompt;
+        }
     }
 
     private async Task<AiChatResult> GenerateOnePassAsync(AiChatRequest request, IReadOnlyList<AiChatMessage> messages,
@@ -395,10 +439,16 @@ public sealed class AiChatEngine : IAiChatService
         // (generation prompt opened, thinking suppressed), then the resumed text's tokens: the model sits where it was when the caller's last
         // delta was produced and continues from there. Without the flag a trailing assistant message is a closed turn, as before.
         string? resumedText = ResumedText(request, messages);
-        var promptMessages = resumedText != null ? messages.Take(messages.Count - 1).ToList() : messages;
+        IReadOnlyList<AiChatMessage> promptMessages = resumedText != null ? messages.Take(messages.Count - 1).ToList() : messages;
         // A resumed answer had its reasoning before the text it goes on with.
         bool think = resumedText == null && (request.Think ?? !SuppressThinking);
-        var (promptIds, stopIds) = FitPrompt(lm, request.Options, promptMessages, toolsJson, longPrompt, think);
+        promptMessages = ToolPicturesAsWords(lm, promptMessages);
+        int encoded = lm.Pictures.Encoded;
+        long seeMs = sw.ElapsedMilliseconds;
+        var seen = await SeeAsync(lm, request.Model, promptMessages, ct).ConfigureAwait(false);
+        if (seen != null) PerfLog?.Invoke($"pictures: {seen.Count}, {lm.Pictures.Encoded - encoded} of them new, read in {sw.ElapsedMilliseconds - seeMs}ms");
+        var prompt = FitPrompt(lm, request.Options, promptMessages, toolsJson, longPrompt, think, seen);
+        var (promptIds, stopIds) = (prompt.Ids, prompt.Stops);
         if (onStart != null) await onStart().ConfigureAwait(false);
         if (!think)
         {
@@ -465,7 +515,7 @@ public sealed class AiChatEngine : IAiChatService
             return Task.CompletedTask;
         };
 
-        var res = await lm.Generator.GenerateAsync(promptIds, cfg, request.Options.Stops, stopIds, wrapped, ct)
+        var res = await lm.Generator.GenerateAsync(promptIds, cfg, request.Options.Stops, stopIds, wrapped, ct, prompt.Pictures)
             .ConfigureAwait(false);
 
         // The planner's telemetry (ModelRegistry GetState, AiModelTelemetry): the engine's own GenerationStats (prefill, decode, time to first token, measured

@@ -3,7 +3,11 @@ namespace SpawnDev.AI;
 /// <summary>One chat turn. <see cref="Role"/> is "system" / "user" / "assistant" (tool round-trips are
 /// rendered INTO content by the serving layer - &lt;tool_call&gt;/&lt;tool_response&gt; blocks - so the
 /// message list stays protocol-neutral).</summary>
-public sealed record AiChatMessage(string Role, string Content);
+public sealed record AiChatMessage(string Role, string Content)
+{
+    /// <summary>Pictures the model is shown before the text of this message, in the user's messages only. Null: none. A model that cannot see refuses them (<see cref="AiPictureException"/>).</summary>
+    public IReadOnlyList<AiChatPicture>? Pictures { get; init; }
+}
 
 /// <summary>Why a generation ended.</summary>
 public enum AiStopKind

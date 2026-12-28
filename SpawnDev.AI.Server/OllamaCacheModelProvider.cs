@@ -36,7 +36,7 @@ public sealed class OllamaCacheModelProvider : IAiModelProvider
             var gm = await GGUFParser.ParseHeaderAsync(hs, ct).ConfigureAwait(false);
             if (!string.IsNullOrEmpty(gm.Architecture)) arch = gm.Architecture;
             ctxLen = gm.ContextLength;
-            can = GgufFiles.With(can, gm);
+            can = GgufFiles.With(can, gm, m.MmprojPath != null);
         }
         catch { /* header unreadable - fall back to shallow metadata */ }
         return new AiModelInfo(m.Name, m.GgufSize, arch, QuantOf(m.Name), ctxLen, can) { DefaultOptionsJson = m.ParamsJson };
@@ -68,7 +68,7 @@ public sealed class OllamaCacheModelProvider : IAiModelProvider
         {
             await using var hs = File.OpenRead(m.GgufPath);
             var gm = await GGUFParser.ParseHeaderAsync(hs, ct).ConfigureAwait(false);
-            return ModelSize.Estimate(gm, m.GgufSize, maxSeqLen, settings);
+            return ModelSize.Estimate(gm, m.GgufSize, maxSeqLen, settings, GgufFiles.SizeOf(m.MmprojPath is { } eye ? [eye] : []));
         }
         catch (Exception ex) when (ex is not OperationCanceledException) { return m.GgufSize; }   // the load reports an unreadable file itself
     }
@@ -118,7 +118,7 @@ public sealed class OllamaCacheModelProvider : IAiModelProvider
         if (FastInt8Decode is bool int8)
             SpawnDev.ILGPU.ML.Kernels.FusedDequantMatMul.Int8ActGemv = int8;
         return await GgufFiles.LoadAsync([meta.GgufPath], new AiModelInfo(meta.Name, meta.GgufSize, "gguf", QuantOf(meta.Name), 0, Capabilities(meta)), accelerator, maxSeqLen,
-            enableWebGPUDecodeCapture, Engine, lora, settings, ct).ConfigureAwait(false);
+            enableWebGPUDecodeCapture, Engine, lora, settings, meta.MmprojPath is { } eye ? [eye] : [], ct).ConfigureAwait(false);
     }
 
     private static IReadOnlyList<string> Capabilities(OllamaModel m)

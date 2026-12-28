@@ -1,0 +1,164 @@
+using System.Text.Json;
+using ILGPU.Runtime;
+using SpawnDev.AI;
+using SpawnDev.AI.Server;
+using SpawnDev.ILGPU.ML;
+
+/// <summary>
+/// Pictures in a chat, with a real model that sees: `vision-test [cuda|opencl|cpu] [folder]`, a folder with a model and its mmproj file. Without a folder only what needs no model. The pictures are drawn here: a circle in a
+/// known colour, all of one size, so that a mix-up of two pictures shows.
+/// </summary>
+static class VisionChecks
+{
+    const int Side = 256;
+
+    public static async Task<int> RunAsync(string[] args)
+    {
+        var failures = 0;
+        void Check(bool ok, string what) { Console.WriteLine($"TEST: {what}|{(ok ? "PASS" : "FAIL")}"); if (!ok) failures++; }
+
+        byte[] red = Circle(220, 20, 20), blue = Circle(20, 40, 220), green = Circle(20, 160, 40);
+        string id = AiChatPicture.IdOf(red);
+        Check(AiChatPicture.FromFile(red).Id == id && AiChatPicture.IsId(id) && AiChatPicture.IdOf(blue) != id && !AiChatPicture.IsId(Convert.ToBase64String(red)) && !AiChatPicture.IsId(id[..^1]) && !AiChatPicture.IsId(id[..^1] + "g")
+            && AiChatPicture.FromId(id.ToUpperInvariant().Replace("SHA256", "sha256")).Id == id, $"a picture's id is that of its file: {id}");
+        if (args.ElementAtOrDefault(2) is not { } folder) { Console.WriteLine($"RESULT: {failures} failed (no folder with a model was given)"); return failures; }
+
+        using var context = MLContext.Create().ToContext();
+        using var accelerator = args.ElementAtOrDefault(1) switch
+        {
+            "cuda" => context.Devices.First(d => d.AcceleratorType == AcceleratorType.Cuda).CreateAccelerator(context),
+            "opencl" => context.Devices.First(d => d.AcceleratorType == AcceleratorType.OpenCL).CreateAccelerator(context),
+            _ => MLContext.CreateCpuAccelerator(context),
+        };
+        var found = LocalModels.FindFolder(folder).Where(m => m.VisionFiles.Count > 0).ToList();
+        Check(found.Count > 0, $"models with a file that sees in {folder}: {string.Join(", ", found.Select(m => $"{m.Name} ({string.Join(", ", m.VisionFiles.Select(Path.GetFileName))})"))}");
+        if (found.Count == 0) return failures;
+        var name = found[0].Name;
+        ModelSettings settings = new() { ContextLength = 4096 };
+        var registry = new ModelRegistry(new LocalModelProvider(() => found), accelerator, 4096) { SettingsFor = _ => settings };
+        List<string> log = [];
+        var engine = new AiChatEngine(registry) { PerfLog = log.Add, SuppressThinking = true };
+        var router = new AiApiRouter(engine);
+
+        async Task<(int Status, string Body)> Ask(string path, object body)
+        {
+            var to = new Recorder();
+            await router.TryHandleAsync("POST", path, JsonSerializer.SerializeToElement(body), to);
+            return (to.Status, to.Body);
+        }
+        async Task<string> Say(params AiChatMessage[] messages)
+        {
+            log.Clear();
+            return (await engine.ChatAsync(new AiChatRequest { Model = name, Messages = messages, Options = new() { Temperature = 0, MaxOutputTokens = 24 } })).Text.Trim().ReplaceLineEndings(" ");
+        }
+        string Seen() => log.FirstOrDefault(l => l.StartsWith("pictures:")) ?? "none";
+        bool Is(string answer, string colour) => answer.Contains(colour, StringComparison.OrdinalIgnoreCase);
+        AiChatMessage Show(byte[] picture, string text) => new("user", text) { Pictures = [AiChatPicture.FromFile(picture)] };
+        const string Which = "What colour is the circle in this picture? Answer with one word.";
+        const string Text = "Name the capital of France. Answer with one word.";
+
+        long before = accelerator.AllocatedDeviceBytes;
+        var words = await Say(new AiChatMessage("user", Text));
+        Check(Is(words, "Paris"), $"a chat without pictures: {words}");
+        var run = registry.RunInfo(name);
+        Check(run is { Pictures: true, NoPicturesBecause: null } && (await registry.Provider.ShowAsync(name))!.Capabilities.Contains("vision"), $"the model says that it sees, engine {run?.Engine}");
+
+        foreach (var (picture, colour) in new[] { (red, "red"), (blue, "blue"), (green, "green") })
+        {
+            var answer = await Say(Show(picture, Which));
+            Check(Is(answer, colour) && Seen().Contains("1 of them new"), $"a {colour} circle: {answer} ({Seen()})");
+        }
+
+        // A conversation: each turn has all pictures again, and none is read twice.
+        var said = await Say(Show(red, Which));
+        Check(Is(said, "red") && Seen().Contains("0 of them new"), $"the red one again: {said} ({Seen()})");
+        var second = await Say(Show(red, Which), new("assistant", said), Show(blue, "And in this one? Answer with one word."));
+        Check(Is(second, "blue") && Seen().StartsWith("pictures: 2, 0 of them new"), $"a second picture: {second} ({Seen()})");
+        foreach (var (question, colour) in new[] { ("What colour was the circle in the first picture? Answer with one word.", "red"), ("What colour was the circle in the second picture? Answer with one word.", "blue") })
+        {
+            var answer = await Say(Show(red, Which), new("assistant", said), Show(blue, "And in this one? Answer with one word."), new("assistant", second), new("user", question));
+            Check(Is(answer, colour), $"{question} {answer}");
+        }
+
+        // By its id
+        var known = await Say(new AiChatMessage("user", Which) { Pictures = [AiChatPicture.FromId(AiChatPicture.IdOf(green))] });
+        Check(Is(known, "green") && Seen().Contains("0 of them new"), $"a picture by its id: {known}");
+        await registry.EvictAsync();
+        Check(accelerator.AllocatedDeviceBytes <= before + (32 << 20), $"unloaded with its pictures: {accelerator.AllocatedDeviceBytes - before} bytes more than before the load");
+        var forgotten = await Ask("/api/chat", new { model = name, stream = false, messages = new[] { new { role = "user", content = Which, images = new[] { id } } } });
+        Check(forgotten.Status == 400 && forgotten.Body.Contains("unknown picture") && forgotten.Body.Contains(id), $"after it the id is unknown: {forgotten.Status} {forgotten.Body}");
+
+        // Each protocol, streamed and not
+        string b64 = Convert.ToBase64String(blue), url = "data:image/png;base64," + b64;
+        foreach (var stream in new[] { false, true })
+            foreach (var (path, body) in new (string, object)[]
+            {
+                ("/api/chat", new { model = name, stream, options = new { temperature = 0, num_predict = 24 }, messages = new[] { new { role = "user", content = Which, images = new[] { b64 } } } }),
+                ("/api/generate", new { model = name, stream, options = new { temperature = 0, num_predict = 24 }, prompt = Which, images = new[] { b64 } }),
+                ("/v1/chat/completions", new { model = name, stream, temperature = 0, max_tokens = 24, messages = new[] { new { role = "user", content = new object[] { new { type = "text", text = Which }, new { type = "image_url", image_url = new { url } } } } } }),
+                ("/v1/responses", new { model = name, stream, temperature = 0, max_output_tokens = 24, input = new[] { new { role = "user", content = new object[] { new { type = "input_text", text = Which }, new { type = "input_image", image_url = url } } } } }),
+                ("/v1/messages", new { model = name, stream, temperature = 0, max_tokens = 24, messages = new[] { new { role = "user", content = new object[] { new { type = "image", source = new { type = "base64", media_type = "image/png", data = b64 } }, new { type = "text", text = Which } } } } }),
+                ("/v1/messages", new { model = name, stream, temperature = 0, max_tokens = 24, messages = new object[] { new { role = "user", content = "Look at the file circle.png. What colour is the circle in it? Answer with one word." },
+                    new { role = "assistant", content = new[] { new { type = "tool_use", id = "t1", name = "read", input = new { file = "circle.png" } } } },
+                    new { role = "user", content = new[] { new { type = "tool_result", tool_use_id = "t1", content = new[] { new { type = "image", source = new { type = "base64", media_type = "image/png", data = b64 } } } } } } } }),
+            })
+            {
+                var (status, answer) = await Ask(path, body);
+                if (stream) answer = string.Concat(System.Text.RegularExpressions.Regex.Matches(answer, "\"(?:content|response|delta|text)\":\"((?:[^\"\\\\]|\\\\.)*)\"").Select(m => m.Groups[1].Value));     // (a word can come in pieces)
+                Check(status == 200 && Is(answer, "blue"), $"{path}{(stream ? ", streamed" : "")}: {status} {answer[..Math.Min(answer.Length, 160)].ReplaceLineEndings(" ")}");
+            }
+
+        // What is refused, and says why
+        foreach (var (what, image, why) in new[] { ("an address", "https://example.com/a.png", "not fetched"), ("no base64", "!!!", "no valid base64"), ("no picture", Convert.ToBase64String("hello, no picture"u8), "no picture file"),
+            ("half a file", Convert.ToBase64String(red.AsSpan(0, red.Length / 2)), "damaged"), ("nothing", "", "no data") })
+        {
+            var no = await Ask("/api/chat", new { model = name, stream = false, messages = new[] { new { role = "user", content = Which, images = new[] { image } } } });
+            Check(no.Status == 400 && no.Body.Contains(why), $"{what}: {no.Status} {no.Body}");
+        }
+        var assistants = await Ask("/api/chat", new { model = name, stream = false, messages = new object[] { new { role = "assistant", content = "Look.", images = new[] { b64 } }, new { role = "user", content = Which } } });
+        Check(assistants.Status == 400 && assistants.Body.Contains("only messages of the user"), $"a picture of the assistant's: {assistants.Status} {assistants.Body}");
+
+        // A picture is not cut
+        settings = settings with { ContextLength = 64 };
+        var tight = await Ask("/api/chat", new { model = name, stream = false, messages = new[] { new { role = "user", content = Which, images = new[] { b64 } } } });
+        Check(tight.Status == 400 && tight.Body.Contains("too long"), $"a context too short for it: {tight.Status} {tight.Body}");
+
+        // Without the part that sees
+        settings = new() { ContextLength = 4096, Pictures = false };
+        var blind = await Ask("/api/chat", new { model = name, stream = false, messages = new[] { new { role = "user", content = Which, images = new[] { b64 } } } });
+        Check(blind.Status == 400 && blind.Body.Contains("cannot see pictures") && blind.Body.Contains("settings") && registry.RunInfo(name) is { Pictures: false, NoPicturesBecause.Length: > 0 }, $"switched off: {blind.Status} {blind.Body}");
+        var same = await Say(new AiChatMessage("user", Text));
+        Check(same == words, $"its text is the same with and without that part: {same}");
+        var tool = await Ask("/v1/messages", new { model = name, temperature = 0, max_tokens = 60, messages = new object[] { new { role = "user", content = "Look at the file circle.png." }, new { role = "assistant", content = "I look." },
+            new { role = "user", content = new[] { new { type = "tool_result", tool_use_id = "t1", content = new[] { new { type = "image", source = new { type = "base64", media_type = "image/png", data = b64 } } } } } } } });
+        Check(tool.Status == 200, $"a tool's picture does not end the conversation of a model that cannot see: {tool.Status} {tool.Body}");
+
+        await registry.EvictAsync();
+        Console.WriteLine($"RESULT: {failures} failed");
+        return failures;
+    }
+
+    static byte[] Circle(byte r, byte g, byte b)
+    {
+        var rgba = new byte[Side * Side * 4];
+        for (var y = 0; y < Side; y++)
+            for (var x = 0; x < Side; x++)
+            {
+                bool inside = (x - Side / 2) * (x - Side / 2) + (y - Side / 2) * (y - Side / 2) < 80 * 80;
+                var at = (y * Side + x) * 4;
+                (rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]) = inside ? (r, g, b, (byte)255) : ((byte)255, (byte)255, (byte)255, (byte)255);
+            }
+        return PngEncoder.EncodeRgba(rgba, Side, Side);
+    }
+
+    sealed class Recorder : IAiServerTransport
+    {
+        public int Status; public string Body = "";
+        public CancellationToken Aborted => default;
+        public Task WriteJsonAsync(int statusCode, object payload) => WriteTextAsync(statusCode, JsonSerializer.Serialize(payload));
+        public Task WriteTextAsync(int statusCode, string text) { (Status, Body) = (statusCode, text); return Task.CompletedTask; }
+        public Task StartEventStreamAsync(AiEventStreamKind kind) { Status = 200; return Task.CompletedTask; }
+        public Task WriteEventAsync(string? eventName, object payload) { Body += JsonSerializer.Serialize(payload) + "\n"; return Task.CompletedTask; }
+        public Task WriteRawAsync(string text) => Task.CompletedTask;
+    }
+}

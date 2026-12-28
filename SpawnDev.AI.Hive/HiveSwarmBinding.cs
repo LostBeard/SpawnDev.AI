@@ -19,7 +19,7 @@ public readonly record struct HiveSwarmFrame(Guid RequestId, uint FrameSeq, Swar
 /// <item>Serve: registers Request (0x100) and Cancel (0x102); each Request is served by a <see cref="HiveAiServerHost"/> over the router, its
 /// frames go out as Frame (0x101) through <see cref="SwarmSession.SendAsync"/> (Control, or Bulk over <see cref="HiveSwarmWire.BulkThresholdBytes"/>),
 /// a Cancel trips that request's Aborted, and the session closing closes the host.</item>
-/// <item>Connect: a <see cref="HiveAiClient"/> whose requests and cancels go out as 0x100 / 0x102 on Control and whose frames come in from 0x101
+/// <item>Connect: a <see cref="HiveAiClient"/> whose requests and cancels go out as 0x100 / 0x102 on Control (a large request on Bulk, and then the cancels there, too) and whose frames come in from 0x101
 /// (both channels); the session closing fails every in-flight call with <see cref="HiveChannelClosedException"/> carrying Swarm's close reason.</item>
 /// </list>
 /// Create the binding BEFORE <see cref="SwarmSession.Start"/>: Swarm takes registrations and range reservations only before it starts, and
@@ -46,7 +46,7 @@ public readonly record struct HiveSwarmFrame(Guid RequestId, uint FrameSeq, Swar
 public sealed class HiveSwarmBinding
 {
     private int _closed;
-    private long _sentControl, _sentBulk, _received;
+    private long _sentControl, _sentBulk, _received, _bulkRequests;
 
     private HiveSwarmBinding(SwarmSession session, HiveAiServe? serve, bool connect)
     {
@@ -164,7 +164,13 @@ public sealed class HiveSwarmBinding
     private async Task SendRequestAsync(HiveAiRequest request, CancellationToken ct)
     {
         var payload = HiveSwarmWire.EncodeRequest(request);
-        try { await Session.SendAsync(HiveSwarmWire.RequestType, payload, SwarmChannelKind.Control, ct).ConfigureAwait(false); }
+        // The peer would close the session over it, and with that end everybody's requests.
+        if (payload.Length > Session.MaxMessageBytes) throw new NotSupportedException($"the request has {payload.Length / 1048576.0:F0} MB, and one message of the hive holds {Session.MaxMessageBytes >> 20}: "
+            + "make its pictures smaller, or name those that were sent before by their ids");
+        // A request with pictures is large, and nothing small may wait behind it (nor a hive's own messages). The peer takes a request from either channel.
+        var channel = HiveSwarmWire.ChannelFor(payload.Length);
+        if (channel == SwarmChannelKind.Bulk) Interlocked.Increment(ref _bulkRequests);
+        try { await Session.SendAsync(HiveSwarmWire.RequestType, payload, channel, ct).ConfigureAwait(false); }
         catch (InvalidOperationException ex) when (Session.Closed.IsCompleted)
         {
             // Swarm refuses a send on a closed session before its Closed continuation has reached the client: close it here, same reason.
@@ -173,7 +179,15 @@ public sealed class HiveSwarmBinding
         }
     }
 
-    private Task SendCancelAsync(Guid requestId) => Session.SendAsync(HiveSwarmWire.CancelType, HiveSwarmWire.EncodeCancel(requestId), SwarmChannelKind.Control);
+    /// <summary>Requests this side sent on Bulk.</summary>
+    public long RequestsSentBulk => Interlocked.Read(ref _bulkRequests);
+
+    // On Control it can arrive before a large request that is still under way on Bulk, and would then stop nothing: so it follows it there as well. The peer ignores a cancel whose request it does not have.
+    private async Task SendCancelAsync(Guid requestId)
+    {
+        await Session.SendAsync(HiveSwarmWire.CancelType, HiveSwarmWire.EncodeCancel(requestId), SwarmChannelKind.Control).ConfigureAwait(false);
+        if (RequestsSentBulk > 0) await Session.SendAsync(HiveSwarmWire.CancelType, HiveSwarmWire.EncodeCancel(requestId), SwarmChannelKind.Bulk).ConfigureAwait(false);
+    }
 
     private Task OnFrame(SwarmMessage m)
     {

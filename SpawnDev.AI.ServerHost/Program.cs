@@ -154,6 +154,13 @@ if (args.Length > 0 && args[0] == "thinking-test")
     return;
 }
 
+// Gate: `vision-test [cuda|opencl|cpu] [folder]` - pictures in a chat, on every route, with a model and its mmproj file in that folder (VisionChecks.cs).
+if (args.Length > 0 && args[0] == "vision-test")
+{
+    Environment.ExitCode = await VisionChecks.RunAsync(args);
+    return;
+}
+
 // Gate: `split-model-test` - a model in several files is listed, pulled, continued and deleted as one (SplitModelChecks.cs). No network, no GPU. `split-model-test real [cuda|opencl|cpu] [folder]`: the same with a real one, 4.7 GB.
 if (args.Length > 0 && args[0] == "split-model-test")
 {
@@ -295,6 +302,7 @@ Accelerator accelerator =
     // Velocity (SIMD) is the CPU compute backend; the plain CPU device is a debugging backend only.
     ?? SpawnDev.ILGPU.ML.MLContext.CreateCpuAccelerator(context);
 Console.WriteLine($"[SpawnDev.AI] accelerator: {accelerator.Name} ({accelerator.AcceleratorType})");
+new PhotoDecoder(accelerator).Install();
 
 // ── Diagnostic: `probe-hub [modelName]` loads the EXACT HuggingFace GGUF the BROWSER worker uses (via
 // HubModelProvider) and runs the image tool-calling probe, isolating tool-CALLING (does the model emit a

@@ -24,7 +24,7 @@ when the router has that engine: *(tools)* `Tools` (`AiToolRegistry`), *(images)
 | `POST /v1/chat/completions` | OpenAI | SSE stream or buffered; `tool_calls` in the response, in a stream after the text. `stream_options.include_usage` adds a chunk with the token counts. |
 | `POST /v1/completions` | OpenAI | One prompt (put to the model as a question, as Ollama does it), SSE stream or buffered. No `suffix`. |
 | `POST /v1/embeddings` *(embeddings)* | OpenAI | The same, as lists of numbers or `encoding_format: "base64"`. |
-| `POST /v1/responses` | OpenAI Responses | SSE stream or buffered; functions as tools. Nothing is kept: `input` brings the whole conversation. 400 for `previous_response_id`, `conversation`, `background`, a `text.format` other than text, pictures and files. OpenAI's own tools (`web_search`, ...) are left out, and the answer's `tools` name what the model had. |
+| `POST /v1/responses` | OpenAI Responses | SSE stream or buffered; functions as tools. Nothing is kept: `input` brings the whole conversation. 400 for `previous_response_id`, `conversation`, `background`, a `text.format` other than text, and files. OpenAI's own tools (`web_search`, ...) are left out, and the answer's `tools` name what the model had. |
 | `POST /v1/messages` | Anthropic Messages | SSE stream (works with Claude CLI); `tool_use` blocks. |
 | `POST /v1/messages/count_tokens` | Anthropic | Prompt token count, with system prompt and tools. |
 | `POST /v1/images/generations` *(images)* | OpenAI Images | DALL-E-compatible: `prompt`, `model`, `size` (`512x512`, or `auto`), `n` (1 to 4) and `seed`. The answer is always `b64_json`, a PNG. A size the model cannot draw is a 400. |
@@ -55,6 +55,22 @@ stop, pull and rm. What a host decides for such clients (`AllowModelChanges`, `I
 
 A chat without messages, or a generate without a prompt, loads the model; with `keep_alive` 0 it unloads it. Other `keep_alive` values change nothing: a
 model stays in memory until another one needs the room.
+
+## Pictures in a chat
+
+For models that see ([engines.md](engines.md#pictures-in-a-chat)); `/api/show` names their capability `vision`.
+
+| Route | Where the picture stands |
+|---|---|
+| `/api/chat`, `/api/generate` | `images: ["<base64>"]`, in a message or beside the prompt |
+| `/v1/chat/completions` | `{ "type": "image_url", "image_url": { "url": "data:image/png;base64,..." } }` |
+| `/v1/responses` | `{ "type": "input_image", "image_url": "data:image/png;base64,..." }` |
+| `/v1/messages` | `{ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "..." } }`, also in a `tool_result` |
+
+- Each turn brings the whole conversation, so its pictures travel again. A client can send a picture's id in place of its data once the model has seen it: `sha256:` and the SHA-256 of the file in small hexadecimal digits. After the
+  model was unloaded the id is unknown, and the answer is a 400 that names it: send the data then.
+- Addresses (`https://...`) are not fetched: 400.
+- A picture is never left out silently. A model that cannot see, a file that is no picture, or a context too short for it is a 400 that says so. Only the pictures in a tool's result become a note for a model that cannot see.
 
 ## Embeddings
 

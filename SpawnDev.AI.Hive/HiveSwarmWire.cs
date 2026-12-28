@@ -18,9 +18,9 @@ public sealed class HiveWireFormatException(string message) : FormatException(me
 /// strings prefixed with their u32 byte length. No domain tag: these are not signed structures, the envelope's Type names them.
 /// </para>
 /// <list type="table">
-/// <item><term>0x100 Request (Control)</term><description><c>Bytes(RequestId, 16) | String(Method) | String(Path) | Bytes(Body) | Extensions</c></description></item>
+/// <item><term>0x100 Request (Control; Bulk above <see cref="BulkThresholdBytes"/>)</term><description><c>Bytes(RequestId, 16) | String(Method) | String(Path) | Bytes(Body) | Extensions</c></description></item>
 /// <item><term>0x101 Frame (Control; Bulk above <see cref="BulkThresholdBytes"/>)</term><description><c>Bytes(RequestId, 16) | U32(FrameSeq) | Bytes(Frame) | Extensions</c>, Frame = UTF-8 of <see cref="AiWireFrame.ToUtf8"/></description></item>
-/// <item><term>0x102 Cancel (Control)</term><description><c>Bytes(RequestId, 16) | Extensions</c></description></item>
+/// <item><term>0x102 Cancel (Control; also Bulk once a Request went there)</term><description><c>Bytes(RequestId, 16) | Extensions</c></description></item>
 /// <item><term>0x103 Window</term><description>reserved (<see cref="HiveAiWindow"/>), not built, not registered</description></item>
 /// </list>
 /// <para>
