@@ -407,8 +407,13 @@ public sealed class HubModelProvider : IAiModelProvider
         => LoadAsync(name, accelerator, maxSeqLen, enableWebGPUDecodeCapture, null, ct);
 
     /// <inheritdoc />
-    public async Task<LoadedModel> LoadAsync(string name, Accelerator accelerator, int maxSeqLen,
+    public Task<LoadedModel> LoadAsync(string name, Accelerator accelerator, int maxSeqLen,
         bool enableWebGPUDecodeCapture, SpawnDev.ILGPU.ML.Training.LoraAdapterSet? lora, CancellationToken ct = default)
+        => LoadAsync(name, accelerator, maxSeqLen, enableWebGPUDecodeCapture, lora, null, ct);
+
+    /// <inheritdoc />
+    public async Task<LoadedModel> LoadAsync(string name, Accelerator accelerator, int maxSeqLen,
+        bool enableWebGPUDecodeCapture, SpawnDev.ILGPU.ML.Training.LoraAdapterSet? lora, ModelSettings? settings, CancellationToken ct = default)
     {
         var opt = Find(name)
             ?? throw new FileNotFoundException($"Model '{name}' is not in the hub model list.");
@@ -416,7 +421,7 @@ public sealed class HubModelProvider : IAiModelProvider
         LoadingModel = opt.Name;
         try
         {
-            return await LoadCoreAsync(opt, accelerator, maxSeqLen, enableWebGPUDecodeCapture, lora, ct)
+            return await LoadCoreAsync(opt, accelerator, maxSeqLen, enableWebGPUDecodeCapture, lora, settings, ct)
                 .ConfigureAwait(false);
         }
         finally
@@ -429,7 +434,7 @@ public sealed class HubModelProvider : IAiModelProvider
     }
 
     private async Task<LoadedModel> LoadCoreAsync(HubModelOption opt, Accelerator accelerator, int maxSeqLen,
-        bool enableWebGPUDecodeCapture, SpawnDev.ILGPU.ML.Training.LoraAdapterSet? lora, CancellationToken ct)
+        bool enableWebGPUDecodeCapture, SpawnDev.ILGPU.ML.Training.LoraAdapterSet? lora, ModelSettings? settings, CancellationToken ct)
     {
         // ⚠️ REPORTED BEFORE THE AWAIT, not after. Opening the stream is where a cold model spends its
         // download - MEASURED 44.4 s for 1.83 GB - and a stage announced only on the way out would leave
@@ -445,7 +450,8 @@ public sealed class HubModelProvider : IAiModelProvider
             int ctxCap = gguf.ContextLength > 0 ? Math.Min((int)gguf.ContextLength, maxSeqLen) : maxSeqLen;
             // The weights stream JS -> GPU on either engine (no managed copy); the generator owns the stream from here (ownsStream).
             var gen = await GgufGenerator.CreateAsync(accelerator, stream, ctxCap, model: gguf, onProgress: OnLoadProgress,
-                engine: Engine, ownsStream: true, ct: ct, lora: lora, passes: opt.Passes).ConfigureAwait(false);
+                engine: Engine, ownsStream: true, ct: ct, lora: lora, passes: opt.Passes,
+                expertCacheBytes: settings?.ExpertCacheBytes, drafts: settings?.Drafts, kvPrecision: settings?.KvPrecision ?? SpawnDev.ILGPU.ML.Kernels.KVCachePrecision.F16).ConfigureAwait(false);
             gen.EnableWebGPUDecodeCapture = enableWebGPUDecodeCapture;
             Console.WriteLine($"[SpawnDev.AI] {opt.Name}: decoding with {gen.Engine}{(gen.EngineReason.Length > 0 ? " (" + gen.EngineReason + ")" : "")}");
             var can = GgufFiles.With(GgufFiles.Capabilities, gguf);

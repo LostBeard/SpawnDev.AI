@@ -177,10 +177,12 @@ public sealed class LocalModelProvider(Func<IReadOnlyList<LocalModel>> find) : I
     public Task<AiInstalledModel?> InstalledAsync(string name, CancellationToken ct = default)
         => Task.FromResult(Find(name) is { } m ? new AiInstalledModel(m.Digest, m.SizeBytes, m.ModifiedUtc) : null);
 
-    public async Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, CancellationToken ct = default)
+    public Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, CancellationToken ct = default) => EstimateDeviceBytesAsync(name, maxSeqLen, null, ct);
+
+    public async Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, ModelSettings? settings, CancellationToken ct = default)
     {
         if (Find(name) is not { } m) return 0;
-        try { return m.SizeBytes + ModelRegistry.EstimateKvBytes(await GgufFiles.HeaderAsync(m, ct).ConfigureAwait(false), maxSeqLen); }
+        try { return ModelSize.Estimate(await GgufFiles.HeaderAsync(m, ct).ConfigureAwait(false), m.SizeBytes, maxSeqLen, settings); }
         catch (Exception ex) when (ex is not OperationCanceledException) { return m.SizeBytes; }
     }
 
@@ -188,9 +190,12 @@ public sealed class LocalModelProvider(Func<IReadOnlyList<LocalModel>> find) : I
         => LoadAsync(name, accelerator, maxSeqLen, enableWebGPUDecodeCapture, null, ct);
 
     public Task<LoadedModel> LoadAsync(string name, Accelerator accelerator, int maxSeqLen, bool enableWebGPUDecodeCapture, SpawnDev.ILGPU.ML.Training.LoraAdapterSet? lora, CancellationToken ct = default)
+        => LoadAsync(name, accelerator, maxSeqLen, enableWebGPUDecodeCapture, lora, null, ct);
+
+    public Task<LoadedModel> LoadAsync(string name, Accelerator accelerator, int maxSeqLen, bool enableWebGPUDecodeCapture, SpawnDev.ILGPU.ML.Training.LoraAdapterSet? lora, ModelSettings? settings, CancellationToken ct = default)
         => Find(name) is { } m
             ? GgufFiles.LoadAsync(m.Parts, new AiModelInfo(m.Name, m.SizeBytes, "gguf", OllamaCacheModelProvider.QuantOf(m.Name), 0, GgufFiles.Capabilities) { DefaultOptionsJson = m.DefaultOptionsJson },
-                accelerator, maxSeqLen, enableWebGPUDecodeCapture, Engine, lora, ct)
+                accelerator, maxSeqLen, enableWebGPUDecodeCapture, Engine, lora, settings, ct)
             : throw new FileNotFoundException($"The model '{name}' is not on this computer any more.");
 }
 
@@ -231,7 +236,7 @@ internal static class GgufFiles
     /// <param name="info">What is known without the file; family and context length are filled in from its header.</param>
     /// <param name="parts">All files of the model, in order.</param>
     public static async Task<LoadedModel> LoadAsync(IReadOnlyList<string> parts, AiModelInfo info, Accelerator accelerator, int maxSeqLen, bool enableWebGPUDecodeCapture, GgufEngine engine,
-        SpawnDev.ILGPU.ML.Training.LoraAdapterSet? lora, CancellationToken ct)
+        SpawnDev.ILGPU.ML.Training.LoraAdapterSet? lora, ModelSettings? settings, CancellationToken ct)
     {
         // The generator owns this stream on either engine (ownsStream): the session engine reads weights from it on demand.
         var fs = Open(parts);
@@ -241,7 +246,8 @@ internal static class GgufFiles
             gguf = await GGUFParser.ParseHeaderAsync(fs, ct).ConfigureAwait(false);
             tok = SentencePieceTokenizer.FromGGUF(gguf) ?? throw new InvalidOperationException($"'{info.Name}' has no SentencePiece tokenizer metadata.");
             int ctxCap = gguf.ContextLength > 0 ? Math.Min((int)gguf.ContextLength, maxSeqLen) : maxSeqLen;
-            gen = await GgufGenerator.CreateAsync(accelerator, fs, ctxCap, model: gguf, engine: engine, ownsStream: true, ct: ct, lora: lora).ConfigureAwait(false);
+            gen = await GgufGenerator.CreateAsync(accelerator, fs, ctxCap, model: gguf, engine: engine, ownsStream: true, ct: ct, lora: lora,
+                expertCacheBytes: settings?.ExpertCacheBytes, drafts: settings?.Drafts, kvPrecision: settings?.KvPrecision ?? SpawnDev.ILGPU.ML.Kernels.KVCachePrecision.F16).ConfigureAwait(false);
         }
         catch { fs.Dispose(); throw; }
         gen.EnableWebGPUDecodeCapture = enableWebGPUDecodeCapture;

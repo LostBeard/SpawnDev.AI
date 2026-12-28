@@ -54,11 +54,17 @@ public sealed class CombinedModelProvider(params IReadOnlyList<IAiModelProvider>
     public async Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, CancellationToken ct = default)
         => await OfAsync(name, ct).ConfigureAwait(false) is { } p ? await p.EstimateDeviceBytesAsync(name, maxSeqLen, ct).ConfigureAwait(false) : 0;
 
+    public async Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, ModelSettings? settings, CancellationToken ct = default)
+        => await OfAsync(name, ct).ConfigureAwait(false) is { } p ? await p.EstimateDeviceBytesAsync(name, maxSeqLen, settings, ct).ConfigureAwait(false) : 0;
+
     public async Task<LoadedModel> LoadAsync(string name, Accelerator accelerator, int maxSeqLen, bool enableWebGPUDecodeCapture, CancellationToken ct = default)
         => await (await NeedAsync(name, ct).ConfigureAwait(false)).LoadAsync(name, accelerator, maxSeqLen, enableWebGPUDecodeCapture, ct).ConfigureAwait(false);
 
     public async Task<LoadedModel> LoadAsync(string name, Accelerator accelerator, int maxSeqLen, bool enableWebGPUDecodeCapture, SpawnDev.ILGPU.ML.Training.LoraAdapterSet? lora, CancellationToken ct = default)
         => await (await NeedAsync(name, ct).ConfigureAwait(false)).LoadAsync(name, accelerator, maxSeqLen, enableWebGPUDecodeCapture, lora, ct).ConfigureAwait(false);
+
+    public async Task<LoadedModel> LoadAsync(string name, Accelerator accelerator, int maxSeqLen, bool enableWebGPUDecodeCapture, SpawnDev.ILGPU.ML.Training.LoraAdapterSet? lora, ModelSettings? settings, CancellationToken ct = default)
+        => await (await NeedAsync(name, ct).ConfigureAwait(false)).LoadAsync(name, accelerator, maxSeqLen, enableWebGPUDecodeCapture, lora, settings, ct).ConfigureAwait(false);
 
     public bool CanChangeModels => providers.Any(p => p.CanChangeModels);
 

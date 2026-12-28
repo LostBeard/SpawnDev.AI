@@ -56,8 +56,11 @@ public sealed class OllamaCacheModelProvider : IAiModelProvider
     public Task<AiInstalledModel?> InstalledAsync(string name, CancellationToken ct = default)
         => Task.FromResult(_store.Resolve(name) is { } m ? new AiInstalledModel(m.ManifestDigest, m.GgufSize, m.ModifiedUtc) : null);
 
-    /// <summary>The GGUF file's size plus its KV cache at <paramref name="maxSeqLen"/> (<see cref="ModelRegistry.EstimateKvBytes"/>), read from the header; the file size alone when the header is unreadable.</summary>
-    public async Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, CancellationToken ct = default)
+    /// <summary>The GGUF file's size plus its KV cache at <paramref name="maxSeqLen"/> and what else it works with (<see cref="SpawnDev.ILGPU.ML.ModelNeeds"/>), read from the header; the file size alone when the header is unreadable.</summary>
+    public Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, CancellationToken ct = default) => EstimateDeviceBytesAsync(name, maxSeqLen, null, ct);
+
+    /// <inheritdoc />
+    public async Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, ModelSettings? settings, CancellationToken ct = default)
     {
         var m = _store.Resolve(name);
         if (m == null) return 0;
@@ -65,7 +68,7 @@ public sealed class OllamaCacheModelProvider : IAiModelProvider
         {
             await using var hs = File.OpenRead(m.GgufPath);
             var gm = await GGUFParser.ParseHeaderAsync(hs, ct).ConfigureAwait(false);
-            return m.GgufSize + ModelRegistry.EstimateKvBytes(gm, maxSeqLen);
+            return ModelSize.Estimate(gm, m.GgufSize, maxSeqLen, settings);
         }
         catch (Exception ex) when (ex is not OperationCanceledException) { return m.GgufSize; }   // the load reports an unreadable file itself
     }
@@ -102,15 +105,20 @@ public sealed class OllamaCacheModelProvider : IAiModelProvider
         => LoadAsync(name, accelerator, maxSeqLen, enableWebGPUDecodeCapture, null, ct);
 
     /// <inheritdoc />
-    public async Task<LoadedModel> LoadAsync(string name, Accelerator accelerator, int maxSeqLen,
+    public Task<LoadedModel> LoadAsync(string name, Accelerator accelerator, int maxSeqLen,
         bool enableWebGPUDecodeCapture, SpawnDev.ILGPU.ML.Training.LoraAdapterSet? lora, CancellationToken ct = default)
+        => LoadAsync(name, accelerator, maxSeqLen, enableWebGPUDecodeCapture, lora, null, ct);
+
+    /// <inheritdoc />
+    public async Task<LoadedModel> LoadAsync(string name, Accelerator accelerator, int maxSeqLen,
+        bool enableWebGPUDecodeCapture, SpawnDev.ILGPU.ML.Training.LoraAdapterSet? lora, ModelSettings? settings, CancellationToken ct = default)
     {
         var meta = _store.Resolve(name)
             ?? throw new FileNotFoundException($"Model '{name}' is not in the Ollama cache.");
         if (FastInt8Decode is bool int8)
             SpawnDev.ILGPU.ML.Kernels.FusedDequantMatMul.Int8ActGemv = int8;
         return await GgufFiles.LoadAsync([meta.GgufPath], new AiModelInfo(meta.Name, meta.GgufSize, "gguf", QuantOf(meta.Name), 0, Capabilities(meta)), accelerator, maxSeqLen,
-            enableWebGPUDecodeCapture, Engine, lora, ct).ConfigureAwait(false);
+            enableWebGPUDecodeCapture, Engine, lora, settings, ct).ConfigureAwait(false);
     }
 
     private static IReadOnlyList<string> Capabilities(OllamaModel m)

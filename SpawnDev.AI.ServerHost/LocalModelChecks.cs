@@ -164,6 +164,7 @@ static class LocalModelChecks
                 var (hiddenOne, noOne) = (await Tell("POST", path, body(secret)), await Tell("POST", path, body("nobody-has-this")));
                 Check(hiddenOne.Status == noOne.Status && hiddenOne.Body.Replace(secret, "?") == noOne.Body.Replace("nobody-has-this", "?") && hiddenOne.Body.Contains("not found"), $"{path} says the same of it as of an unknown one: {hiddenOne.Status} {hiddenOne.Body.ReplaceLineEndings(" ")}");
             }
+            await SettingsPerModelAsync(accelerator, new LocalModelProvider(() => mine), "my toy", Check);
             await OnlyChatModelsChatAsync(accelerator, new HttpClientModelSource(web, store), web, Check);
             OneClosedThinkBlock(Check);
             // The catalogue of what can be downloaded leaves it out, too.
@@ -299,6 +300,38 @@ static class LocalModelChecks
         Is("a template that closes it without lines", [Word, Open, Close], [Word, Open, Close]);
         Is("an open tag that a message quotes", [Word, Open, Word, Line], [Word, Open, Word, Line, .. block]);
         Is("an earlier answer's block, then the open one", [Word, .. block, Word, Open, Line], [Word, .. block, Word, .. block]);
+    }
+
+    /// <summary>A host chooses how a model is loaded, changes its mind, and can read what came of it.</summary>
+    static async Task SettingsPerModelAsync(Accelerator accelerator, IAiModelProvider provider, string model, Action<bool, string> check)
+    {
+        ModelSettings? wanted = null;
+        await using var registry = new ModelRegistry(provider, accelerator, 256) { ContextLengthFor = _ => 200, SettingsFor = _ => wanted };
+        var engine = new AiChatEngine(registry);
+        async Task<(ModelRunInfo Run, long Bytes, long Load, string Text)> Ask()
+        {
+            var text = (await engine.ChatAsync(new AiChatRequest { Model = model, Messages = [new("user", "Once upon a time")], Options = new() { Temperature = 0, MaxOutputTokens = 12 } })).Text;
+            return (registry.RunInfo(model)!, registry.Loaded().Single().Bytes, registry.LoadGeneration, text);
+        }
+        check(registry.RunInfo(model) == null, "nothing runs before the first request");
+        var first = await Ask(); var again = await Ask();
+        check(first.Run is { ContextLength: 200, Drafts: false, LastDrafts: null } && again.Load == first.Load && registry.RunInfo("nobody") == null, $"without settings: {first.Run}");
+        wanted = new() { ContextLength = 100 };
+        var shorter = await Ask();
+        wanted = new() { ContextLength = 100, KvPrecision = SpawnDev.ILGPU.ML.Kernels.KVCachePrecision.F32 };
+        var exact = await Ask(); var same = await Ask();
+        check(shorter.Run.ContextLength == 100 && shorter.Load > first.Load && shorter.Bytes < first.Bytes && shorter.Text == first.Text, $"a shorter context: loaded again, {first.Bytes:N0} -> {shorter.Bytes:N0} bytes");
+        check(exact.Load > shorter.Load && same.Load == exact.Load && (exact.Run.KvPrecision == null || exact.Run.KvPrecision == wanted.KvPrecision && exact.Bytes > shorter.Bytes), $"32 bits: {exact.Run}, {exact.Bytes:N0} bytes, and the same settings load nothing");
+        wanted = new() { ContextLength = 100, ExpertCacheBytes = 1 << 20, Drafts = true };
+        var nothing = await Ask();
+        check(nothing.Run is { ContextLength: 100, Drafts: false } && nothing.Text == first.Text, $"settings a model has no use for change nothing: {nothing.Run}");
+        // The estimate before a first load, against what the model holds then
+        foreach (var settings in new ModelSettings?[] { null, new() { KvPrecision = SpawnDev.ILGPU.ML.Kernels.KVCachePrecision.F32 } })
+        {
+            long estimate = await provider.EstimateDeviceBytesAsync(model, 100, settings);
+            long held = settings == null ? shorter.Bytes : exact.Bytes;
+            check(estimate > 0.7 * held && estimate < 1.6 * held, $"the estimate for {settings?.KvPrecision?.ToString() ?? "the defaults"}: {estimate:N0} bytes, it holds {held:N0}");
+        }
     }
 
     /// <summary>Every model this library brings that is no chat model: on no list to be asked, and a question for it is refused before the loaded model has to go.</summary>

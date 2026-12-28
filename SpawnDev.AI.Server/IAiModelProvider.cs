@@ -41,13 +41,26 @@ public interface IAiModelProvider
             : throw new NotSupportedException($"{GetType().Name} does not load LoRA adapters.");
 
     /// <summary>
+    /// Load a model the way the host wants it (<see cref="ModelRegistry.SettingsFor"/>). <paramref name="maxSeqLen"/> is what counts for the context, not the length in <paramref name="settings"/>.
+    /// The default implementation knows only the defaults; the built-in providers implement it.
+    /// </summary>
+    Task<LoadedModel> LoadAsync(string name, Accelerator accelerator, int maxSeqLen, bool enableWebGPUDecodeCapture,
+        SpawnDev.ILGPU.ML.Training.LoraAdapterSet? lora, ModelSettings? settings, CancellationToken ct = default)
+        => settings is null or { KvPrecision: null, ExpertCacheBytes: null, Drafts: null }
+            ? LoadAsync(name, accelerator, maxSeqLen, enableWebGPUDecodeCapture, lora, ct)
+            : throw new NotSupportedException($"{GetType().Name} does not take settings for a model.");
+
+    /// <summary>
     /// What a load of <paramref name="name"/> at <paramref name="maxSeqLen"/> is expected to hold on the device, for <see cref="SpawnDev.ILGPU.ML.ModelResidency"/>
     /// to make room before the model's FIRST load (after it, the model's measured <see cref="LoadedModel.DeviceBytes"/> is used). 0 = unknown. The default is
-    /// the size <see cref="ShowAsync"/> reports (the GGUF file, or a hub model's configured size); <see cref="OllamaCacheModelProvider"/> adds the KV cache
-    /// from the GGUF header (<see cref="ModelRegistry.EstimateKvBytes"/>).
+    /// the size <see cref="ShowAsync"/> reports (the GGUF file, or a hub model's configured size); <see cref="OllamaCacheModelProvider"/> and <see cref="LocalModelProvider"/>
+    /// read the header (<see cref="SpawnDev.ILGPU.ML.ModelNeeds"/>).
     /// </summary>
     async Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, CancellationToken ct = default)
         => (await ShowAsync(name, ct).ConfigureAwait(false))?.SizeBytes ?? 0;
+
+    /// <summary>The same for a load with <paramref name="settings"/>. The default does not know them.</summary>
+    Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, ModelSettings? settings, CancellationToken ct = default) => EstimateDeviceBytesAsync(name, maxSeqLen, ct);
 
     /// <summary>
     /// The models this provider can load now WITHOUT a download, by canonical name (exactly what <see cref="ResolveAsync"/> returns for them, which is what

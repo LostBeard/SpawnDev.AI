@@ -1,0 +1,54 @@
+using SpawnDev.ILGPU.ML.GGUF;
+using SpawnDev.ILGPU.ML.Kernels;
+using SpawnDev.ILGPU.ML.Pipelines;
+
+namespace SpawnDev.AI.Server;
+
+/// <summary>
+/// How a host wants a chat model loaded (<see cref="ModelRegistry.SettingsFor"/>). Everything that is null is automatic. None of it is a condition: a setting that a model or the engine it runs on
+/// does not have changes nothing, and <see cref="ModelRunInfo"/> says what a loaded model really runs with.
+/// </summary>
+public sealed record ModelSettings
+{
+    /// <summary>Prompt and answer together, in tokens. The whole store for them is made at the load. The model's own limit still caps it. Null: the registry's length.</summary>
+    public int? ContextLength { get; init; }
+
+    /// <summary>What the store of keys and values holds: 16 bits a value, or 32 at twice the memory. Null: <see cref="KVCachePrecision.F16"/>. The batch decoder has a store of its own and ignores it.</summary>
+    public KVCachePrecision? KvPrecision { get; init; }
+
+    /// <summary>For a mixture of experts: device memory for its experts. The ones that are not there are read while the model answers. Null: as much as there is room for.</summary>
+    public long? ExpertCacheBytes { get; init; }
+
+    /// <summary>Whether a model that can draft its own next tokens (Qwen4's MTP block) does so. Null: where that changes nothing but the speed.</summary>
+    public bool? Drafts { get; init; }
+}
+
+/// <summary>What a loaded chat model runs with: what became of its <see cref="ModelSettings"/>.</summary>
+/// <param name="Engine">The decoder that <see cref="GgufGenerator.CreateAsync"/> chose.</param>
+/// <param name="ContextLength">Tokens of prompt and answer together.</param>
+/// <param name="KvPrecision">What the store of keys and values holds. Null with the batch decoder, which has a store of its own.</param>
+/// <param name="Drafts">Whether the model drafts its next tokens.</param>
+/// <param name="LastDrafts">The last answer's steps with drafts, the tokens that were drafted for them, and how many of those were right. Null when it was written one token at a time.</param>
+public sealed record ModelRunInfo(GgufEngine Engine, int ContextLength, KVCachePrecision? KvPrecision, bool Drafts, (int Steps, int Drafted, int Right)? LastDrafts)
+{
+    internal static ModelRunInfo Of(LoadedModel model) => new(model.Generator.Engine, model.ContextLength, model.Generator.KvPrecision,
+        model.Session?.HasMtp == true && model.Generator.UseDrafts, model.Generator.LastDrafts);
+}
+
+internal static class ModelSize
+{
+    /// <summary>
+    /// What a model is expected to hold on the device, from its complete header: its weights and what it works with (<see cref="SpawnDev.ILGPU.ML.ModelNeeds"/>). Of a mixture of experts with a limit for
+    /// them only that much. For a model that is not built here, its file and its keys and values: the load says what is wrong with it.
+    /// </summary>
+    public static long Estimate(GGUFModel header, long fileBytes, int maxSeqLen, ModelSettings? settings)
+    {
+        int length = header.ContextLength > 0 ? (int)Math.Min(header.ContextLength, maxSeqLen) : maxSeqLen;
+        try
+        {
+            var needs = SpawnDev.ILGPU.ML.ModelNeeds.Of(header, fileBytes, length, settings?.KvPrecision ?? KVCachePrecision.F16, settings?.Drafts == true);
+            return settings?.ExpertCacheBytes is long limit && needs.CanRunInPart ? Math.Clamp(needs.DeviceBytes - needs.ExpertBytes + limit, needs.LeastDeviceBytes, needs.DeviceBytes) : needs.DeviceBytes;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return fileBytes + ModelRegistry.EstimateKvBytes(header, maxSeqLen); }
+    }
+}

@@ -28,6 +28,8 @@ public sealed class LoadedModel : IDisposable, IDeviceSized
     public string? AdapterLabel { get; internal set; }
     /// <summary>Tokens of prompt and answer together that it runs with: the registry's limit, or the model's own when that is smaller. 0 = not loaded by a registry.</summary>
     public int ContextLength { get; internal set; }
+    /// <summary>What the registry loaded it with (<see cref="ModelRegistry.SettingsFor"/>, the context length filled in).</summary>
+    internal ModelSettings Settings { get; set; } = new();
 
     /// <summary>A LoRA runtime swapped onto the resident batch decoder by the registry (the generator owns the one it was created with).</summary>
     internal LoraRuntime? SwappedLora { get; set; }
@@ -80,7 +82,7 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     private int _waiting;                             // callers waiting on _gate (the queue depth)
     private string? _slotKey;                         // OnDemand: the key of the one chat model; under _gate
     private long _loadGeneration;
-    private readonly Dictionary<string, (AiModelInfo? Info, int ContextLength)> _loadedInfo = new(StringComparer.Ordinal);   // what each key's last load read from the model file, and the length it runs with; lock(_loadedInfo)
+    private readonly Dictionary<string, (AiModelInfo? Info, int ContextLength, ModelRunInfo? Run, ModelSettings? Settings, long Bytes)> _loadedInfo = new(StringComparer.Ordinal);   // what each key's last load read from the model file, and what it runs with; lock(_loadedInfo)
     private readonly Dictionary<string, int> _waitingByKey = new(StringComparer.Ordinal);   // the same callers per model key; lock(_waitingByKey)
     // LoRA adapter per canonical model name: applied at every OnDemand load of that model and on the resident one when set. Dir = the PEFT
     // directory's full path when it was set from one (SetAdapterAsync(string, string?)), so a request's `adapter` field can name it by path.
@@ -108,11 +110,31 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     /// <summary>
     /// The context length a model is loaded with (prompt and answer together, in tokens), by its canonical name. The whole cache is allocated at the load, so this is
     /// how a host gives each model as much as its chip has room for (<see cref="EstimateKvBytes"/> says what it costs). A model's own limit still caps it. 0, or no
-    /// function: the constructor's length. It has to answer the same for a model as long as this registry lives: a model's size is measured once and remembered.
+    /// function: the constructor's length. <see cref="SettingsFor"/> goes first. The answer may change: see there.
     /// </summary>
     public Func<string, int>? ContextLengthFor { get; init; }
 
-    private int MaxSeqLenOf(string canonical) => ContextLengthFor?.Invoke(canonical) is int length and > 0 ? length : _maxSeqLen;
+    /// <summary>
+    /// How a model is loaded, by its canonical name: its context length, the precision of its keys and values, memory for experts, drafts. Null, or no function: all of it automatic. Asked before every
+    /// request. When the answer is another one than the model in memory was loaded with, that model is loaded again for the next request, and a memory size that was measured with the old settings no
+    /// longer counts. In Managed mode a model keeps what it was loaded with until it is loaded again. What became of them: <see cref="RunInfo"/>.
+    /// </summary>
+    public Func<string, ModelSettings?>? SettingsFor { get; init; }
+
+    // With the context length filled in, so that two of them are equal when nothing about the load is different.
+    private ModelSettings SettingsOf(string canonical)
+    {
+        var settings = SettingsFor?.Invoke(canonical) ?? new();
+        return settings with { ContextLength = settings.ContextLength is int own and > 0 ? own : ContextLengthFor?.Invoke(canonical) is int length and > 0 ? length : _maxSeqLen };
+    }
+
+    /// <summary>What a model in memory runs with, as it was after its load or after its latest answer. Null when it is not in memory.</summary>
+    /// <param name="id">As <see cref="Loaded"/> names it.</param>
+    public ModelRunInfo? RunInfo(string id)
+    {
+        if (!_residency.Resident.Any(r => r.Key == KeyPrefix + id)) return null;
+        lock (_loadedInfo) return _loadedInfo.GetValueOrDefault(KeyPrefix + id).Run;
+    }
 
     /// <summary>The model provider backing this registry (listing / metadata endpoints).</summary>
     public IAiModelProvider Provider => _provider;
@@ -158,6 +180,7 @@ public sealed partial class ModelRegistry : IAsyncDisposable
         public async ValueTask DisposeAsync()
         {
             if (Interlocked.Exchange(ref _released, 1) != 0) return;
+            _owner.NoteRun(_lease.Key, _lease.Model);
             try { await _lease.DisposeAsync().ConfigureAwait(false); }
             finally { _owner._gate.Release(); _owner.EndRequest(); }
         }
@@ -206,6 +229,13 @@ public sealed partial class ModelRegistry : IAsyncDisposable
                 if (adapter != null) CheckOnDemandAdapter(modelName, canonical, adapter);
                 // The resident model: a lease, nothing else (no size estimate, no load).
                 var lease = _residency.TryAcquireResident<LoadedModel>(key, key);
+                if (lease != null && lease.Model.Settings != SettingsOf(canonical))
+                {
+                    // The host wants it otherwise now
+                    await lease.DisposeAsync().ConfigureAwait(false);
+                    lease = null;
+                    await _residency.ReleaseAsync(key).ConfigureAwait(false);
+                }
                 if (lease == null)
                 {
                     // A swap: the one resident model goes before the next one loads (nothing else holds a lease on it: leases are taken under the gate).
@@ -241,22 +271,30 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     // The loader delegate ModelResidency runs (once per key; a failure leaves nothing behind). A load starts the key's telemetry over.
     private async Task<LoadedModel> LoadModelAsync(string key, string canonical, LoraAdapterSet? adapter, string? label, CancellationToken ct)
     {
-        int maxSeqLen = MaxSeqLenOf(canonical);
-        var model = await _provider.LoadAsync(canonical, _accelerator, maxSeqLen, EnableWebGPUDecodeCapture, adapter, ct).ConfigureAwait(false);
+        var settings = SettingsOf(canonical);
+        int maxSeqLen = settings.ContextLength!.Value;
+        var model = await _provider.LoadAsync(canonical, _accelerator, maxSeqLen, EnableWebGPUDecodeCapture, adapter, settings, ct).ConfigureAwait(false);
+        model.Settings = settings;
         model.AdapterLabel = adapter != null ? label : null;
         model.ContextLength = model.Info is { ContextLength: > 0 } info ? (int)Math.Min(info.ContextLength, maxSeqLen) : maxSeqLen;
-        lock (_loadedInfo) _loadedInfo[key] = (model.Info, model.ContextLength);
+        lock (_loadedInfo) _loadedInfo[key] = (model.Info, model.ContextLength, ModelRunInfo.Of(model), settings, model.DeviceBytes);
         ResetTelemetry(key);
         Interlocked.Increment(ref _loadGeneration);
         return model;
     }
 
-    // What a load of `key` is expected to hold, for ModelResidency to make room: 0 (= the size it measured, IDeviceSized, the last time this key loaded)
-    // when known, else the provider's estimate (GGUF file size + KV cache at the max sequence length).
+    // After an answer: its drafts are the news, and a model can have grown.
+    private void NoteRun(string key, LoadedModel model)
+    {
+        lock (_loadedInfo)
+            if (_loadedInfo.TryGetValue(key, out var known)) _loadedInfo[key] = (known.Info, known.ContextLength, ModelRunInfo.Of(model), known.Settings, Math.Max(known.Bytes, model.DeviceBytes));
+    }
+
+    // What a load of `key` is expected to hold, for ModelResidency to make room: what it held the last time with the same settings when known, else the provider's estimate.
     private async Task<long> ExpectedBytesAsync(string key, string canonical, CancellationToken ct)
     {
         var (bytes, source) = await LoadSizeAsync(key, canonical, ct).ConfigureAwait(false);
-        return source == AiHiveFitBytesSource.Estimate ? bytes : 0;
+        return source is AiHiveFitBytesSource.Estimate or AiHiveFitBytesSource.Measured ? bytes : 0;
     }
 
     // The bytes a load of `key` makes room for, and where the number comes from (CanFitAsync reports both): the residency's measured size of the key
@@ -265,8 +303,13 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     private async Task<(long Bytes, AiHiveFitBytesSource Source)> LoadSizeAsync(string key, string canonical, CancellationToken ct)
     {
         var known = _residency.KnownSizes;
-        if (known.TryGetValue(key, out long measured) && measured > 0) return (measured, AiHiveFitBytesSource.Measured);
-        long estimate = await _provider.EstimateDeviceBytesAsync(canonical, MaxSeqLenOf(canonical), ct).ConfigureAwait(false);
+        var settings = SettingsOf(canonical);
+        ModelSettings? before; long held;
+        lock (_loadedInfo) { var last = _loadedInfo.GetValueOrDefault(key); (before, held) = (last.Settings, last.Bytes); }
+        // The residency keeps the largest size a key ever had, with whatever settings. (Without a load by this registry it is from an earlier session, whose settings nobody knows.)
+        if (before == settings && held > 0) return (held, AiHiveFitBytesSource.Measured);
+        if (before == null && known.TryGetValue(key, out long measured) && measured > 0) return (measured, AiHiveFitBytesSource.Measured);
+        long estimate = await _provider.EstimateDeviceBytesAsync(canonical, settings.ContextLength!.Value, settings, ct).ConfigureAwait(false);
         if (estimate > 0) return (estimate, AiHiveFitBytesSource.Estimate);
         if (_residency.UnknownSizeBytes is long unknown) return (unknown, AiHiveFitBytesSource.UnknownSizeBytes);
         long largest = known.Count > 0 ? known.Values.Max() : 0;
@@ -485,7 +528,7 @@ public sealed partial class ModelRegistry : IAsyncDisposable
         foreach (var r in _residency.Resident)
         {
             if (!r.Key.StartsWith(KeyPrefix, StringComparison.Ordinal)) continue;
-            (AiModelInfo? Info, int ContextLength) known;
+            (AiModelInfo? Info, int ContextLength, ModelRunInfo?, ModelSettings?, long) known;
             lock (_loadedInfo) known = _loadedInfo.GetValueOrDefault(r.Key);
             loaded.Add((r.Key[KeyPrefix.Length..], r.Bytes, known.Info, known.ContextLength));
         }
