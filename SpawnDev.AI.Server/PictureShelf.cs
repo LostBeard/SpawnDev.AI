@@ -67,7 +67,7 @@ internal sealed class PictureShelf : IDisposable
         if (OperatingSystem.IsBrowser() && PictureDecoder.Other == null && format is not ("TIFF" or "PNM")) return await EncodeInBrowserAsync(file, format, eye).ConfigureAwait(false);
         DecodedPicture? picture;
         try { picture = await PictureDecoder.DecodeAsync(file).ConfigureAwait(false); }
-        catch (NotSupportedException ex) { throw new AiPictureException($"this server reads no {format} files: {ex.Message}"); }
+        catch (NotSupportedException ex) { throw new AiPictureException($"this server cannot read a {format} file of the chat: {ex.Message}"); }
         if (picture == null) throw new AiPictureException($"a picture of the chat is a damaged {format} file");
         return await eye.EncodeAsync(MemoryMarshal.Cast<byte, int>(picture.Rgba).ToArray(), picture.Width, picture.Height).ConfigureAwait(false);     // (red is the low byte in both)
     }

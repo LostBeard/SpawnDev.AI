@@ -296,7 +296,7 @@ internal static class OllamaClientChecks
         {
             (new { model = Toy, input = "a", previous_response_id = "resp_1" }, "keeps no conversations"), (new { model = Toy, input = "a", background = true }, "background"), (new { model = Toy }, "'input' is required"),
             (new { model = Toy, input = "a", text = new { format = new { type = "json_schema" } } }, "json_schema"), (new { model = Toy, input = new[] { new { type = "item_reference", id = "x" } } }, "item_reference"),
-            (new { model = Toy, stream = true, input = new[] { new { role = "user", content = new[] { new { type = "input_image", image_url = "data:," } } } } }, "cannot see pictures"),
+            (new { model = Toy, stream = true, input = new[] { new { role = "user", content = new[] { new { type = "input_image", image_url = "data:image/png;base64,aGVsbG8=" } } } } }, "cannot see pictures"),
         })
         {
             var no = await Ask("POST", "/v1/responses", wrong);

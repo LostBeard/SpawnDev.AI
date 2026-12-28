@@ -1,4 +1,5 @@
 using ILGPU.Runtime;
+using SpawnDev.Codecs;
 using SpawnDev.Codecs.Images;
 using SpawnDev.Codecs.Images.Jpeg;
 using SpawnDev.Codecs.Images.WebP;
@@ -17,7 +18,7 @@ sealed class PhotoDecoder(Accelerator accelerator) : IDisposable
     /// <summary>Has SpawnDev.ILGPU.ML ask it for the files that it does not read itself.</summary>
     public void Install() => PictureDecoder.Other = DecodeAsync;
 
-    /// <summary>Null for other files and damaged ones.</summary>
+    /// <summary>Null for other files and damaged ones. Throws a <see cref="NotSupportedException"/> for a picture of more than 268 million pixels.</summary>
     public async Task<DecodedPicture?> DecodeAsync(byte[] file)
     {
         var format = PictureDecoder.FormatOf(file);
@@ -31,6 +32,7 @@ sealed class PhotoDecoder(Accelerator accelerator) : IDisposable
             return new DecodedPicture(picture.Info.Width, picture.Info.Height, picture.Pixels);
         }
         catch (ImageDecodeException) { return null; }
+        catch (DecodeLimitException ex) { throw new NotSupportedException(ex.Message, ex); }     // thrown before memory is taken for it
         finally { _one.Release(); }
     }
 

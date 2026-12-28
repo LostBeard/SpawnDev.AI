@@ -2,7 +2,10 @@ using System.Text.Json;
 using ILGPU.Runtime;
 using SpawnDev.AI;
 using SpawnDev.AI.Server;
+using SpawnDev.Codecs.Images.Jpeg;
+using SpawnDev.Codecs.Images.WebP;
 using SpawnDev.ILGPU.ML;
+using SpawnDev.ILGPU.ML.Preprocessing;
 
 /// <summary>
 /// Pictures in a chat, with a real model that sees: `vision-test [cuda|opencl|cpu] [folder]`, a folder with a model and its mmproj file. Without a folder only what needs no model. The pictures are drawn here: a circle in a
@@ -21,8 +24,6 @@ static class VisionChecks
         string id = AiChatPicture.IdOf(red);
         Check(AiChatPicture.FromFile(red).Id == id && AiChatPicture.IsId(id) && AiChatPicture.IdOf(blue) != id && !AiChatPicture.IsId(Convert.ToBase64String(red)) && !AiChatPicture.IsId(id[..^1]) && !AiChatPicture.IsId(id[..^1] + "g")
             && AiChatPicture.FromId(id.ToUpperInvariant().Replace("SHA256", "sha256")).Id == id, $"a picture's id is that of its file: {id}");
-        if (args.ElementAtOrDefault(2) is not { } folder) { Console.WriteLine($"RESULT: {failures} failed (no folder with a model was given)"); return failures; }
-
         using var context = MLContext.Create().ToContext();
         using var accelerator = args.ElementAtOrDefault(1) switch
         {
@@ -30,6 +31,22 @@ static class VisionChecks
             "opencl" => context.Devices.First(d => d.AcceleratorType == AcceleratorType.OpenCL).CreateAccelerator(context),
             _ => MLContext.CreateCpuAccelerator(context),
         };
+
+        // Photos: turned as the camera was held, and damaged ones are told from good ones
+        using var photos = new PhotoDecoder(accelerator);
+        photos.Install();
+        var pixels = PictureDecoder.Decode(red)!.Rgba;
+        using var toJpeg = new JpegEncoderGpu(accelerator);
+        using var toWebP = new WebPLosslessEncoderGpu(accelerator);
+        const int High = 96;     // of the upper part of the picture, so that a turn shows in the size
+        byte[] jpeg = await toJpeg.EncodeAsync(pixels, Side, Side, new JpegEncodeOptions { Quality = 90 }), lying = await toJpeg.EncodeAsync(pixels.AsMemory(0, Side * High * 4), Side, High, new JpegEncodeOptions { Quality = 90, ExifOrientation = 6 }),
+            webp = await toWebP.EncodeAsync(pixels, Side, Side, new WebPEncodeOptions());
+        var (straight, turned, exact) = (await PictureDecoder.DecodeAsync(jpeg), await PictureDecoder.DecodeAsync(lying), await PictureDecoder.DecodeAsync(webp));
+        Check(straight is { Width: Side, Height: Side } && straight.Rgba.Zip(pixels).All(p => Math.Abs(p.First - p.Second) < 60) && exact is { Width: Side, Height: Side } && exact.Rgba.AsSpan().SequenceEqual(pixels), "JPEG and WebP are read");
+        Check(turned is { Width: High, Height: Side }, $"a photo taken with the camera on its side is turned: {turned?.Width} x {turned?.Height}");
+        Check(await PictureDecoder.DecodeAsync(jpeg[..200]) == null, "a damaged photo is no picture");
+
+        if (args.ElementAtOrDefault(2) is not { } folder) { Console.WriteLine($"RESULT: {failures} failed (no folder with a model was given)"); return failures; }
         var found = LocalModels.FindFolder(folder).Where(m => m.VisionFiles.Count > 0).ToList();
         Check(found.Count > 0, $"models with a file that sees in {folder}: {string.Join(", ", found.Select(m => $"{m.Name} ({string.Join(", ", m.VisionFiles.Select(Path.GetFileName))})"))}");
         if (found.Count == 0) return failures;
@@ -78,6 +95,12 @@ static class VisionChecks
         {
             var answer = await Say(Show(red, Which), new("assistant", said), Show(blue, "And in this one? Answer with one word."), new("assistant", second), new("user", question));
             Check(Is(answer, colour), $"{question} {answer}");
+        }
+
+        foreach (var (what, photo) in new[] { ("JPEG", jpeg), ("WebP", webp) })
+        {
+            var answer = await Say(Show(photo, Which));
+            Check(Is(answer, "red") && Seen().Contains("1 of them new"), $"a red circle as {what}: {answer}");
         }
 
         // By its id

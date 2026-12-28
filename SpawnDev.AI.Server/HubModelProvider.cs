@@ -423,9 +423,14 @@ public sealed class HubModelProvider : IAiModelProvider
     /// <inheritdoc />
     public Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, CancellationToken ct = default) => EstimateDeviceBytesAsync(name, maxSeqLen, null, ct);
 
-    /// <summary>The files' size: the header is not read for it, since the file may not be here.</summary>
-    public Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, ModelSettings? settings, CancellationToken ct = default)
-        => Task.FromResult(Find(name) is { } opt ? opt.ApproxSizeBytes + (settings?.Pictures != false ? opt.VisionBytes : 0) : 0);
+    /// <summary>The files' size: the header is not read for it, since the file may not be here. That of the part that sees counts when the load would take it.</summary>
+    public async Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, ModelSettings? settings, CancellationToken ct = default)
+    {
+        if (Find(name) is not { } opt) return 0;
+        bool sees = opt.VisionFile is { } eye && settings?.Pictures != false
+            && (settings?.Pictures == true || _source is not ICachingModelSource caching || await IsHereAsync(caching.CacheKey(opt.Repo, eye), caching, ct).ConfigureAwait(false));
+        return opt.ApproxSizeBytes + (sees ? opt.VisionBytes : 0);
+    }
 
     private static List<string> KeysOf(HubModelOption opt, ICachingModelSource caching) => [.. opt.Others.Select(f => caching.CacheKey(f.Repo, f.File)), StoreKey(opt, caching)];
 
