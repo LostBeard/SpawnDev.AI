@@ -30,7 +30,7 @@ internal static class LoraChecks
         List<Line> Read(string file) => File.ReadAllLines(Path.Combine(dir, file)).Where(l => l.Trim().Length > 0)
             .Select(l => JsonSerializer.Deserialize<Line>(l)!).ToList();
         var batchRef = Read("generation_eval.jsonl");             // Auto = BatchDecoder on CUDA
-        var sessionRef = Read("generation_eval.generator.jsonl"); // the session engine
+        var sessionRef = Read("generation_eval.generator.f16.jsonl"); // the session engine, whose K/V store holds fp16 since ML 5.8.87 (these ids are also those with an fp32 store)
 
         using var context = MLContext.Create().ToContext();
         using var acc = which switch
