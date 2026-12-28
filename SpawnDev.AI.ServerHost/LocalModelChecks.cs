@@ -164,6 +164,7 @@ static class LocalModelChecks
                 Check(hiddenOne.Status == noOne.Status && hiddenOne.Body.Replace(secret, "?") == noOne.Body.Replace("nobody-has-this", "?") && hiddenOne.Body.Contains("not found"), $"{path} says the same of it as of an unknown one: {hiddenOne.Status} {hiddenOne.Body.ReplaceLineEndings(" ")}");
             }
             await OnlyChatModelsChatAsync(accelerator, new HttpClientModelSource(web, store), web, Check);
+            OneClosedThinkBlock(Check);
             // The catalogue of what can be downloaded leaves it out, too.
             foreach (var (hide, offeredHere) in new[] { (true, false), (false, true) })
             {
@@ -279,6 +280,26 @@ static class LocalModelChecks
         File.Delete(modelfile);
     }
 
+    /// <summary>With the reasoning off, a prompt ends in one empty think block, whatever the model's template wrote.</summary>
+    static void OneClosedThinkBlock(Action<bool, string> check)
+    {
+        const int Word = 0, Open = 1, Close = 2, Line = 3, Lines = 4;
+        var tokens = new SpawnDev.ILGPU.ML.Preprocessing.SentencePieceTokenizer(["x", "<think>", "</think>", "\u010A", "\u010A\u010A"], new float[5], [1, 4, 4, 1, 1], byteLevelBpe: true, merges: ["\u010A \u010A"]);
+        void Is(string what, int[] prompt, params int[] expected)
+        {
+            var got = AiChatEngine.WithThinkingSuppressed(prompt, tokens, out var how);
+            check(got.SequenceEqual(expected), $"{what}: {string.Join(" ", got)} ({how})");
+        }
+        int[] block = [Open, Lines, Close, Lines];
+        Is("a template that writes no think block", [Word, Line], [Word, Line, .. block]);
+        Is("a template that opens it", [Word, Open], [Word, .. block]);
+        Is("a template that opens it, and a line", [Word, Open, Line], [Word, .. block]);
+        Is("a template that closes it", [Word, .. block], [Word, .. block]);
+        Is("a template that closes it without lines", [Word, Open, Close], [Word, Open, Close]);
+        Is("an open tag that a message quotes", [Word, Open, Word, Line], [Word, Open, Word, Line, .. block]);
+        Is("an earlier answer's block, then the open one", [Word, .. block, Word, Open, Line], [Word, .. block, Word, .. block]);
+    }
+
     /// <summary>Every model this library brings that is no chat model: on no list to be asked, and a question for it is refused before the loaded model has to go.</summary>
     static async Task OnlyChatModelsChatAsync(Accelerator accelerator, HttpClientModelSource source, HttpClient web, Action<bool, string> check)
     {
@@ -288,8 +309,8 @@ static class LocalModelChecks
             .Concat(t.GetFields(Statics).Where(f => f.FieldType == typeof(HubModelOption)).Select(f => (HubModelOption)f.GetValue(null)!))).ToList();
         check(makers.Count >= 8 && makers.Contains(AiMeshEngine.Trellis2) && makers.Contains(AiVideoEngine.LtxVideo), $"models that are for something else: {string.Join(", ", makers.Select(m => m.Name))}");
         var looped = new HubModelOption("looped", "ggml-org/models", "tinyllamas/stories260K.gguf", 1_185_376) { Passes = 2 };
-        var provider = new HubModelProvider(source, web, [new(Toy, "ggml-org/models", "tinyllamas/stories260K.gguf", 1_185_376), looped, .. makers]);
-        try { using var wrong = await provider.LoadAsync("looped", accelerator, 256, false); check(false, "a number of passes for a model without loops"); }
+        var provider = new HubModelProvider(source, web, [new(Toy, "ggml-org/models", "tinyllamas/stories260K.gguf", 1_185_376), .. makers]);
+        try { using var wrong = await new HubModelProvider(source, web, [looped]).LoadAsync("looped", accelerator, 256, false); check(false, "a number of passes for a model without loops"); }
         catch (NotSupportedException ex) { check(ex.Message.Contains("passes"), $"a number of passes for a model without loops: {ex.Message}"); }
         using (var file = await provider.OpenAsync(Toy))
         {

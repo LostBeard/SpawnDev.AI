@@ -747,6 +747,12 @@ public sealed class AiChatEngine : IAiChatService
 
         // The template writes "<think>\n\n</think>\n\n"; the newlines are ordinary text.
         var gap = tokenizer.Encode("\n\n");
+        // A template without a switch that always opens the block (DeepSeek R1, QwQ): that one is closed, a second one would stand inside it.
+        if (lastOpen > Array.LastIndexOf(promptIds, close) && string.IsNullOrWhiteSpace(tokenizer.Decode(promptIds[(lastOpen + 1)..])))
+        {
+            how = "thinking suppressed: closed the think block that the chat template opens";
+            return [.. promptIds[..(lastOpen + 1)], .. gap, close, .. gap];
+        }
         var result = new List<int>(promptIds.Length + 2 + gap.Length * 2);
         result.AddRange(promptIds);
         result.Add(open);
