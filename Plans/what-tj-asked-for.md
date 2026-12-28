@@ -1,0 +1,15 @@
+# What TJ asked for: SpawnDev.AI
+
+TJ's own wishes, with date and state. Read it at the start of a session, add a new wish the same day, go through it before each release.
+Collected on 2026-12-28 from `todo.md`, from TJ's messages to Data since 2026-11-27, and from what Worf passed on. Older wishes may be missing: add them when they turn up.
+
+| Date | Wish | State |
+|---|---|---|
+| before 11-27 (`todo.md`) | Hands-free voice chat: speech to text, text to speech | Built: endpointer, recogniser and voices are in the worker and the demo |
+| before 11-27 (`todo.md`) | Animated avatar, face, characters | **Open.** The demo has the Reachy Mini as an animated avatar; no face and no characters |
+| 12-21 | Check that we support RAG at some point (said to Tuvok, about ML) | **Open.** Embeddings are served (`/api/embed`, `/v1/embeddings`); storing and finding documents is not there |
+| 12-21 | Qwen 4 35B-A3B from our own library, as well as in Unsloth: 23 tokens a second, 256K context, 12 GB card | Runs on the desktop through ML. Settings for it come with 1.8.0 |
+| 12-25 | Models with a non-commercial licence are fine, also as the default | holds |
+| 12-28 (through Worf) | BrainSpawn: the user chooses context, precision, memory for experts and drafts | On the desktop in 1.8.0-local.1. For the browser written, not run in one yet |
+| 12-28 (through Worf) | Qwen 4 in BrainSpawn's page | **Open.** The worker measures the memory of the device for it now; to be tried in a browser |
+| 12-28 (through Worf) | An estimate of memory may warn, never forbid or shorten | On the desktop so. The browser's fixed 6.3 GB is only a start value in 1.8.0 |
