@@ -12,6 +12,7 @@ Notable changes per release. Stable from 1.1.0.
   - Gated by `reply-test` with Ministral 3, Llama 3.1 and Qwen3, and by text tests at every split.
   - Gone: `AiChatEngine.ThinkingStreamer` and `AiChatEngine.StripToolCalls`. `StripThinking` knows all forms.
 - Every model's prompt is written by the chat template in its file (SpawnDev.ILGPU.ML 5.8.87), so models with another format than ChatML, Llama 3, Gemma or Qwen4 can chat, too: Mistral, Phi, Granite, OLMo and more.
+- `HuggingFaceModels.SupportAsync` says of a model for embeddings that it runs, since SpawnDev.ILGPU.ML 5.8.87 does run it. It still cannot chat: a list of chat models has to ask for `support.Task == GgufTask.Text`, too.
 - FLUX.2 stays loaded, however many pictures it draws. It was dropped and loaded again after 128 pictures of 512x512 (sooner with larger ones), because SpawnDev.ILGPU.ML 5.8.86 left memory on the
   chip for each one. 5.8.87 gives it back, and what was here to work around it is gone. `picture-test` now allows 1 MB between two rounds of stopped, failed and finished pictures, not 8.
 - Greedy answers can differ from 1.6.1's, by SpawnDev.ILGPU.ML 5.8.87: Llama 3.1's prompt has the header with the end of its knowledge, as its template writes it, and models that run on the session engine

@@ -49,12 +49,12 @@ static class HuggingFaceChecks
         }
 
         // Of a file in one piece, of one in several, and of a kind that is no chat model
-        foreach (var (repo, file, kind, standing) in new[] { ("ggml-org/models", "tinyllamas/stories260K.gguf", "llama", GgufStanding.Checked), ("Qwen/Qwen2.5-7B-Instruct-GGUF", cut.Last(f => f.Parts > 1).File, "qwen2", GgufStanding.Checked),
-            ("nomic-ai/nomic-embed-text-v1.5-GGUF", "nomic-embed-text-v1.5.Q4_0.gguf", "nomic-bert", GgufStanding.NotSupported) })
+        foreach (var (repo, file, kind, task) in new[] { ("ggml-org/models", "tinyllamas/stories260K.gguf", "llama", GgufTask.Text), ("Qwen/Qwen2.5-7B-Instruct-GGUF", cut.Last(f => f.Parts > 1).File, "qwen2", GgufTask.Text),
+            ("nomic-ai/nomic-embed-text-v1.5-GGUF", "nomic-embed-text-v1.5.Q4_0.gguf", "nomic-bert", GgufTask.Embedding) })
         {
             counter.Asked.Clear();
             var support = await hub.SupportAsync(repo, file);
-            Check(support.Kind == kind && support.Standing == standing && support.Runs == (standing != GgufStanding.NotSupported) && counter.Asked.Count < 40, $"{file}: {support.Text} Its chats: {support.Chat}. {counter.Asked.Count} requests");
+            Check(support.Kind == kind && support.Standing == GgufStanding.Checked && support.Runs && support.Task == task && counter.Asked.Count < 40, $"{file}: {support.Text} Its chats: {support.Chat}. {counter.Asked.Count} requests");
         }
         try { await hub.SupportAsync("ggml-org/models", "tinyllamas/not-there.gguf"); Check(false, "a file that is not there"); }
         catch (FileNotFoundException ex) { Check(ex.Message.Contains("not-there"), $"a file that is not there: {ex.Message}"); }

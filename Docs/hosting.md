@@ -69,7 +69,7 @@ if (file != null)
 ```
 
 - The words of a search and the names of repositories go to huggingface.co. Ask only when the user does. A chat with an unknown model never looks there.
-- `SupportAsync` tells before the download whether the engine runs the model, and what is missing if not. `StartOfAsync` reads the first 128 KB only, for the length of a chat and what it costs in memory.
+- `SupportAsync` tells before the download whether the engine runs the model, and what is missing if not. For a list of chat models ask for `support.Runs && support.Task == GgufTask.Text`: the engine also runs models that make vectors for a search, and those cannot chat. `StartOfAsync` reads the first 128 KB only, for the length of a chat and what it costs in memory.
 - `HubRepo.KnownFormat` false: the engine does not know how this model was taught to chat and uses ChatML. Its answers can be worse for it.
 - A model in several files (`name-00001-of-00003.gguf`) is one entry, one download and one deletion; `HubFile.Parts` counts its files.
 - Every model has its own licence, which Hugging Face shows on the model's page. Repositories that ask for a sign-in (`HubRepo.Gated`) cannot be downloaded from here.
