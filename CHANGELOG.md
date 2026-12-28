@@ -14,7 +14,7 @@ Notable changes per release. Stable from 1.1.0.
   The answer may change at any time: the model is loaded again for the next request. `ModelRegistry.RunInfo` tells what a loaded model really runs with, how many of its last drafts were right, and for a mixture of experts how many were missing on the device and whether they
   are read from the file while the model answers. Gated by `local-models-test`.
 - The memory a model on the disk is expected to need before its first load comes from SpawnDev.ILGPU.ML's `ModelNeeds`, which knows blocks without a store of their own and what a model works with, no longer from the size of the file and an equal store for each block.
-  On eight real models it was from 7% too low to 7% too high against what the device had less free, only for one of 270M 13 to 30% too high (`model-size-test`). A second load makes room for the larger of the estimate and what the model held before.
+  On eight real models it was from 7% too low to 7% too high against what the device had less free, only for one of 270M 13 to 30% too high (`model-size-test`).
 - A resumed answer goes on without the space that some vocabularies put in front of every text (`SentencePieceTokenizer.EncodeContinuation`).
 - An unloaded video model leaves nothing behind on the chip. A few small buffers stayed until the garbage collector came.
 - Looped models (Dory 2.0): `HubModelOption.Passes` chooses how often the model goes through its middle blocks, `passes` in a POST to `/ai/models`. Without it the number in the file counts.

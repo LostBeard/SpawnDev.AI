@@ -83,6 +83,7 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     private string? _slotKey;                         // OnDemand: the key of the one chat model; under _gate
     private long _loadGeneration;
     private readonly Dictionary<string, (AiModelInfo? Info, int ContextLength, ModelRunInfo? Run, ModelSettings? Settings, long Bytes)> _loadedInfo = new(StringComparer.Ordinal);   // what each key's last load read from the model file, and what it runs with; lock(_loadedInfo)
+    private readonly HashSet<string> _settingsChanged = new(StringComparer.Ordinal);   // keys that were loaded with different settings: the residency's size of them may be from the others; lock(_loadedInfo)
     private readonly Dictionary<string, int> _waitingByKey = new(StringComparer.Ordinal);   // the same callers per model key; lock(_waitingByKey)
     // LoRA adapter per canonical model name: applied at every OnDemand load of that model and on the resident one when set. Dir = the PEFT
     // directory's full path when it was set from one (SetAdapterAsync(string, string?)), so a request's `adapter` field can name it by path.
@@ -277,7 +278,11 @@ public sealed partial class ModelRegistry : IAsyncDisposable
         model.Settings = settings;
         model.AdapterLabel = adapter != null ? label : null;
         model.ContextLength = model.Info is { ContextLength: > 0 } info ? (int)Math.Min(info.ContextLength, maxSeqLen) : maxSeqLen;
-        lock (_loadedInfo) _loadedInfo[key] = (model.Info, model.ContextLength, ModelRunInfo.Of(model), settings, model.DeviceBytes);
+        lock (_loadedInfo)
+        {
+            if (_loadedInfo.TryGetValue(key, out var last) && last.Settings is { } old && old != settings) _settingsChanged.Add(key);
+            _loadedInfo[key] = (model.Info, model.ContextLength, ModelRunInfo.Of(model), settings, model.DeviceBytes);
+        }
         ResetTelemetry(key);
         Interlocked.Increment(ref _loadGeneration);
         return model;
@@ -298,22 +303,20 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     }
 
     // The bytes a load of `key` makes room for, and where the number comes from (CanFitAsync reports both): the residency's measured size of the key
-    // (IDeviceSized, the largest it was measured at) when it loaded before, or the provider's estimate if that is more, else what ModelResidency assumes for a load of
+    // (IDeviceSized, the largest it was measured at) when it loaded before, else the provider's estimate, else what ModelResidency assumes for a load of
     // unknown size (UnknownSizeBytes, else the largest size it measured). ExpectedBytesAsync passes only the estimate on: the residency applies the rest itself.
     private async Task<(long Bytes, AiHiveFitBytesSource Source)> LoadSizeAsync(string key, string canonical, CancellationToken ct)
     {
         var known = _residency.KnownSizes;
         var settings = SettingsOf(canonical);
-        ModelSettings? before; long held;
-        lock (_loadedInfo) { var last = _loadedInfo.GetValueOrDefault(key); (before, held) = (last.Settings, last.Bytes); }
+        ModelSettings? before; long held; bool changed;
+        lock (_loadedInfo) { var last = _loadedInfo.GetValueOrDefault(key); (before, held) = (last.Settings, last.Bytes); changed = _settingsChanged.Contains(key); }
         // The residency keeps the largest size a key ever had, with whatever settings. (Without a load by this registry it is from an earlier session, whose settings nobody knows.)
-        long measured = before == settings ? held : before == null ? known.GetValueOrDefault(key) : 0;
-        if (measured > 0 && _residency.Resident.Any(r => r.Key == key)) return (measured, AiHiveFitBytesSource.Measured);
-        long estimate = 0;
-        try { estimate = await _provider.EstimateDeviceBytesAsync(canonical, settings.ContextLength!.Value, settings, ct).ConfigureAwait(false); }
-        catch (Exception ex) when (measured > 0 && ex is not OperationCanceledException) { }   // (offline, say: what it held is known)
-        // A model counts its weights, its store and its buffers, not the kernels' own memory: on real models 6 to 26% less than the device had less free (model-size-test). The estimate has it.
-        if (measured > 0 && measured >= estimate) return (measured, AiHiveFitBytesSource.Measured);
+        // Not the larger of this and the estimate: a budget counts what models say they hold, and the estimate has the kernels' own memory, too (6 to 26% more on real models, model-size-test).
+        // A model that fitted would be refused the next time.
+        long measured = before != null && before != settings ? 0 : changed ? held : Math.Max(held, known.GetValueOrDefault(key));
+        if (measured > 0) return (measured, AiHiveFitBytesSource.Measured);
+        long estimate = await _provider.EstimateDeviceBytesAsync(canonical, settings.ContextLength!.Value, settings, ct).ConfigureAwait(false);
         if (estimate > 0) return (estimate, AiHiveFitBytesSource.Estimate);
         if (_residency.UnknownSizeBytes is long unknown) return (unknown, AiHiveFitBytesSource.UnknownSizeBytes);
         long largest = known.Count > 0 ? known.Values.Max() : 0;
