@@ -128,6 +128,9 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     /// </summary>
     internal Func<string, long, CancellationToken, Task>? BeforeLoad { get; set; }
 
+    // Told after a load: the model, what it runs with, and the device memory it holds.
+    internal Action<string, ModelRunInfo, long>? Loaded { get; set; }
+
     // With the context length filled in, so that two of them are equal when nothing about the load is different.
     private ModelSettings SettingsOf(string canonical)
     {
@@ -295,6 +298,7 @@ public sealed partial class ModelRegistry : IAsyncDisposable
             if (_loadedInfo.TryGetValue(key, out var last) && last.Settings is { } old && old != settings) _settingsChanged.Add(key);
             _loadedInfo[key] = (model.Info, model.ContextLength, ModelRunInfo.Of(model), settings, model.DeviceBytes);
         }
+        Loaded?.Invoke(canonical, ModelRunInfo.Of(model), model.DeviceBytes);
         ResetTelemetry(key);
         Interlocked.Increment(ref _loadGeneration);
         return model;

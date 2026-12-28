@@ -32,6 +32,33 @@ public sealed record HubRepo(string Id, long Downloads, long Likes, string? Arch
     /// it can answer worse and write signs of it into its answers.
     /// </summary>
     public bool KnownFormat { get; init; } = true;
+
+    /// <summary>When the repository was made. Null when unknown.</summary>
+    public DateTime? Created { get; init; }
+
+    /// <summary>How much attention it gets these days, by Hugging Face's own count: the order of <see cref="HubSort.Trending"/>. Not always a whole number.</summary>
+    public double TrendingScore { get; init; }
+
+    /// <summary>Its licence as Hugging Face files it ("apache-2.0", "gemma"; "other" for one of its own). Null when the page names none.</summary>
+    public string? License { get; init; }
+
+    /// <summary>The part that reads pictures is there (a GGUF file with "mmproj" in its name). Whether the engine can use it is another question.</summary>
+    public bool HasVisionPart { get; init; }
+}
+
+/// <summary>What comes first in a search (<see cref="HuggingFaceModels.SearchAsync(string, HubSort, int, CancellationToken)"/>).</summary>
+public enum HubSort
+{
+    /// <summary>The most downloaded.</summary>
+    Downloads,
+    /// <summary>The most liked.</summary>
+    Likes,
+    /// <summary>What gets the most attention now.</summary>
+    Trending,
+    /// <summary>The newest repository.</summary>
+    Created,
+    /// <summary>The one changed last.</summary>
+    Updated,
 }
 
 /// <summary>One model of a repository: a file, or several files that belong together (<see cref="Parts"/>).</summary>
@@ -58,21 +85,34 @@ public sealed class HuggingFaceModels(HttpClient http)
     public string BaseUrl { get; set; } = "https://huggingface.co";
 
     /// <summary>Repositories with GGUF files that match the words, the most downloaded first.</summary>
-    public async Task<IReadOnlyList<HubRepo>> SearchAsync(string words, int most = 20, CancellationToken ct = default)
+    public Task<IReadOnlyList<HubRepo>> SearchAsync(string words, int most = 20, CancellationToken ct = default) => SearchAsync(words, HubSort.Downloads, most, ct);
+
+    /// <summary>Repositories with GGUF files that match the words (none: all there are), in the order asked for. Hugging Face sorts, over everything it has: sorting what an earlier search found is not the same.</summary>
+    public async Task<IReadOnlyList<HubRepo>> SearchAsync(string words, HubSort first, int most = 20, CancellationToken ct = default)
     {
-        string[] fields = ["gguf", "downloads", "likes", "gated", "pipeline_tag", "lastModified", "siblings"];
-        using var answer = await GetAsync($"api/models?search={Uri.EscapeDataString(words.Trim())}&filter=gguf&sort=downloads&direction=-1&limit={most}{string.Concat(fields.Select(f => "&expand[]=" + f))}", ct).ConfigureAwait(false);
+        string[] fields = ["gguf", "downloads", "likes", "gated", "pipeline_tag", "lastModified", "siblings", "createdAt", "trendingScore", "tags"];
+        string sort = first switch
+        {
+            HubSort.Downloads => "downloads", HubSort.Likes => "likes", HubSort.Trending => "trendingScore", HubSort.Created => "createdAt", HubSort.Updated => "lastModified",
+            _ => throw new ArgumentOutOfRangeException(nameof(first), first, null),
+        };
+        using var answer = await GetAsync($"api/models?search={Uri.EscapeDataString(words.Trim())}&filter=gguf&sort={sort}&direction=-1&limit={most}{string.Concat(fields.Select(f => "&expand[]=" + f))}", ct).ConfigureAwait(false);
         return [.. answer.RootElement.EnumerateArray().Select(m =>
         {
             var gguf = m.TryGetProperty("gguf", out var g) && g.ValueKind == JsonValueKind.Object ? g : default;
+            List<string> files = m.TryGetProperty("siblings", out var all) && all.ValueKind == JsonValueKind.Array ? [.. all.EnumerateArray().Select(f => Text(f, "rfilename")).OfType<string>()] : [];
             return new HubRepo(Text(m, "id") ?? "", Number(m, "downloads"), Number(m, "likes"), Text(gguf, "architecture"), Number(gguf, "context_length"), Number(gguf, "total"),
                 m.TryGetProperty("gated", out var gated) && gated.ValueKind is not (JsonValueKind.False or JsonValueKind.Null), // false, "auto" or "manual"
-                Text(m, "pipeline_tag"), Text(m, "lastModified") is { } date && DateTime.TryParse(date, null, System.Globalization.DateTimeStyles.AdjustToUniversal, out var updated) ? updated : null,
+                Text(m, "pipeline_tag"), Date(m, "lastModified"),
                 GgufFiles.CanThink(Text(gguf, "chat_template")), GgufFiles.KnowsTools(Text(gguf, "chat_template")))
             {
                 KnownFormat = KnowsFormat(Text(gguf, "architecture"), Text(gguf, "chat_template")),
-                Quantizations = m.TryGetProperty("siblings", out var files) && files.ValueKind == JsonValueKind.Array
-                    ? [.. WholeModels(files.EnumerateArray().Select(f => Text(f, "rfilename")).OfType<string>()).Select(parts => LocalModels.QuantizationOf(LocalModels.NameOf(parts[0])) ?? "").Distinct()] : [],
+                Quantizations = [.. WholeModels(files).Select(parts => LocalModels.QuantizationOf(LocalModels.NameOf(parts[0])) ?? "").Distinct()],
+                Created = Date(m, "createdAt"),
+                TrendingScore = m.TryGetProperty("trendingScore", out var score) && score.ValueKind == JsonValueKind.Number ? score.GetDouble() : 0,
+                License = m.TryGetProperty("tags", out var tags) && tags.ValueKind == JsonValueKind.Array
+                    ? tags.EnumerateArray().Select(t => t.ValueKind == JsonValueKind.String ? t.GetString()! : "").FirstOrDefault(t => t.StartsWith("license:", StringComparison.Ordinal))?["license:".Length..] : null,
+                HasVisionPart = files.Exists(f => f.EndsWith(Ending, StringComparison.OrdinalIgnoreCase) && Path.GetFileName(f).Contains("mmproj", StringComparison.OrdinalIgnoreCase)),
             };
         }).Where(r => r.Id.Length > 0)];
     }
@@ -305,5 +345,6 @@ public sealed class HuggingFaceModels(HttpClient http)
 
     private static bool Same(string one, string other) => string.Equals(one, other, StringComparison.OrdinalIgnoreCase);
     private static string? Text(JsonElement of, string name) => of.ValueKind == JsonValueKind.Object && of.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+    private static DateTime? Date(JsonElement of, string name) => Text(of, name) is { } text && DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out var date) ? date : null;
     private static long Number(JsonElement of, string name) => of.ValueKind == JsonValueKind.Object && of.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var n) ? n : 0;
 }

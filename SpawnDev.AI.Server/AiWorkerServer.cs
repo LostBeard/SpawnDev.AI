@@ -219,6 +219,9 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     private readonly ModelSettingsTable _settings = new();
     private readonly SemaphoreSlim _measuring = new(1, 1);
 
+    /// <summary>What all models may hold on the GPU together now, in bytes: <see cref="AiWorkerServerOptions.VramBudgetBytes"/> at first, and what was measured after a model needed more. Null before the server has started.</summary>
+    public long? VramBudget => _residency?.BudgetBytes;
+
     /// <summary>
     /// A chat model that needs more than the budget: everything idle goes, the device is measured, and what is there becomes the budget. ML measures nothing for a mixture of experts while an application
     /// has set a budget, so without this its experts got what the start value left (Worf, 2026-12-28: Qwen4 35B-A3B held 10 to 11 GB on ML's own page, and could not here).
@@ -241,6 +244,9 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
         }
         finally { _residency.BudgetBytes = before; _measuring.Release(); }
     }
+
+    private static void LogLoaded(string model, ModelRunInfo run, long bytes) => Console.WriteLine($"[AiWorkerServer] {model} is loaded: {bytes >> 20} MB on the device, engine {run.Engine}, context {run.ContextLength}"
+        + (run.ExpertMemoryBytes is long pool ? $", {pool >> 20} MB of it for experts (the others are read from {(run.ExpertsStayInFile ? "the file" : "the computer's memory")})" : ""));
 
     /// <summary>The first budget. In Safari ML knows what is safe without measuring, and more than that ends the page.</summary>
     private async Task<long> FirstBudgetAsync(Accelerator accelerator)
@@ -652,8 +658,8 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
                 _progress.ReportStage(provider.LoadingModel, stage, pct);
                 Console.WriteLine($"[model-load] {loadClock.Elapsed.TotalSeconds,7:F1}s {stage} {pct}%");
             };
-            _registry = new ModelRegistry(provider, _accelerator, _options.MaxSeqLen) { SettingsFor = name => _settings[name] ?? _options.SettingsFor?.Invoke(name), BeforeLoad = MeasureRoomAsync };
-            var engine = new AiChatEngine(_registry) { MaxOutputTokens = _options.MaxOutputTokens };
+            _registry = new ModelRegistry(provider, _accelerator, _options.MaxSeqLen) { SettingsFor = name => _settings[name] ?? _options.SettingsFor?.Invoke(name), BeforeLoad = MeasureRoomAsync, Loaded = LogLoaded };
+            var engine = new AiChatEngine(_registry) { MaxOutputTokens = _options.MaxOutputTokens, PerfLog = line => Console.WriteLine($"[AiWorkerServer] {line}") };     // (counts and times, no text of a chat)
             // Image generation + the agentic tool loop IN THE BROWSER: SD-Turbo streams from the
             // hub onto the same WebGPU device (E2E-gated path); generate_image registers once and
             // serves the internal loop, /v1/images/generations, and /ai/artifacts over the worker

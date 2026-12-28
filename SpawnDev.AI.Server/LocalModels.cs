@@ -96,18 +96,19 @@ public static partial class LocalModels
     }
 
     /// <summary>
-    /// A file beside a model that is none by itself: the part of a vision model that reads pictures (mmproj), a small network that guesses the next tokens for the model (mtp, dflash, draft), and the
+    /// A file beside a model that is none by itself: the part of a vision model that reads pictures (mmproj), a small network that guesses the next tokens for the model (mtp, dflash, dspark, draft), and the
     /// statistics a quantization was made with (imatrix). Whole models have some of these words in their names, too ("...-MTP-Q4_K_M", "...-Q2_K-imatrix"), so for those the place counts.
+    /// A model with such a network built in is called by its number of layers ("...-DSpark-5L-f16") and is a whole one.
     /// </summary>
     /// <param name="fileName">The name without folders and without its ending.</param>
-    internal static bool IsHelper(string fileName) => Helper().IsMatch(fileName);
+    public static bool IsHelper(string fileName) => Helper().IsMatch(fileName);
 
     /// <summary>What a file is called, without its folder, its ending and its place among several files of the same model.</summary>
     internal static string NameOf(string file) => PartOfSeveral().Replace(System.IO.Path.GetFileNameWithoutExtension(file), "");
 
     internal static string? QuantizationOf(string fileName) => Quantization().Match(fileName) is { Success: true } q ? q.Value.ToUpperInvariant() : null;
 
-    [GeneratedRegex(@"mmproj|^(mtp|draft|imatrix)([-_.]|\z)|(^|[-_.])dflash[0-9]*([-_.]|\z)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"mmproj|^(mtp|draft|imatrix)([-_.]|\z)|(^|[-_.])(dflash|dspark)[0-9]*([-_.](?![0-9]+L([-_.]|\z))|\z)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Helper();
 
     /// <summary>The place of a file among several of the same model, at the end of its name without the ending.</summary>

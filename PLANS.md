@@ -33,7 +33,7 @@ Collected on 2026-12-28 from `todo.md`, from TJ's messages to Data since 2026-10
 | 12-21 | Qwen 4 35B-A3B from our own library, as well as in Unsloth: 23 tokens a second, 256K context, 12 GB card | Runs on the desktop through ML. Settings for it come with 1.8.0 |
 | 12-25 | Models with a non-commercial licence are fine, also as the default | holds |
 | 12-28 (through Worf) | BrainSpawn: the user chooses context, precision, memory for experts and drafts | On the desktop in 1.8.0-local.1. For the browser written, not run in one yet |
-| 12-28 (through Worf) | Qwen 4 in BrainSpawn's page | **Open.** The worker measures the memory of the device for it now; to be tried in a browser |
+| 12-28 (through Worf) | Qwen 4 in BrainSpawn's page | **Open.** It runs on brain.spawndev.com with 1.7.0, but at about 2 tokens/s, and a short second question waits 9 to 13 s (Lore, RTX 2060 12 GB, one run). On ML's own page it wrote 8 to 9 tokens/s with a pool of 6,950 MB. In 1.8.0 the worker measures the memory of the device; to be tried in a browser, then the 9 to 13 s |
 | 12-28 (through Worf) | An estimate of memory may warn, never forbid or shorten | On the desktop so. The browser's fixed 6.3 GB is only a start value in 1.8.0 |
 | 12-26 (said to Lore) | Qwen 4 on public pages, likely also in the demo of SpawnDev.AI | **Open.** Follows Qwen 4 in the browser |
 

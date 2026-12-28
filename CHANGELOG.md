@@ -9,14 +9,16 @@ Notable changes per release. Stable from 1.1.0.
   behind a call (Qwen, Gemma 4, Seed, GLM, DeepSeek and others), not for Mistral and Llama. Gated by `reply-test`.
 - **Files that only help a model are no models any more.** Many newer repositories have a small network beside the model that guesses its next tokens (`mtp-...`, `...-dflash-...`, `draft-...`), or the statistics a quantization was made with (`imatrix`).
   They were in the lists, and a name such as `hf.co/owner/repo:Q8_0` could mean the helper instead of the model, because it is the smallest file with that quantization. The same goes for files already on the disk (LM Studio, Hugging Face's cache).
-  Gated by `split-model-test` and `local-models-test`. Found by Lore and Worf.
+  Gated by `split-model-test` and `local-models-test`. Found by Lore and Worf. An app that lists files itself can ask `LocalModels.IsHelper`.
+- **A search on Hugging Face in five orders:** `HuggingFaceModels.SearchAsync(words, HubSort.Trending)`, also by downloads, likes, newest and last changed, and without any words. Hugging Face sorts, over everything it has. `HubRepo` also tells
+  when a repository was made (`Created`), its `TrendingScore`, its `License`, and whether the part that reads pictures is there (`HasVisionPart`). Gated by `split-model-test`. Asked for by TJ and Worf.
 - **Settings per model: `ModelRegistry.SettingsFor`.** A host says for each model how long its context is, how precise its keys and values are kept, how much memory its experts get, and whether it drafts its next tokens; what it leaves out is automatic.
   The answer may change at any time: the model is loaded again for the next request. `ModelRegistry.RunInfo` tells what a loaded model really runs with, how many of its last drafts were right, and for a mixture of experts how many were missing on the device and whether they
   are read from the file while the model answers. Gated by `local-models-test`.
 - **In a browser, too: `/ai/models/settings`.** The page tells the worker how a model is loaded (POST: `name`, `contextLength`, `kvPrecision`, `expertCacheBytes`, `drafts`; the name alone makes all of it automatic), and reads what it runs with (GET `?name=`). The same settings again
   cost nothing, so a page can send them before each question. `AiWorkerServerOptions.SettingsFor` is the worker's own choice for the others. An HTTP host has the route when it sets `AiApiRouter.Settings`.
 - **A browser's worker gives a large model the memory there is.** 6.3 GB for all models together was fixed. Now it is where the worker starts (`AiWorkerServerOptions.VramBudgetBytes`): before a chat model that needs more is loaded, the device is measured, which takes some seconds, and what is there is the budget.
-  In Safari the start is what is known to be safe there.
+  In Safari the start is what is known to be safe there. The worker's console says what was measured, what a loaded model holds (and how much of it is for experts), and for each answer how long the prompt was, how much of it was still known from before, and the times.
 - The memory a model on the disk is expected to need before its first load comes from SpawnDev.ILGPU.ML's `ModelNeeds`, which knows blocks without a store of their own and what a model works with, no longer from the size of the file and an equal store for each block.
   On eight real models it was from 7% too low to 7% too high against what the device had less free, only for one of 270M 13 to 30% too high (`model-size-test`).
 - A resumed answer goes on without the space that some vocabularies put in front of every text (`SentencePieceTokenizer.EncodeContinuation`).

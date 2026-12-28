@@ -87,8 +87,9 @@ static class SplitModelChecks
         Check(files.Select(f => (f.Name, f.SizeBytes, f.Parts)).SequenceEqual([($"hf.co/{Repo}:Q8_0", 50_000L, 1), ($"hf.co/{Repo}:F16", 60_000L, 1), ($"hf.co/{Repo}:other-Q8_0", 81_000L, 2), (Name, 600_000L, 3)]),
             $"each model is told once, with the size of all its files, and one that is not complete not at all: {string.Join("; ", files.Select(f => $"{f.Name} {f.SizeBytes:N0} in {f.Parts}"))}");
         // A helper is no model: ":Q8_0" was the smallest file with that quantization, and so the helper. Whole models that have such a word in their names stay.
-        string[] helpers = ["mtp-gemma-4-E4B-it-Q8_0", "MTP_x", "draft-x-Q4_0", "imatrix", "imatrix.x", "x-mmproj", "gemma-4-E4B-it-mmproj-BF16", "x-dflash", "dflash2-x-Q8_0", "x.DFlash-F16"],
-            models = ["x-MTP-Q4_K_M", "x-NoMTP", "x-Q2_K-imatrix", "x-draft-Q8_0", "drafter-x-Q8_0", "mtpx-Q8_0", "x-dflashy-Q8_0", "imatrixed-x"];
+        string[] helpers = ["mtp-gemma-4-E4B-it-Q8_0", "MTP_x", "draft-x-Q4_0", "imatrix", "imatrix.x", "x-mmproj", "gemma-4-E4B-it-mmproj-BF16", "x-dflash", "dflash2-x-Q8_0", "x.DFlash-F16",
+            "dspark-Inkling-2-Mini-Q8_0", "dspark-Inkling-2-Mini-Q8_0_Old", "LFM3-1.7B-DSpark-Q4_K_M", "Qwen3.6-35B-A3B-speculator.dspark-BF16", "Spark-X2.6-4B-DSpark", "dspark_qwen3_8b_block7.q4_k_m"],
+            models = ["x-MTP-Q4_K_M", "x-NoMTP", "x-Q2_K-imatrix", "x-draft-Q8_0", "drafter-x-Q8_0", "mtpx-Q8_0", "x-dflashy-Q8_0", "imatrixed-x", "LFM2.5-1.2B-DSpark-5L-f16", "Spark-X2.6-4B-Q8_0", "x-dsparkle-Q8_0"];
         Check((await hub.FindAsync($"hf.co/{Repo}:Q8_0"))?.File == "toy-Q8_0.gguf" && helpers.All(LocalModels.IsHelper) && !models.Any(LocalModels.IsHelper),
             $"a helper is no model: {string.Join(", ", helpers.Where(h => !LocalModels.IsHelper(h)).Concat(models.Where(LocalModels.IsHelper)))}");
         Check(files[^1].File == First && files[^1].Sha256 == null && files[0].Sha256 != null, "it goes by its first file");
@@ -96,7 +97,13 @@ static class SplitModelChecks
             Check((await hub.FindAsync(name))?.File == file, $"{name} is {file ?? "nothing"}");
 
         var listed = await hub.SearchAsync("cut");
-        Check(listed is [{ Id: Repo, Quantizations: var formats }] && formats.Order().SequenceEqual(["F16", "Q4_K_M", "Q8_0"]), $"a search tells the quantizations, each once and only of complete models: {string.Join(", ", listed.SelectMany(r => r.Quantizations))}");
+        Check(listed is [{ Id: Repo, Quantizations: var formats }, _] && formats.Order().SequenceEqual(["F16", "Q4_K_M", "Q8_0"]), $"a search tells the quantizations, each once and only of complete models: {string.Join(", ", listed.SelectMany(r => r.Quantizations))}");
+
+        Check(host.Searched.Contains("sort=downloads&") && listed is [{ Created: { } made, TrendingScore: 221.9, License: "apache-2.0", HasVisionPart: true, Updated: { } changed }, { Created: null, TrendingScore: 0, License: null, HasVisionPart: false }]
+            && made == new DateTime(2026, 12, 3, 4, 11, 31, DateTimeKind.Utc) && changed.Day == 28, $"what a search tells about a repository, and about one that says nothing: {string.Join("; ", listed)}");
+        var orders = new List<string>();
+        foreach (var first in Enum.GetValues<HubSort>()) { await hub.SearchAsync("", first, 5); orders.Add(host.Searched.Split("sort=")[1].Split('&')[0]); }
+        Check(orders.SequenceEqual(["downloads", "likes", "trendingScore", "createdAt", "lastModified"]) && host.Searched.Contains("search=&") && host.Searched.Contains("limit=5"), $"Hugging Face is asked for the order: {string.Join(", ", orders)}");
 
         var folder = Directory.CreateTempSubdirectory("split-model-test").FullName;
         try
@@ -163,7 +170,7 @@ static class SplitModelChecks
         var hub = new HuggingFaceModels(web);
         IReadOnlyList<HubRepo> listed = [];
         try { listed = await hub.SearchAsync("cut"); } catch (FormatException ex) { Console.WriteLine(ex.Message); }
-        check(listed is [{ Quantizations: var formats }] && formats.Order().SequenceEqual(["", "Q2_K", "Q4_K_XL", "Q6_K", "Q8_0"]), $"a strange file name does not end a search: {string.Join(", ", listed.SelectMany(r => r.Quantizations))}");
+        check(listed is [{ Quantizations: var formats }, _] && formats.Order().SequenceEqual(["", "Q2_K", "Q4_K_XL", "Q6_K", "Q8_0"]), $"a strange file name does not end a search: {string.Join(", ", listed.SelectMany(r => r.Quantizations))}");
 
         var files = await hub.FilesAsync(Repo);
         var names = files.ToDictionary(f => f.File, f => f.Name[Of.Length..]);
@@ -273,6 +280,7 @@ static class SplitModelChecks
         public byte[] this[string file] { set => _files[file] = value; }
         public List<string> Asked { get; } = [];
         public string? Broken { get; set; }
+        public string Searched { get; private set; } = "";
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => _files.GetEnumerator();
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -280,7 +288,11 @@ static class SplitModelChecks
             var path = Uri.UnescapeDataString(request.RequestUri!.AbsolutePath);
             HttpResponseMessage Answer(HttpStatusCode code, byte[]? body = null) => new(code) { RequestMessage = request, Content = new ByteArrayContent(body ?? []) };
             if (path == "/api/models")
-                return Task.FromResult(Answer(HttpStatusCode.OK, JsonSerializer.SerializeToUtf8Bytes(new[] { new { id = Repo, downloads = 7, siblings = _files.Keys.Append("README.md").Select(f => new { rfilename = f }) } })));
+            {
+                Searched = Uri.UnescapeDataString(request.RequestUri.Query);
+                return Task.FromResult(Answer(HttpStatusCode.OK, JsonSerializer.SerializeToUtf8Bytes(new object[] { new { id = Repo, downloads = 7, siblings = _files.Keys.Append("README.md").Select(f => new { rfilename = f }),
+                    createdAt = "2026-12-03T04:11:31.000Z", lastModified = "2026-12-28T15:43:36.000Z", trendingScore = 221.9, tags = new[] { "gguf", "license:apache-2.0", "region:us" } }, new { id = "no/more" } })));
+            }
             if (path == $"/api/models/{Repo}/tree/main")
                 return Task.FromResult(Answer(HttpStatusCode.OK, JsonSerializer.SerializeToUtf8Bytes(_files.Select(f => new { type = "file", path = f.Key, size = f.Value.Length, lfs = new { oid = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(f.Value)).ToLowerInvariant() } }))));
             var name = path.StartsWith($"/{Repo}/resolve/main/") ? path[$"/{Repo}/resolve/main/".Length..] : "";
