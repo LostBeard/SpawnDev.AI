@@ -13,7 +13,7 @@ public sealed record ModelSettings
     /// <summary>Prompt and answer together, in tokens. The whole store for them is made at the load. The model's own limit still caps it. Null: the registry's length.</summary>
     public int? ContextLength { get; init; }
 
-    /// <summary>What the store of keys and values holds: 16 bits a value, or 32 at twice the memory. Null: <see cref="KVCachePrecision.F16"/>. The batch decoder has a store of its own and ignores it.</summary>
+    /// <summary>What the store of keys and values holds: 16 bits a value, or 32 at twice the memory. Null: <see cref="KVCachePrecision.F16"/>.</summary>
     public KVCachePrecision? KvPrecision { get; init; }
 
     /// <summary>For a mixture of experts: device memory for its experts. The ones that are not there are read while the model answers. Null: as much as there is room for.</summary>
@@ -26,13 +26,18 @@ public sealed record ModelSettings
 /// <summary>What a loaded chat model runs with: what became of its <see cref="ModelSettings"/>.</summary>
 /// <param name="Engine">The decoder that <see cref="GgufGenerator.CreateAsync"/> chose.</param>
 /// <param name="ContextLength">Tokens of prompt and answer together.</param>
-/// <param name="KvPrecision">What the store of keys and values holds. Null with the batch decoder, which has a store of its own.</param>
+/// <param name="KvPrecision">What the store of keys and values holds. The batch decoder keeps F16 when BF16 was asked for; both have the same size.</param>
 /// <param name="Drafts">Whether the model drafts its next tokens.</param>
 /// <param name="LastDrafts">The last answer's steps with drafts, the tokens that were drafted for them, and how many of those were right. Null when it was written one token at a time.</param>
-public sealed record ModelRunInfo(GgufEngine Engine, int ContextLength, KVCachePrecision? KvPrecision, bool Drafts, (int Steps, int Drafted, int Right)? LastDrafts)
+/// <param name="ExpertMemoryBytes">Device memory for the experts of a mixture of experts when not all of them are there. Null for other models, and when every expert is on the device.</param>
+/// <param name="ExpertMisses">How many experts a token wanted that were not on the device, since the load. Null as above.</param>
+/// <param name="ExpertsStayInFile">Whether those experts are read from the model's file while it answers, because host memory had no room for them at the load: much slower on the desktop, so worth telling the user. In a browser they always are.</param>
+public sealed record ModelRunInfo(GgufEngine Engine, int ContextLength, KVCachePrecision KvPrecision, bool Drafts, (int Steps, int Drafted, int Right)? LastDrafts,
+    long? ExpertMemoryBytes, long? ExpertMisses, bool ExpertsStayInFile)
 {
     internal static ModelRunInfo Of(LoadedModel model) => new(model.Generator.Engine, model.ContextLength, model.Generator.KvPrecision,
-        model.Session?.HasMtp == true && model.Generator.UseDrafts, model.Generator.LastDrafts);
+        model.Session?.HasMtp == true && model.Generator.UseDrafts, model.Generator.LastDrafts,
+        model.Generator.ExpertMemoryBytes, model.Generator.ExpertMisses, model.Generator.ExpertsStayInFile);
 }
 
 internal static class ModelSize
@@ -46,7 +51,7 @@ internal static class ModelSize
         int length = header.ContextLength > 0 ? (int)Math.Min(header.ContextLength, maxSeqLen) : maxSeqLen;
         try
         {
-            var needs = SpawnDev.ILGPU.ML.ModelNeeds.Of(header, fileBytes, length, settings?.KvPrecision ?? KVCachePrecision.F16, settings?.Drafts == true);
+            var needs = SpawnDev.ILGPU.ML.ModelNeeds.Of(header, fileBytes, length, settings?.KvPrecision ?? KVCachePrecision.F16, drafts: settings?.Drafts == true);
             return settings?.ExpertCacheBytes is long limit && needs.CanRunInPart ? Math.Clamp(needs.DeviceBytes - needs.ExpertBytes + limit, needs.LeastDeviceBytes, needs.DeviceBytes) : needs.DeviceBytes;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return fileBytes + ModelRegistry.EstimateKvBytes(header, maxSeqLen); }

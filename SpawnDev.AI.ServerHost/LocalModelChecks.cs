@@ -321,10 +321,10 @@ static class LocalModelChecks
         wanted = new() { ContextLength = 100, KvPrecision = SpawnDev.ILGPU.ML.Kernels.KVCachePrecision.F32 };
         var exact = await Ask(); var same = await Ask();
         check(shorter.Run.ContextLength == 100 && shorter.Load > first.Load && shorter.Bytes < first.Bytes && shorter.Text == first.Text, $"a shorter context: loaded again, {first.Bytes:N0} -> {shorter.Bytes:N0} bytes");
-        check(exact.Load > shorter.Load && same.Load == exact.Load && (exact.Run.KvPrecision == null || exact.Run.KvPrecision == wanted.KvPrecision && exact.Bytes > shorter.Bytes), $"32 bits: {exact.Run}, {exact.Bytes:N0} bytes, and the same settings load nothing");
+        check(exact.Load > shorter.Load && same.Load == exact.Load && exact.Run.KvPrecision == wanted.KvPrecision && exact.Bytes > shorter.Bytes, $"32 bits: {exact.Run}, {exact.Bytes:N0} bytes, and the same settings load nothing");
         wanted = new() { ContextLength = 100, ExpertCacheBytes = 1 << 20, Drafts = true };
         var nothing = await Ask();
-        check(nothing.Run is { ContextLength: 100, Drafts: false } && nothing.Text == first.Text, $"settings a model has no use for change nothing: {nothing.Run}");
+        check(nothing.Run is { ContextLength: 100, Drafts: false, ExpertMemoryBytes: null, ExpertMisses: null, ExpertsStayInFile: false } && nothing.Text == first.Text, $"settings a model has no use for change nothing: {nothing.Run}");
         // The estimate before a first load, against what the model holds then
         foreach (var settings in new ModelSettings?[] { null, new() { KvPrecision = SpawnDev.ILGPU.ML.Kernels.KVCachePrecision.F32 } })
         {
