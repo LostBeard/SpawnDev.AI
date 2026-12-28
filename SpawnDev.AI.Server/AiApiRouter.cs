@@ -1617,7 +1617,7 @@ public sealed partial class AiApiRouter
                     case "speech" when Speech != null: await Speech.EnsureReadyAsync(t.Aborted); warmed.Add("speech"); break;
                     case "voice" when Voice != null: await Voice.EnsureReadyAsync(t.Aborted); warmed.Add("voice"); break;
                     // ⚠️ "chat" needs a MODEL, unlike the other three - each of those owns exactly one.
-                    // Body: { kinds: ["chat"], model: "..." }. Without a model there is nothing to warm and
+                    // Body: { kinds: ["chat"], model: "...", system?, tools?, think? }, the last three as the chat's requests will have them. Without a model there is nothing to warm and
                     // saying so beats silently warming whatever happens to be resident.
                     case "chat":
                     {
@@ -1626,7 +1626,7 @@ public sealed partial class AiApiRouter
                             failed.Add(new { kind, error = "warming \"chat\" requires a \"model\" in the body" });
                         else if (IsChoosy && await ServedAsync(model, t.Aborted) == null)
                             failed.Add(new { kind, error = $"model '{model}' not found" });
-                        else { await _engine.EnsureReadyAsync(model, t.Aborted); warmed.Add("chat"); }
+                        else { await _engine.EnsureReadyAsync(model, GetString(body, "system"), GetTools(body), ReadThink(body), t.Aborted); warmed.Add("chat"); }
                         break;
                     }
                     default: failed.Add(new { kind, error = "no such engine on this server" }); break;

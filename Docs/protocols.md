@@ -39,7 +39,7 @@ when the router has that engine: *(tools)* `Tools` (`AiToolRegistry`), *(images)
 | `POST /api/speak` *(voice)* | SpawnDev | Text to speech. `{ text, voice_id }` for a built-in or prepared voice, or `{ text, reference_samples, reference_text, sample_rate }` to clone -> `{ samples, sample_rate, model, inference_ms, duration_seconds }`. |
 | `POST /api/voices` *(voice)* | SpawnDev | Prepare a cloned voice once: `{ voice_id, display_name, reference_text, reference_samples, sample_rate }`. `reference_text` must be the clip's exact transcript. |
 | `GET /api/voices` *(voice)* | SpawnDev | The voice ids available to `/api/speak`. |
-| `POST /api/warm` | SpawnDev | Load models ahead of use: `{ kinds: ["vad", "speech", "voice"] }` (the default). A kind that fails to warm is reported, not thrown, and loads lazily later. |
+| `POST /api/warm` | SpawnDev | Load models ahead of use: `{ kinds: ["vad", "speech", "voice"] }` (the default), and `"chat"` with a `model`. With `system`, `tools` and `think` as the chat's requests will have them, the chat model reads those ahead: send it when a model is chosen and for each new chat. A message that comes meanwhile goes first. A kind that fails to warm is reported, not thrown, and loads lazily later. |
 
 The audio routes carry PCM as JSON number arrays for now, which works over both transports; a binary frame is the
 planned follow-up and will not change the routes.
