@@ -4,6 +4,12 @@ Notable changes per release. Stable from 1.1.0.
 
 ## Next version (unreleased)
 
+- **Reasoning and tool calls of every model family stay out of the answer.** Only Qwen's `<think>` and Gemma's channels were known, so the reasoning of Mistral, Seed or gpt-oss models went to the screen and
+  was read aloud, and calls in other forms than `<tool_call>` flashed through the stream. SpawnDev.ILGPU.ML's `ChatReplyReader` tells the parts apart now, while the reply is written (`ReplyStreamer`).
+  - After a call the model gets its own words back unchanged (`AiChatResult.Written`), reasoning included, as its chat template expects; it was given the text without its reasoning.
+  - `AiChatResult.Text` has every call as JSON between `<tool_call>` and `</tool_call>`, whichever form the model used.
+  - Text behind a call, or behind a code block in a reply with a call, is streamed; it was only in the finished result.
+  - Gone: `AiChatEngine.ThinkingStreamer` and `AiChatEngine.StripToolCalls`. `StripThinking` knows all forms.
 - FLUX.2 stays loaded, however many pictures it draws. It was dropped and loaded again after 128 pictures of 512x512 (sooner with larger ones), because SpawnDev.ILGPU.ML 5.8.86 left memory on the
   chip for each one. 5.8.87 gives it back, and what was here to work around it is gone. `picture-test` now allows 1 MB between two rounds of stopped, failed and finished pictures, not 8.
 - SpawnDev.ILGPU 5.4.101, SpawnDev.ILGPU.ML 5.8.87, SpawnDev.Hive 0.3.13, SpawnDev.Swarm 0.3.21, SpawnDev.SpawnJS 3.0.23.

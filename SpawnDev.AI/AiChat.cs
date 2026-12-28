@@ -124,6 +124,11 @@ public sealed class AiPromptTooLongException(int tokens, int maximum) : NotSuppo
 }
 
 /// <summary>A completed (non-streamed or fully-buffered) chat result.</summary>
+/// <param name="Text">What the model says. Calls of tools stand behind it, each as JSON between &lt;tool_call&gt; and &lt;/tool_call&gt;, whatever form the model gave them.</param>
+/// <param name="PromptTokens">The prompt's length.</param>
+/// <param name="GeneratedTokens">The tokens of the reply, reasoning included.</param>
+/// <param name="Stop">Why the reply ended.</param>
+/// <param name="ToolCalls">The tools the model calls.</param>
 public sealed record AiChatResult(
     string Text,
     int PromptTokens,
@@ -131,11 +136,14 @@ public sealed record AiChatResult(
     AiStopKind Stop,
     IReadOnlyList<AiToolCall> ToolCalls)
 {
-    /// <summary><see cref="Text"/> with the tool-call markup removed (the natural-language preamble).</summary>
+    /// <summary><see cref="Text"/> without the calls.</summary>
     public string TextWithoutToolCalls { get; init; } = Text;
 
-    /// <summary>What the model reasoned before it answered (<see cref="AiChatRequest.Think"/>), else null. It is in no other text of the result.</summary>
+    /// <summary>What the model reasoned before it answered (<see cref="AiChatRequest.Think"/>), else null. Only <see cref="Written"/> has it, too.</summary>
     public string? Thinking { get; init; }
+
+    /// <summary>The reply as the model wrote it, reasoning, calls and all marks included: what belongs into the conversation when it goes on after a call. Null when no model wrote it.</summary>
+    public string? Written { get; init; }
 
     /// <summary>Binary artifacts produced by SERVER-side tool executions during this generation
     /// (generated images etc.). UIs render these inline; the text references them as

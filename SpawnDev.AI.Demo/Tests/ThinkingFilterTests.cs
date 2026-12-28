@@ -1,4 +1,5 @@
 using SpawnDev.AI.Server;
+using SpawnDev.ILGPU.ML.Preprocessing;
 
 namespace SpawnDev.AI.Demo.Tests;
 
@@ -24,8 +25,8 @@ public sealed class ThinkingFilterTests
         // so a non-reasoning model must not have its text reshaped in passing.
         Check("Plain answer with no markup.", "Plain answer with no markup.");
         Check("", "");
-        // A lone closer is not a block. Removing it would eat text on a model that merely mentions the tag.
-        Check("An answer </think> with a stray closer.", "An answer </think> with a stray closer.");
+        // A lone closer: the prompt had opened the block (DeepSeek R1), and what stands before it was reasoning.
+        Check("I should be brief.</think>\n\nHello there.", "Hello there.");
 
         // 🔴 UNCLOSED: the budget ran out mid-monologue. Everything after the opener is a severed
         // half-thought, not an answer, and showing it would put the model's private deliberation on screen.
@@ -42,6 +43,10 @@ public sealed class ThinkingFilterTests
         // Mixed families in one reply, in either order.
         Check("<think>a</think><|channel>b<channel|>Answer.", "Answer.");
         Check("<|channel>b<channel|><think>a</think>Answer.", "Answer.");
+        // Mistral, Seed, gpt-oss: until 1.6.2 their reasoning went to the screen.
+        Check("[THINK]I should be brief.[/THINK]Hello there.", "Hello there.");
+        Check("<seed:think>I should be brief.</seed:think>Hello there.", "Hello there.");
+        Check("<|channel|>analysis<|message|>I should be brief.<|end|><|start|>assistant<|channel|>final<|message|>Hello there.", "Hello there.");
         return Task.CompletedTask;
     }
 
@@ -99,7 +104,8 @@ public sealed class ThinkingFilterTests
             ("<think>a < b and </thin air", false, "a < b and </thin air", ""), // never closed: no answer
             ("<|channel>thought\nLarge planets.\n<channel|>Jupiter.", false, "Large planets.", "Jupiter."), // gemma4 names the channel first
             ("<|channel>thought <channel|>Jupiter.", false, "", "Jupiter."),
-            ("<|channel>thoughtful words<channel|>Jupiter.", false, "thoughtful words", "Jupiter."),
+            ("[THINK]First this.[/THINK]The answer.", false, "First this.", "The answer."),
+            ("<|channel|>analysis<|message|>First this.<|end|><|start|>assistant<|channel|>final<|message|>The answer.", false, "First this.", "The answer."),
             (" An indented answer.", false, "", " An indented answer."),
         ];
         foreach (var (text, inside, thinking, answer) in cases)
@@ -110,10 +116,53 @@ public sealed class ThinkingFilterTests
             async Task Assert(string[] deltas, string how)
             {
                 var (thought, said) = ("", "");
-                var filter = new AiChatEngine.ThinkingStreamer(d => { said += d; return Task.CompletedTask; }, t => { thought += t; return Task.CompletedTask; }, inside);
+                var filter = new ReplyStreamer(new ChatReplyReader(null, inside ? "assistant\n<think>\n" : ""), d => { said += d; return Task.CompletedTask; }, t => { thought += t; return Task.CompletedTask; });
                 foreach (var d in deltas) await filter.PushAsync(d);
-                await filter.FlushTailAsync();
-                if (thought != thinking || said != answer) throw new Exception($"\"{text}\" ({how}): thought \"{thought}\", said \"{said}\"");
+                var reply = await filter.FinishAsync();
+                if (thought != thinking || said != answer || reply.Reasoning != thinking || reply.Answer != answer) throw new Exception($"\"{text}\" ({how}): thought \"{thought}\", said \"{said}\"");
+            }
+        }
+    }
+
+    /// <summary>Calls of tools never reach the stream, in whatever form a model writes them, and what is no call does, all of it. The same at every split.</summary>
+    [AiTest(Timeout = 60_000)]
+    public async Task CallsStayOutOfTheStreamAtEverySplit()
+    {
+        string[] weather = ["""{"type":"function","function":{"name":"weather","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}}"""];
+        (string Text, bool Tools, string Answer, int Calls)[] cases =
+        [
+            ("Let me look.\n<tool_call>\n{\"name\": \"weather\", \"arguments\": {\"city\": \"Oslo\"}}\n</tool_call>", true, "Let me look.", 1),
+            ("<tool_call>\n<function=weather>\n<parameter=city>\nOslo\n</parameter>\n</function>\n</tool_call>", true, "", 1),
+            ("[TOOL_CALLS]weather[ARGS]{\"city\": \"Oslo\"}", true, "", 1),
+            ("<|channel|>commentary to=functions.weather<|constrain|>json<|message|>{\"city\": \"Oslo\"}<|call|>", true, "", 1),
+            ("{\"name\": \"weather\", \"arguments\": {\"city\": \"Oslo\"}}", true, "", 1),
+            ("```json\n{\"name\": \"weather\", \"arguments\": {\"city\": \"Oslo\"}}\n```", true, "", 1),
+            ("Sure:\n```json\n{\"name\": \"weather\", \"arguments\": {\"city\": \"Oslo\"}}\n```", true, "Sure:", 1),
+            ("<think>Maybe <tool_call>{\"name\": \"weather\", \"arguments\": {}}</tool_call>? No.</think>It is cold in Oslo.", true, "It is cold in Oslo.", 0), // only considered
+            ("Like this:\n```csharp\nvar a = 1;\n```\nDone.", true, "Like this:\n```csharp\nvar a = 1;\n```\nDone.", 0), // a real code block
+            ("{ is a brace, and ` a tick", true, "{ is a brace, and ` a tick", 0),
+            (" orange, and \"red\".", true, " orange, and \"red\".", 0), // a resumed answer: the space at the splice
+            ("Let me look. <tool_call>{\"name\": \"weather\", \"argu", true, "Let me look.\n<tool_call>{\"name\": \"weather\", \"argu", 0), // the length limit cut it: shown, not silently gone
+            ("Hi. <tool_call>{\"name\": \"weather\", \"arguments\": {}}</tool_call>", false, "Hi.\n<tool_call>\n{\"name\": \"weather\", \"arguments\": {}}\n</tool_call>", 0), // nobody offered a tool: text
+        ];
+        // A reasoning without a beginning, whose end comes when it is out already: nothing of the answer behind it may be missing.
+        var late = "";
+        var taken = new ReplyStreamer(new ChatReplyReader(weather), d => { late += d; return Task.CompletedTask; }, tools: true);
+        foreach (var c in "I should show it.</think>Like this:\n```\na\n```\nDone.") await taken.PushAsync(c.ToString());
+        var whole = (await taken.FinishAsync()).Answer;
+        if (whole != "Like this:\n```\na\n```\nDone." || !late.EndsWith(whole)) throw new Exception($"after a reasoning without a beginning: streamed \"{late}\", said \"{whole}\"");
+        foreach (var (text, tools, answer, calls) in cases)
+        {
+            for (int cut = 0; cut <= text.Length; cut++) await Assert([text[..cut], text[cut..]], $"split at {cut}");
+            await Assert([.. text.Select(c => c.ToString())], "per character");
+
+            async Task Assert(string[] deltas, string how)
+            {
+                var said = "";
+                var filter = new ReplyStreamer(new ChatReplyReader(tools ? weather : null), d => { said += d; return Task.CompletedTask; }, tools: tools);
+                foreach (var d in deltas) await filter.PushAsync(d);
+                var reply = await filter.FinishAsync();
+                if (said != answer || reply.Answer != answer || reply.Calls.Count != calls) throw new Exception($"\"{text}\" ({how}): streamed \"{said}\", said \"{reply.Answer}\", {reply.Calls.Count} calls");
             }
         }
     }
@@ -121,9 +170,9 @@ public sealed class ThinkingFilterTests
     private static async Task AssertStream(string text, string[] deltas, string expected, string how)
     {
         var got = "";
-        var filter = new AiChatEngine.ThinkingStreamer(d => { got += d; return Task.CompletedTask; });
+        var filter = new ReplyStreamer(new ChatReplyReader(), d => { got += d; return Task.CompletedTask; });
         foreach (var d in deltas) await filter.PushAsync(d);
-        await filter.FlushTailAsync();
+        await filter.FinishAsync();
 
         // TrimStart: the whole-string strip trims leading space left where a block was removed, and the
         // streaming path cannot - it has already emitted. Compare on the same footing.

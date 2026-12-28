@@ -279,9 +279,9 @@ public sealed class AiChatEngine : IAiChatService
             if (serverTools is not { Count: > 0 } || result.ToolCalls.Count == 0 || ++round > MaxToolRounds)
                 break;
             // Execute the model's calls server-side and continue the conversation with the results. A resumed first round's message is the
-            // resumed text plus its continuation (result.Text is only the continuation), one assistant turn, not two.
-            if (round == 1 && ResumedText(request, messages) is { } resumed) messages[^1] = new AiChatMessage("assistant", resumed + result.Text);
-            else messages.Add(new AiChatMessage("assistant", result.Text));
+            // resumed text plus its continuation (the result is only the continuation), one assistant turn, not two.
+            if (round == 1 && ResumedText(request, messages) is { } resumed) messages[^1] = new AiChatMessage("assistant", resumed + (result.Written ?? result.Text));
+            else messages.Add(new AiChatMessage("assistant", result.Written ?? result.Text));     // as the model wrote it: its template takes reasoning and calls apart itself
             foreach (var call in result.ToolCalls)
             {
                 var tool = Tools!.Get(call.Name);
@@ -400,8 +400,6 @@ public sealed class AiChatEngine : IAiChatService
         bool think = resumedText == null && (request.Think ?? !SuppressThinking);
         var (promptIds, stopIds) = FitPrompt(lm, request.Options, promptMessages, toolsJson, longPrompt, think);
         if (onStart != null) await onStart().ConfigureAwait(false);
-        // Some templates open the block themselves (Qwen4, DeepSeek R1): then the model's first token is a thought already, and only the end of the block is in its text.
-        bool inside = think && EndsInsideThinking(promptIds, lm.Tokenizer);
         if (!think)
         {
             promptIds = WithThinkingSuppressed(promptIds, lm.Tokenizer, out var how);
@@ -422,6 +420,11 @@ public sealed class AiChatEngine : IAiChatService
             PerfLog?.Invoke($"resuming the final assistant message: +{resumedTokens} tokens ({resumedText.Length} chars) after the generation prompt");
         }
         long buildMs = sw.ElapsedMilliseconds;
+        // 🔴 THE REASONING IS TAKEN OUT FIRST, AND ALWAYS - not only for tool requests, and in the STREAM. Nothing downstream removes it: it renders in the bubble, it is what a room hands the next speaker as something that was said out loud,
+        // and hands-free READS IT ALOUD. A final-only strip would let the whole monologue type itself across the screen and then vanish. When the request asked for it, it gets the reasoning too, but never as text of the answer.
+        // The end of the prompt says where the reply begins: some templates open the reasoning themselves (Qwen4, DeepSeek R1). A resumed reply goes on in the middle of its answer, so there the reader hears nothing of the prompt; it would take
+        // the space at the splice for the one behind the reasoning.
+        var replying = new ReplyStreamer(ChatTemplates.ReaderFor(lm.Gguf, lm.Tokenizer, resumedText != null ? [] : promptIds, toolsJson), onDelta, think ? request.OnThinking : null, tools: toolsJson != null);
 
         var cfg = ToConfig(request.Options, lm.Generator.Engine);
         if (resumedText != null)
@@ -443,30 +446,12 @@ public sealed class AiChatEngine : IAiChatService
         double firstDeltaMs = -1;   // the first text delta, sub-millisecond: the planner's TimeToFirstDeltaMs (the engine's GenerationStats time the rest)
 
         Func<string, Task>? wrapped = null;
-        ToolAwareStreamer? streamer = null;
-        ThinkingStreamer? thinking = null;
         if (onDelta != null)
-        {
-            // Tool requests stream text but must never leak tool-call markup as visible text; the
-            // holdback logic (extracted from the proven Anthropic streaming path) buffers the longest
-            // possible partial "<tool_call>" suffix and stops text at the first full tag.
-            streamer = toolsJson != null ? new ToolAwareStreamer(onDelta) : null;
-            Func<string, Task> sink = streamer != null ? streamer.PushAsync : onDelta;
-
-            // 🔴 THINKING IS FILTERED FIRST, AND ALWAYS - not only for tool requests. A hybrid reasoning
-            // model (Qwen3) emits its chain of thought in <think>…</think> ahead of the answer, and nothing
-            // downstream removes it: it renders in the bubble, it is what a room hands the next speaker as
-            // something that was said out loud, and hands-free READS IT ALOUD. Filtering in the STREAM
-            // rather than at the end matters - a final-only strip would let the whole monologue type itself
-            // across the screen and then vanish.
-            // When the request asked for it, it gets the reasoning too, but never as text of the answer.
-            thinking = new ThinkingStreamer(sink, think ? request.OnThinking : null, inside);
             wrapped = async d =>
             {
                 if (firstMs < 0) { firstMs = sw.ElapsedMilliseconds; firstDeltaMs = sw.Elapsed.TotalMilliseconds; }
-                await thinking.PushAsync(d).ConfigureAwait(false);
+                await replying.PushAsync(d).ConfigureAwait(false);
             };
-        }
 
         // Not streamed: a hook that only times the first text delta, so a non-streamed pass reports the same TimeToFirstDeltaMs.
         wrapped ??= _ =>
@@ -484,23 +469,15 @@ public sealed class AiChatEngine : IAiChatService
         if (res.Stop != StopReason.Cancelled)
             lease.RecordPass(res.Stats, firstDeltaMs >= 0 ? firstDeltaMs - loadMs : null);
 
-        // ⚠️ Parse tool calls from the VISIBLE text, not the raw. A model that reasons about calling a
-        // tool writes the call inside its think block ("maybe I should <tool_call>…"); parsing the raw
-        // text would EXECUTE a call the model was only considering.
-        var (thought, visible) = ThinkingParser.Split(res.Text, inside);
-        var calls = toolsJson != null
-            ? ChatTemplates.ParseToolCalls(visible).Select(tc => new AiToolCall(tc.Name, tc.ArgumentsJson)).ToList()
-            : new List<AiToolCall>();
+        // ⚠️ A model that reasons about calling a tool writes the call inside its reasoning ("maybe I should <tool_call>…"). The reader leaves it there: executing it would run a call the model was only considering.
+        if (onDelta == null) await replying.PushAsync(res.Text).ConfigureAwait(false);
+        var reply = await replying.FinishAsync().ConfigureAwait(false);
+        var calls = reply.Calls.Select(c => new AiToolCall(c.Name, c.ArgumentsJson)).ToList();
+        var visible = ReplyStreamer.WithCalls(reply.Answer, reply.Calls);
 
-        // Release any tail the thinking filter was holding (a trailing "<thi" that never became a tag)
-        // BEFORE the tool streamer flushes, since it feeds into it.
-        if (thinking != null) await thinking.FlushTailAsync().ConfigureAwait(false);
-        if (streamer != null && calls.Count == 0)
-            await streamer.FlushTailAsync().ConfigureAwait(false);   // no tool call - release the held-back tail
-
-        // Thinking that never closed means the budget ran out mid-monologue: there IS no answer, and the
+        // Reasoning that never closed means the budget ran out mid-monologue: there IS no answer, and the
         // caller would otherwise get a silent empty reply with no idea why.
-        if (visible.Trim().Length == 0 && thought.Length > 0)
+        if (reply.StillReasoning)
             PerfLog?.Invoke($"THINKING NEVER CLOSED on {request.Model}: the whole {res.GeneratedTokens}-token "
                 + "budget went into reasoning, so the reply is empty. Raise MaxOutputTokens.");
 
@@ -537,11 +514,9 @@ public sealed class AiChatEngine : IAiChatService
         return new AiChatResult(visible, res.PromptTokens - resumedTokens, res.GeneratedTokens + resumedTokens, ToStopKind(res.Stop), calls)
         {
             Timings = timings,
-            Thinking = think && thought.Length > 0 ? thought : null,
-            // A reply that was nothing but Llama's pythonic calls has no words left to show or speak.
-            TextWithoutToolCalls = calls.Count == 0 ? visible
-                : ChatTemplates.IsOnlyPythonicCalls(visible) ? ""
-                : StripToolCalls(visible).Trim(),
+            Thinking = think && reply.Reasoning.Length > 0 ? reply.Reasoning : null,
+            TextWithoutToolCalls = reply.Answer,
+            Written = res.Text,
         };
     }
 
@@ -717,73 +692,6 @@ public sealed class AiChatEngine : IAiChatService
         return result.Length < 300 ? result : result[..300];
     }
 
-    // ── Streaming tool-markup holdback ──
-    // A small model emits its tool call in several shapes: the instructed <tool_call>…</tool_call>, a
-    // markdown ```json fence, or a bare {"name":…} object (qwen2.5-0.5b does ALL THREE). ParseToolCalls
-    // catches every shape at the END of the round - but a naive stream flashes the raw JSON on screen
-    // before that (TJ, 2026-07-05: the browser chat showed the generate_image JSON as text). This holds
-    // text back at the first sign of ANY tool-call opener. If the round turns out NOT to be a tool call
-    // (calls.Count == 0) the engine calls FlushTailAsync and the held text (e.g. a real code block) is
-    // released intact; if it IS a tool call the engine skips the flush and the markup stays suppressed.
-    private sealed class ToolAwareStreamer
-    {
-        private static readonly string[] Openers = { "<tool_call>", "```" };
-        private readonly Func<string, Task> _onDelta;
-        private readonly StringBuilder _sb = new();
-        private int _emitted;
-        private bool _stopText;
-        public ToolAwareStreamer(Func<string, Task> onDelta) => _onDelta = onDelta;
-
-        public async Task PushAsync(string delta)
-        {
-            _sb.Append(delta);
-            if (_stopText) return;
-            var s = _sb.ToString();
-
-            // Earliest position at/after the emitted boundary where a tool call could begin.
-            int stop = -1;
-            foreach (var op in Openers)
-            {
-                int idx = s.IndexOf(op, Math.Max(0, _emitted - op.Length), StringComparison.Ordinal);
-                if (idx >= 0 && (stop < 0 || idx < stop)) stop = idx;
-            }
-            // A response whose first non-whitespace char is '{' is a bare-JSON tool call from the top.
-            int fnw = FirstNonWhitespace(s);
-            if (fnw >= 0 && s[fnw] == '{' && (stop < 0 || fnw < stop)) stop = fnw;
-
-            if (stop >= 0) { await FlushAsync(stop).ConfigureAwait(false); _stopText = true; return; }
-
-            // Hold back the longest trailing run that could be the start of an opener (never emit half a fence).
-            int hold = 0;
-            foreach (var op in Openers)
-            {
-                int maxH = Math.Min(op.Length - 1, s.Length - _emitted);
-                for (int h = maxH; h > hold; h--)
-                    if (s.AsSpan(s.Length - h).SequenceEqual(op.AsSpan(0, h))) { hold = h; break; }
-            }
-            await FlushAsync(s.Length - hold).ConfigureAwait(false);
-        }
-
-        // Called only when the round produced NO tool call: whatever was held back is real content, so
-        // release ALL of it (even if we had paused on a '{' or ``` that turned out to be legitimate).
-        public Task FlushTailAsync() => FlushAsync(_sb.Length);
-
-        private async Task FlushAsync(int upTo)
-        {
-            if (upTo > _emitted)
-            {
-                await _onDelta(_sb.ToString(_emitted, upTo - _emitted)).ConfigureAwait(false);
-                _emitted = upTo;
-            }
-        }
-
-        private static int FirstNonWhitespace(string s)
-        {
-            for (int i = 0; i < s.Length; i++) if (!char.IsWhiteSpace(s[i])) return i;
-            return -1;
-        }
-    }
-
     /// <summary>
     /// Ask hybrid reasoning models NOT to think, rather than thinking and having it hidden. Default true.
     /// </summary>
@@ -849,51 +757,8 @@ public sealed class AiChatEngine : IAiChatService
         return result.ToArray();
     }
 
-    /// <summary>Whether the prompt ends in an open think block.</summary>
-    private static bool EndsInsideThinking(int[] promptIds, SentencePieceTokenizer tokenizer)
-        => tokenizer.TryGetId("<think>", out var open) && Array.LastIndexOf(promptIds, open) is var at && at >= Math.Max(0, promptIds.Length - 8)
-            && !(tokenizer.TryGetId("</think>", out var close) && Array.IndexOf(promptIds, close, at) >= 0);
-
-    // ── Streaming thinking-markup suppression ──
-    // A hybrid reasoning model emits <think>…</think> before its answer. That is private deliberation, not
-    // a reply: it must never be rendered, never enter a group transcript as something a character said, and
-    // above all never be spoken by the TTS. Mirrors ToolAwareStreamer deliberately - same holdback idea, so
-    // a partial "<thi" at a delta boundary is never flashed on screen.
-    /// <summary>Public so the delta-boundary behaviour can be tested at every possible split.</summary>
-    public sealed class ThinkingStreamer
-    {
-        private readonly Func<string, Task> _onDelta;
-        private readonly Func<string, Task>? _onThinking;
-        private readonly ThinkingParser _parser;
-
-        /// <param name="onDelta">Gets the answer.</param>
-        /// <param name="onThinking">Gets the reasoning, without its markup. Null: it is dropped.</param>
-        /// <param name="inside">The prompt has opened the block already.</param>
-        public ThinkingStreamer(Func<string, Task> onDelta, Func<string, Task>? onThinking = null, bool inside = false)
-            => (_onDelta, _onThinking, _parser) = (onDelta, onThinking, new ThinkingParser(inside));
-
-        public Task PushAsync(string delta) => PassAsync(_parser.Push(delta));
-
-        /// <summary>Release anything held back that turned out not to be a tag.</summary>
-        public Task FlushTailAsync() => PassAsync(_parser.Push("", final: true));
-
-        private async Task PassAsync(List<(bool Thinking, string Text)> parts)
-        {
-            foreach (var (thinking, text) in parts)
-                if (!thinking) await _onDelta(text).ConfigureAwait(false);
-                else if (_onThinking != null) await _onThinking(text).ConfigureAwait(false);
-        }
-    }
-
-    /// <summary>
-    /// Remove &lt;think&gt;…&lt;/think&gt; blocks, leaving only what the model meant to say.
-    /// </summary>
-    /// <remarks>
-    /// ⚠️ An UNCLOSED block discards everything after it, deliberately. The model ran out of budget while
-    /// still reasoning, so what follows is a severed half-thought, not an answer - showing it would put
-    /// the model's private deliberation on screen, which is the whole thing this prevents.
-    /// </remarks>
-    public static string StripThinking(string text) => string.IsNullOrEmpty(text) ? text : ThinkingParser.Split(text).Answer;
+    /// <summary>A reply without the model's reasoning, in whatever form it is written. A reasoning that never ends leaves nothing: it is a severed half-thought, not an answer.</summary>
+    public static string StripThinking(string text) => string.IsNullOrEmpty(text) ? text : ChatTemplates.ReadReply(text).Answer;
 
     // ── Mapping helpers ──
     private GenerationConfig ToConfig(AiGenerationOptions o, GgufEngine engine)
@@ -937,24 +802,6 @@ public sealed class AiChatEngine : IAiChatService
         => messages.Select(m => (m.Role, m.Content)).ToList();
 
     private string FirstOrDefaultModel(string model) => model; // resolution happens in the provider
-
-    /// <summary>Remove &lt;tool_call&gt;…&lt;/tool_call&gt; blocks, leaving the natural-language preamble.</summary>
-    public static string StripToolCalls(string text)
-    {
-        const string open = "<tool_call>", close = "</tool_call>";
-        var sb = new StringBuilder();
-        int i = 0;
-        while (true)
-        {
-            int s = text.IndexOf(open, i, StringComparison.Ordinal);
-            if (s < 0) { sb.Append(text, i, text.Length - i); break; }
-            sb.Append(text, i, s - i);
-            int e = text.IndexOf(close, s, StringComparison.Ordinal);
-            if (e < 0) break;
-            i = e + close.Length;
-        }
-        return sb.ToString();
-    }
 }
 
 /// <summary>
