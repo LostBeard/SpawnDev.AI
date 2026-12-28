@@ -275,16 +275,8 @@ internal static class PictureChecks
                     used.Add(Used());
                 }
                 check(slowest < 1, $"it stops soon after it is asked to ({slowest:F2} s at the most)");
-                // At most two of a round's pictures reach the pixels. What SpawnDev.ILGPU.ML 5.8.86 leaves for each of them: see AiImageEngine.MostLeftBehind.
-                var most = engine.MostLeftBehind;
-                engine.MostLeftBehind = 1;
-                await engine.GenerateAsync(new AiImageRequest(Words) { Seed = 7, Take = take });
-                check(!engine.IsLoaded && Used() <= empty + 1_000_000 && taken.AsSpan().SequenceEqual(first.Rgba), "before too much of that is there the model goes");
-                engine.MostLeftBehind = most;
-                await engine.GenerateAsync(new AiImageRequest(Words) { Seed = 7, Take = take });
-                check(engine.IsLoaded && taken.AsSpan().SequenceEqual(first.Rgba), "and it comes back for the next picture, which is the same");
                 await engine.EvictAsync();
-                check(used[2] - used[1] <= 2 * (4L << 20) && Used() <= empty + 1_000_000, $"nothing of what was stopped or failed is left on the chip ({string.Join(", ", used.Select(u => $"{u:N0}"))} bytes after each round; without the model {empty:N0} before, {Used():N0} after)");
+                check(used[2] - used[1] <= 1_000_000 && Used() <= empty + 1_000_000, $"nothing of what was stopped or failed is left on the chip ({string.Join(", ", used.Select(u => $"{u:N0}"))} bytes after each round; without the model {empty:N0} before, {Used():N0} after)");
             }
 
             if (toy)

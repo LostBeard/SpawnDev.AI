@@ -2,6 +2,12 @@
 
 Notable changes per release. Stable from 1.1.0.
 
+## Next version (unreleased)
+
+- FLUX.2 stays loaded, however many pictures it draws. It was dropped and loaded again after 128 pictures of 512x512 (sooner with larger ones), because SpawnDev.ILGPU.ML 5.8.86 left memory on the
+  chip for each one. 5.8.87 gives it back, and what was here to work around it is gone. `picture-test` now allows 1 MB between two rounds of stopped, failed and finished pictures, not 8.
+- SpawnDev.ILGPU 5.4.101, SpawnDev.ILGPU.ML 5.8.87, SpawnDev.Hive 0.3.13, SpawnDev.Swarm 0.3.21, SpawnDev.SpawnJS 3.0.23.
+
 ## SpawnDev.AI.Server 1.6.1 + SpawnDev.AI 1.6.1 + SpawnDev.AI.Hive 1.6.1 - 2026-12-27 - Room for pictures by what they take
 
 - Fixed: room was made for a picture of 512x512, whatever the size. With `flux2-klein` a larger one, or one with pictures to change, went over the budget when a chat was loaded beside it.
