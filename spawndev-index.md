@@ -184,7 +184,7 @@ Repo: https://github.com/LostBeard/BlockBenchSkinFixer - full README + CHANGELOG
 ## BrainSpawn
 Run, serve, train and share AI models on your own devices. One app, in a browser tab or on the desktop. C#, no Python.
 
-Run, serve, train and share AI models on your own devices. One app, in a browser tab or on the desktop.  > **Status: early preview.** Chats, assistants, the hive of your own devices, pictures, short videos, 3D objects and speech work, in the browser and on the Windows desktop, with small and middle-sized models. > Models can learn in the desktop app. The plan is in [Plans/PLAN-BrainSpawn.md](Plans/PLAN-BrainSpawn.md).   *Five computers in one chat: two Windows PCs and three Macs. Each of the five assistants has its model on another one of them. The picture was drawn on the PC with the largest ...
+Run, serve, train and share AI models on your own devices, in a browser tab or as a desktop app.  > **Status: early preview.** You can already chat, create assistants, connect your devices into a hive, and make pictures, short videos, 3D objects and speech. All of this works both in the browser and in the > Windows app, with small and medium-sized models. Training models requires the desktop app. See [the plan](Plans/PLAN-BrainSpawn.md) for what comes next.   *Five computers in one chat: two Windows PCs and three Macs. Each assistant runs on a different computer. The PC with the most powerful ...
 
 Repo: https://github.com/LostBeard/BrainSpawn - full README + CHANGELOG available via github_lookup.
 
