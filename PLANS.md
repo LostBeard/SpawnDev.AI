@@ -1,6 +1,6 @@
-# What TJ asked for: SpawnDev.AI
+# SpawnDev.AI: plans
 
-TJ's own wishes, with date and state. Read it at the start of a session, add a new wish the same day, go through it before each release.
+What TJ asked for, with date and state. Read it at the start of a session, add a new wish the same day, go through it before each release.
 Collected on 2026-12-28 from `todo.md`, from TJ's messages to Data since 2026-11-27, and from what Worf passed on. Older wishes may be missing: add them when they turn up.
 
 | Date | Wish | State |
