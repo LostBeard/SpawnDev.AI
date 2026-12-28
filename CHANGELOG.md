@@ -2,7 +2,7 @@
 
 Notable changes per release. Stable from 1.1.0.
 
-## Next version (unreleased)
+## SpawnDev.AI.Server 1.7.0 + SpawnDev.AI 1.7.0 + SpawnDev.AI.Hive 1.7.0 - 2026-12-28 - Every model in its own words
 
 - **Reasoning and tool calls of every model family stay out of the answer.** Only Qwen's `<think>` and Gemma's channels were known, so the reasoning of Mistral, Seed or gpt-oss models went to the screen and
   was read aloud, and calls in other forms than `<tool_call>` flashed through the stream. SpawnDev.ILGPU.ML's `ChatReplyReader` tells the parts apart now, while the reply is written (`ReplyStreamer`).
@@ -11,6 +11,7 @@ Notable changes per release. Stable from 1.1.0.
   - Text behind a call, or behind a code block in a reply with a call, is streamed; it was only in the finished result.
   - Gated by `reply-test` with Ministral 3, Llama 3.1 and Qwen3, and by text tests at every split.
   - Gone: `AiChatEngine.ThinkingStreamer` and `AiChatEngine.StripToolCalls`. `StripThinking` knows all forms.
+- Every model's prompt is written by the chat template in its file (SpawnDev.ILGPU.ML 5.8.87), so models with another format than ChatML, Llama 3, Gemma or Qwen4 can chat, too: Mistral, Phi, Granite, OLMo and more.
 - FLUX.2 stays loaded, however many pictures it draws. It was dropped and loaded again after 128 pictures of 512x512 (sooner with larger ones), because SpawnDev.ILGPU.ML 5.8.86 left memory on the
   chip for each one. 5.8.87 gives it back, and what was here to work around it is gone. `picture-test` now allows 1 MB between two rounds of stopped, failed and finished pictures, not 8.
 - Greedy answers can differ from 1.6.1's, by SpawnDev.ILGPU.ML 5.8.87: Llama 3.1's prompt has the header with the end of its knowledge, as its template writes it, and models that run on the session engine
