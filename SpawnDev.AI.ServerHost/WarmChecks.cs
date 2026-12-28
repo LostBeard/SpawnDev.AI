@@ -47,7 +47,57 @@ internal static class WarmChecks
         await chat.EnsureReadyAsync(modelA);
         Check(registry.IsLoaded && warmDecodes == 4, $"A -> B -> A warms A again (resident {registry.IsLoaded}, decodes {warmDecodes})");
 
+        // The start of the conversations is read ahead, over the route a page uses, and its first message goes on behind it.
+        string system = "You are the assistant of a small library in the mountains. " + string.Join(" ", Enumerable.Range(1, 60).Select(i => $"Rule {i}: be brief, friendly and exact about shelf {i}."));
+        string tool = """{"type":"function","function":{"name":"find_book","description":"Finds a book by its title.","parameters":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}}}""";
+        var router = new AiApiRouter(chat);
+        async Task<string> Ask(string path, object body)
+        {
+            var to = new Recorder();
+            await router.TryHandleAsync("POST", path, System.Text.Json.JsonSerializer.SerializeToElement(body), to);
+            return to.Body;
+        }
+        System.Text.Json.JsonElement Tool() => System.Text.Json.JsonDocument.Parse(tool).RootElement;
+        object Message(string text) => new { model = modelB, stream = false, think = false, tools = new[] { Tool() }, options = new { num_predict = 8, temperature = 0 }, messages = new[] { new { role = "system", content = system }, new { role = "user", content = text } } };
+        int read = -1;
+        chat.PassObserver = pass => read = pass.PromptTokenIds.Length - pass.ReusedPrefixTokens;
+        async Task<int> ReadNew(object message) { read = -1; await Ask("/api/chat", message); return read; }
+
+        await registry.EvictAsync();
+        await chat.EnsureReadyAsync(modelB);
+        int cold = await ReadNew(Message("Where are the maps?"));
+        await registry.EvictAsync();
+        string warmed = await Ask("/api/warm", new { kinds = new[] { "chat" }, model = modelB, system, tools = new[] { Tool() }, think = false });
+        int ahead = await ReadNew(Message("Where are the maps?"));
+        Check(warmed.Contains("chat") && cold > 500 && ahead < 40, $"the first message after /api/warm with a system text and a tool reads {ahead} tokens, without them {cold}");
+        int decodes = warmDecodes;
+        await chat.EnsureReadyAsync(modelB);
+        Check(warmDecodes == decodes && await ReadNew(Message("Where are the maps?")) < 40, "making a model ready that has answered does nothing");
+
+        // A message that comes meanwhile goes first, and the load it waits for is not begun again.
+        await registry.EvictAsync();
+        long loads = registry.LoadGeneration;
+        var log = new List<string>();
+        chat.PerfLog = line => { lock (log) log.Add(line); };
+        var ready = chat.EnsureReadyAsync(modelB, system, [tool], false);
+        await Task.Delay(50);
+        var answer = await chat.ChatAsync(new AiChatRequest { Model = modelB, Messages = [new("user", "What is the capital of France? Answer with one word.")], Think = false, Options = new() { MaxOutputTokens = 12, Temperature = 0 } });
+        await ready;
+        Check(answer.Text.Contains("Paris") && registry.LoadGeneration == loads + 1 && log.Exists(l => l.Contains("goes first")) && !log.Exists(l => l.Contains("read the start")),
+            $"a message during it goes first: \"{answer.Text.Trim()}\", {registry.LoadGeneration - loads} load");
+
         Console.WriteLine($"RESULTS: Failed: {failures}");
         return failures;
+    }
+
+    private sealed class Recorder : IAiServerTransport
+    {
+        public string Body = "";
+        public CancellationToken Aborted => default;
+        public Task WriteJsonAsync(int statusCode, object payload) => WriteTextAsync(statusCode, System.Text.Json.JsonSerializer.Serialize(payload));
+        public Task WriteTextAsync(int statusCode, string text) { Body = text; return Task.CompletedTask; }
+        public Task StartEventStreamAsync(AiEventStreamKind kind) => Task.CompletedTask;
+        public Task WriteEventAsync(string? eventName, object payload) => Task.CompletedTask;
+        public Task WriteRawAsync(string text) => Task.CompletedTask;
     }
 }

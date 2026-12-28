@@ -76,6 +76,7 @@ public sealed class AiChatEngine : IAiChatService
 
     private string? _warmedModel;
     private long _warmedGeneration = -1; // ModelRegistry.LoadGeneration when _warmedModel was warmed
+    private readonly HashSet<CancellationTokenSource> _warming = []; // under its own lock: a message stops them all
 
     /// <summary>
     /// Make <paramref name="model"/> resident AND compiled, by running a real short generation.
@@ -104,26 +105,77 @@ public sealed class AiChatEngine : IAiChatService
     /// and repeat calls are free.
     /// </para>
     /// </remarks>
-    public async Task EnsureReadyAsync(string model, CancellationToken ct = default)
+    public Task EnsureReadyAsync(string model, CancellationToken ct = default) => EnsureReadyAsync(model, null, null, null, ct);
+
+    /// <summary>
+    /// The same, and it reads what the conversations will begin with: a system text and tools of thousands of tokens then keep nobody waiting, since a prompt that begins the same goes on behind them. Call it when a model is
+    /// chosen, and again for a new chat. A message that comes meanwhile stops it and has only the step to wait for that is running. It takes the place of the conversation before it, which reads its texts again if it goes on.
+    /// </summary>
+    /// <param name="model">The model.</param>
+    /// <param name="system">The system text, exactly as the requests will have it.</param>
+    /// <param name="toolsJson">The tools, exactly as the requests will have them. Null: the server's own, as in a request.</param>
+    /// <param name="think">As in the requests (<see cref="AiChatRequest.Think"/>): some models are told in the first turn.</param>
+    /// <param name="ct">Stops it.</param>
+    public async Task EnsureReadyAsync(string model, string? system, IReadOnlyList<string>? toolsJson = null, bool? think = null, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(model)) throw new ArgumentException("No model to warm.", nameof(model));
         // Warm only if this model is still resident from the load that was warmed: an eviction (the image engine
         // freeing VRAM, a hive Unload) or a swap A -> B -> A leaves the name equal but the warm state gone.
-        if (_warmedModel == model && _registry.IsLoaded && _registry.LoadGeneration == _warmedGeneration) return;
+        bool warm = _warmedModel == model && _registry.IsLoaded && _registry.LoadGeneration == _warmedGeneration;
+        bool begins = !string.IsNullOrEmpty(system) || toolsJson is { Count: > 0 };
+        if (warm && !begins) return;
 
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        await ChatAsync(new AiChatRequest
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        lock (_warming) _warming.Add(stop);
+        try
         {
-            Model = model,
-            Messages = new[] { new AiChatMessage("user", "Hi") },
-            Options = new AiGenerationOptions { MaxOutputTokens = 8, Strategy = "greedy" },
-        }, ct).ConfigureAwait(false);
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            // Loaded first, and a message does not stop that: it needs the same model, and would have to begin the load again.
+            await (await _registry.AcquireAsync(model, ct).ConfigureAwait(false)).DisposeAsync().ConfigureAwait(false);
+            stop.Token.ThrowIfCancellationRequested();
+            if (!warm)
+            {
+                await GenerateAsync(new AiChatRequest
+                {
+                    Model = model,
+                    Messages = [new("user", "Hi")],
+                    Options = new AiGenerationOptions { MaxOutputTokens = 8, Strategy = "greedy" },
+                }, null, null, stop.Token).ConfigureAwait(false);
+                stop.Token.ThrowIfCancellationRequested();
+                _warmedModel = model;
+                _warmedGeneration = _registry.LoadGeneration;
+                PerfLog?.Invoke($"[AiChatEngine] warm decode of {model}: {clock.Elapsed.TotalSeconds:F1}s "
+                              + "(load + kernel compilation + decode capture; a real turn after this should reach "
+                              + "its first token quickly - if it does not, the cost is the graph, not the compile)");
+            }
+            if (!begins) return;
+            clock.Restart();
+            var read = await GenerateAsync(new AiChatRequest
+            {
+                Model = model,
+                Messages = string.IsNullOrEmpty(system) ? [new("user", "Hello")] : [new("system", system), new("user", "Hello")],
+                ToolsJson = toolsJson, Think = think,
+                Options = new AiGenerationOptions { MaxOutputTokens = 1, Strategy = "greedy" },
+            }, null, null, stop.Token).ConfigureAwait(false);
+            if (!stop.IsCancellationRequested) PerfLog?.Invoke($"[AiChatEngine] read the start of the conversations ahead: {read.PromptTokens} tokens in {clock.Elapsed.TotalSeconds:F1}s");
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { PerfLog?.Invoke($"[AiChatEngine] a message came while {model} was made ready, and goes first"); }
+        finally { lock (_warming) _warming.Remove(stop); }
+    }
 
-        _warmedModel = model;
-        _warmedGeneration = _registry.LoadGeneration;
-        PerfLog?.Invoke($"[AiChatEngine] warm decode of {model}: {clock.Elapsed.TotalSeconds:F1}s "
-                      + "(load + kernel compilation + decode capture; a real turn after this should reach "
-                      + "its first token quickly - if it does not, the cost is the graph, not the compile)");
+    // A message goes before making ready: it does the same work, for an answer that somebody waits for.
+    private void StopWarming()
+    {
+        lock (_warming) foreach (var stop in _warming) stop.Cancel();
+    }
+
+    private async Task<AiChatResult> AnswerAsync(AiChatRequest request, Func<string, Task>? onDelta, Func<Task>? onStart, CancellationToken ct)
+    {
+        StopWarming();
+        var result = await GenerateAsync(request, onDelta, onStart, ct).ConfigureAwait(false);
+        // An answer has built all that making ready builds. Doing that again would only push this conversation out of the model's memory.
+        if (result.GeneratedTokens > 1) (_warmedModel, _warmedGeneration) = (request.Model, _registry.LoadGeneration);
+        return result;
     }
 
     public Task<IReadOnlyList<AiModelInfo>> ListModelsAsync(CancellationToken ct = default)
@@ -169,14 +221,14 @@ public sealed class AiChatEngine : IAiChatService
     }
 
     public Task<AiChatResult> ChatAsync(AiChatRequest request, CancellationToken ct = default)
-        => GenerateAsync(request, null, null, ct);
+        => AnswerAsync(request, null, null, ct);
 
     // The request's `adapter` field as the registry's AdapterRef (strength 1 when not given), or null when it named none.
     private static AdapterRef? RequestAdapter(AiChatRequest request)
         => request.Adapter is { } name ? new AdapterRef(name, request.AdapterStrength ?? 1f) : null;
 
     public Task<AiChatResult> ChatStreamAsync(AiChatRequest request, Func<string, Task> onDelta, CancellationToken ct = default)
-        => GenerateAsync(request, onDelta, null, ct);
+        => AnswerAsync(request, onDelta, null, ct);
 
     /// <summary>
     /// As the other overload. <paramref name="onStart"/> is called once, when the model is loaded and the prompt fits into it, before anything is generated: what can
@@ -184,7 +236,7 @@ public sealed class AiChatEngine : IAiChatService
     /// with a status until then. It is not called for an answer without a prompt (the image tool forced by <see cref="ForceImageToolOnIntent"/>).
     /// </summary>
     public Task<AiChatResult> ChatStreamAsync(AiChatRequest request, Func<string, Task> onDelta, Func<Task>? onStart, CancellationToken ct = default)
-        => GenerateAsync(request, onDelta, onStart, ct);
+        => AnswerAsync(request, onDelta, onStart, ct);
 
     /// <summary>Server-side tools (generate_image etc.). When set AND the client sent no tools of
     /// its own, tool definitions are injected and the model's calls are EXECUTED here - the agentic

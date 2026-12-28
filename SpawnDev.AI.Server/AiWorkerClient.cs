@@ -365,10 +365,21 @@ public sealed class AiWorkerClient : IAiFrameChannel
     /// </remarks>
     /// <param name="kinds">"vad", "speech", "voice", "chat". Empty warms vad, speech and voice.</param>
     /// <param name="model">The chat model to warm; ignored by every other kind.</param>
+    public Task<(string[] Warmed, (string Kind, string Error)[] Failed)> WarmAsync(string[] kinds, string? model) => WarmAsync(kinds, model, null);
+
+    /// <summary>
+    /// The same, and the chat model reads what the conversations will begin with, so that the first message does not wait for it (<see cref="AiChatEngine.EnsureReadyAsync(string, string?, IReadOnlyList{string}?, bool?, CancellationToken)"/>).
+    /// Call it when a model is chosen and for a new chat. A message that comes meanwhile goes first.
+    /// </summary>
+    /// <param name="kinds">"vad", "speech", "voice", "chat". Empty warms vad, speech and voice.</param>
+    /// <param name="model">The chat model to warm; ignored by every other kind.</param>
+    /// <param name="system">The system text, exactly as the requests will have it.</param>
+    /// <param name="toolsJson">The tools, exactly as the requests will have them.</param>
+    /// <param name="think">As in the requests.</param>
     public async Task<(string[] Warmed, (string Kind, string Error)[] Failed)> WarmAsync(
-        string[] kinds, string? model)
+        string[] kinds, string? model, string? system, IReadOnlyList<string>? toolsJson = null, bool? think = null)
     {
-        var body = JsonSerializer.Serialize(new { kinds, model }, J);
+        var body = JsonSerializer.Serialize(new { kinds, model, system, think, tools = toolsJson?.Select(t => JsonDocument.Parse(t).RootElement) }, J);
         var json = await RequestJsonAsync("POST", "/api/warm", body);
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
