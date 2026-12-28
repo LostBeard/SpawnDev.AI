@@ -14,6 +14,8 @@ Notable changes per release. Stable from 1.1.0.
   The answer may change at any time: the model is loaded again for the next request. `ModelRegistry.RunInfo` tells what a loaded model really runs with, and how many of its last drafts were right. Gated by `local-models-test`.
 - The memory a model on the disk is expected to need before its first load comes from SpawnDev.ILGPU.ML's `ModelNeeds`, which knows blocks without a store of their own and what a model works with, no longer from the size of the file and an equal store for each block.
 - A resumed answer goes on without the space that some vocabularies put in front of every text (`SentencePieceTokenizer.EncodeContinuation`).
+- On SpawnDev.Hive 0.3.14, SpawnDev.Swarm 0.3.22 and SpawnDev.RTC 2.5.25. **Security, desktop only: a connected peer could hang a data channel connection with one malformed packet.** A lost connection between two devices comes back within seconds, no longer
+  only when the tracker lists the peers again, and desktop data channels are faster.
 - An unloaded video model leaves nothing behind on the chip. A few small buffers stayed until the garbage collector came.
 - Looped models (Dory 2.0): `HubModelOption.Passes` chooses how often the model goes through its middle blocks, `passes` in a POST to `/ai/models`. Without it the number in the file counts.
 - With the reasoning off, a model whose template always opens a think block (DeepSeek R1, QwQ) gets that block closed. It got a second one inside the first.
