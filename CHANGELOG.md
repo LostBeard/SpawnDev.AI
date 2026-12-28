@@ -14,12 +14,16 @@ Notable changes per release. Stable from 1.1.0.
   The answer may change at any time: the model is loaded again for the next request. `ModelRegistry.RunInfo` tells what a loaded model really runs with, and how many of its last drafts were right. Gated by `local-models-test`.
 - The memory a model on the disk is expected to need before its first load comes from SpawnDev.ILGPU.ML's `ModelNeeds`, which knows blocks without a store of their own and what a model works with, no longer from the size of the file and an equal store for each block.
 - A resumed answer goes on without the space that some vocabularies put in front of every text (`SentencePieceTokenizer.EncodeContinuation`).
-- On SpawnDev.Hive 0.3.14, SpawnDev.Swarm 0.3.22 and SpawnDev.RTC 2.5.25. **Security, desktop only: a connected peer could hang a data channel connection with one malformed packet.** A lost connection between two devices comes back within seconds, no longer
-  only when the tracker lists the peers again, and desktop data channels are faster.
 - An unloaded video model leaves nothing behind on the chip. A few small buffers stayed until the garbage collector came.
 - Looped models (Dory 2.0): `HubModelOption.Passes` chooses how often the model goes through its middle blocks, `passes` in a POST to `/ai/models`. Without it the number in the file counts.
 - With the reasoning off, a model whose template always opens a think block (DeepSeek R1, QwQ) gets that block closed. It got a second one inside the first.
 - `ModelRegistry.EstimateKvBytes` counts the stores that are really made when it has the complete header: one for each pass of a looped model, none for blocks without attention, and one for blocks that share it.
+
+## SpawnDev.AI.Hive 1.7.1 - 2026-12-28 - Security
+
+- **Security, desktop: anyone who joined the hive's tracker room could hang a connection; please update.** One malformed packet was enough, and each connection that hung kept a processor core busy until the process ended. It gave no access to the hive. Browsers are not affected.
+  Fixed in SpawnDev.RTC 2.5.25, which this version needs. SpawnDev.AI and SpawnDev.AI.Server stay at 1.7.0.
+- On SpawnDev.Hive 0.3.14 and SpawnDev.Swarm 0.3.22: a lost connection between two devices comes back within seconds, no longer only when the tracker lists the peers again, and desktop data channels are faster.
 
 ## SpawnDev.AI.Server 1.7.0 + SpawnDev.AI 1.7.0 + SpawnDev.AI.Hive 1.7.0 - 2026-12-28 - Every model in its own words
 
