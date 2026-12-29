@@ -3,7 +3,7 @@
 Status: built on 2026-12-29 (`AiChatEngine.ReadAheadAsync`, `ahead-test`). Open: a picture that is being looked at can only be stopped with the next SpawnDev.ILGPU.ML (`EncodeAsync` with a token).
 
 ## Why
-Worf, 12-29, Qwen3.5 0.8B on a GeForce 940MX, a picture of 1,002 tokens: 20 s to the answer on the desktop. Loading the part that sees takes 0.6 to 1 s of it, the picture itself 11, its tokens in the prompt 8. In a browser about 70 s:
+Worf, 12-29, Qwen3.5 0.8B on a GeForce 940MX, a picture of 1,002 tokens: 20 s to the answer on the desktop. Loading the part that sees takes 0.6 to 1 s of it, the picture itself 11, its tokens in the prompt 8. In a browser about 70 s, on the Intel HD 620 of the same laptop, which Chromium takes there:
 looking at the picture 34, reading the prompt with it 32, loading 3.5 (from the differences of whole questions, one run, ML 5.8.88's kernels). The user attaches the picture and then types for some seconds.
 
 ## What an app does
