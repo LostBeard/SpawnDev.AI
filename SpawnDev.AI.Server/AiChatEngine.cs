@@ -180,7 +180,7 @@ public sealed class AiChatEngine : IAiChatService
     }
 
     // What a mixture of experts waited for in this answer: the experts that were not on the device, prompt included, and in the browser how often its recorded steps stopped for one. Empty for other models.
-    private static string ExpertsOf(GgufTextGenerationPipeline generator, (long Misses, (long Stops, long Steps)? Stopped) before)
+    private static string ExpertsOf(GgufGenerator generator, (long Misses, (long Stops, long Steps)? Stopped) before)
     {
         if (generator.ExpertMisses is not { } misses) return "";
         var stopped = generator.ExpertStops is { } now ? $" stops={now.Stops - (before.Stopped?.Stops ?? 0)} in {now.Steps - (before.Stopped?.Steps ?? 0)} steps" : "";
