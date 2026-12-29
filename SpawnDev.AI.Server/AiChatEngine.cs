@@ -579,7 +579,9 @@ public sealed class AiChatEngine : IAiChatService
         // and hands-free READS IT ALOUD. A final-only strip would let the whole monologue type itself across the screen and then vanish. When the request asked for it, it gets the reasoning too, but never as text of the answer.
         // The end of the prompt says where the reply begins: some templates open the reasoning themselves (Qwen4, DeepSeek R1). A resumed reply goes on in the middle of its answer, so there the reader hears nothing of the prompt; it would take
         // the space at the splice for the one behind the reasoning.
-        var replying = new ReplyStreamer(ChatTemplates.ReaderFor(lm.Gguf, lm.Tokenizer, resumedText != null ? [] : promptIds, toolsJson), onDelta, think ? request.OnThinking : null, tools: toolsJson != null);
+        long shownMs = -1;      // the first text of the answer that is passed on: marks and reasoning can come before it, and TTFT counts them
+        var replying = new ReplyStreamer(ChatTemplates.ReaderFor(lm.Gguf, lm.Tokenizer, resumedText != null ? [] : promptIds, toolsJson), onDelta == null ? null : text => { if (shownMs < 0) shownMs = sw.ElapsedMilliseconds; return onDelta(text); },
+            think ? request.OnThinking : null, tools: toolsJson != null);
 
         var cfg = ToConfig(request.Options, lm.Generator.Engine);
         if (toolsJson != null && (cfg.RepetitionPenalty != 1f || cfg.PresencePenalty != 0f) && CallMarks(lm.Tokenizer, promptIds) is var (callOpens, callCloses))
@@ -644,7 +646,7 @@ public sealed class AiChatEngine : IAiChatService
 
         PerfLog?.Invoke(
             $"{(onDelta != null ? "stream" : "once"),-6} prompt={promptIds.Length,6}tok reused={lm.Generator.LastReusedPrefix,6}tok " +
-            $"TTFT={(firstMs >= 0 ? firstMs : sw.ElapsedMilliseconds),7}ms total={sw.ElapsedMilliseconds,7}ms " +
+            $"TTFT={(firstMs >= 0 ? firstMs : sw.ElapsedMilliseconds),7}ms {(shownMs >= 0 ? $"answer from={shownMs,7}ms " : "")}total={sw.ElapsedMilliseconds,7}ms " +
             $"gen={res.GeneratedTokens,5}tok stop={res.Stop} engine={lm.Generator.Engine}{ExpertsOf(lm.Generator, expertsBefore)}");
 
         double totalMs = sw.Elapsed.TotalMilliseconds;
