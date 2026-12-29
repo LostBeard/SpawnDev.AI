@@ -324,6 +324,7 @@ public sealed class HubModelProvider : IAiModelProvider
         opt = await WithVisionAsync(opt, ct).ConfigureAwait(false);
         long eyes = opt.VisionFile is { } eye && !await IsHereAsync(caching.CacheKey(opt.Repo, eye), caching, ct).ConfigureAwait(false) ? opt.VisionBytes : -1;     // -1: nothing to fetch
         var here = await InstalledAsync(name, ct).ConfigureAwait(false);
+        if (here != null && eyes >= 0 && !await TakesPicturesAsync(opt, ct).ConfigureAwait(false)) eyes = -1;
         if (here != null && eyes < 0)
         {
             await report(new(here.Digest is { } sha ? "sha256:" + sha : opt.CacheFileHint, here.SizeBytes, here.SizeBytes)).ConfigureAwait(false);
@@ -342,7 +343,7 @@ public sealed class HubModelProvider : IAiModelProvider
         foreach (var (repo, file) in opt.Others) before += await FetchFileAsync(repo, file).ConfigureAwait(false);
         before += opt.IsOllama ? await FetchAsync(key, token => OpenModelAsync(opt, token)).ConfigureAwait(false) : await FetchFileAsync(opt.Repo, opt.File).ConfigureAwait(false);
         await report(new(digest, before, before)).ConfigureAwait(false);
-        if (eyes >= 0 && await TakesPicturesAsync().ConfigureAwait(false))
+        if (eyes >= 0 && await TakesPicturesAsync(opt, ct).ConfigureAwait(false))
         {
             // The model answers already; this only adds to what it can do. Its own name, as Ollama's clients show a bar for each file.
             digest = await _source.GetContentIdAsync(opt.Repo, opt.VisionFile!, ct).ConfigureAwait(false) ?? opt.VisionFile!;
@@ -350,14 +351,6 @@ public sealed class HubModelProvider : IAiModelProvider
             before = 0;
             long size = await FetchAsync(last, token => _source.OpenAsync(opt.Repo, opt.VisionFile!, token), last, eyes).ConfigureAwait(false);
             await report(new(digest, size, size)).ConfigureAwait(false);
-        }
-
-        // The model is here now, so its header says whether that file would be of any use.
-        async Task<bool> TakesPicturesAsync()
-        {
-            await using var model = await OpenModelAsync(opt, ct).ConfigureAwait(false);
-            try { return GGUFGraphBuilder.TakesPictures(await GGUFParser.ParseHeaderAsync(model, ct).ConfigureAwait(false)); }
-            catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or EndOfStreamException or OverflowException) { return false; }   // the load says what is wrong with the file
         }
 
         async Task<long> FetchFileAsync(string repo, string file)
@@ -458,13 +451,22 @@ public sealed class HubModelProvider : IAiModelProvider
         OnDeleted?.Invoke(opt.Name);
         return true;
 
-        // The quantizations of a model share this file.
+        // The quantizations of a model share this file. A model that takes no pictures has no use for it, though it lies in the same repository.
         async Task<bool> IsLastWithAsync(string vision)
         {
             foreach (var other in _models)
-                if (other.Repo == opt.Repo && other.File != opt.File && other.VisionFile == vision && await InstalledAsync(other.Name, ct).ConfigureAwait(false) != null) return false;
+                if (other.Repo == opt.Repo && other.File != opt.File && other.VisionFile == vision && await InstalledAsync(other.Name, ct).ConfigureAwait(false) != null
+                    && await TakesPicturesAsync(other, ct).ConfigureAwait(false)) return false;
             return true;
         }
+    }
+
+    // For a model that is here: its header says whether a part that sees would be of any use.
+    private async Task<bool> TakesPicturesAsync(HubModelOption opt, CancellationToken ct)
+    {
+        await using var model = await OpenModelAsync(opt, ct).ConfigureAwait(false);
+        try { return GGUFGraphBuilder.TakesPictures(await GGUFParser.ParseHeaderAsync(model, ct).ConfigureAwait(false)); }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or EndOfStreamException or OverflowException) { return false; }   // the load says what is wrong with the file
     }
 
     /// <summary>Name, size, purpose and how much is cached - what a picker needs before asking.</summary>

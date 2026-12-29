@@ -127,7 +127,8 @@ static class SplitModelChecks
             host.Broken = null;
             host.Asked.Clear();
             Check(await PullAsync(Name) == "" && !host.Asked.Contains(Second) && host.Asked.Contains(Third) && host.Asked.Contains(First), $"the next pull brings what is missing, and that alone: {string.Join(", ", host.Asked.Distinct())}");
-            Check(asked is [600_000, 400_000], $"the host of the server is asked about what is still missing: {string.Join(", ", asked)}");
+            // (with the 1,000 bytes of the file that sees: whether the model has a use for that is known when it is here)
+            Check(asked is [601_000, 401_000], $"the host of the server is asked about what is still missing: {string.Join(", ", asked)}");
             Check(told[^1] is { CompletedBytes: 600_000, TotalBytes: 600_000 } && told.Zip(told.Skip(1)).All(p => p.First.CompletedBytes <= p.Second.CompletedBytes), $"its progress counts all files and never goes back: {string.Join(", ", told.Select(p => p.CompletedBytes).Distinct())}");
             Check(found is { ApproxSizeBytes: 600_000, Parts.Count: 3 } && (await provider.InstalledAsync(Name))?.SizeBytes == 600_000 && await provider.CachedFractionAsync(Name) == 1 && (await provider.ListCachedAsync()).SequenceEqual([Name]), "it is installed, with the size of all of them");
 
@@ -302,9 +303,13 @@ static class SplitModelChecks
             check((await Pull("Q4_K_M")).Count == 0, "a second pull brings nothing");
             var older = await Pull("Q8_0");
             check(older.SequenceEqual([Large]) && told.Exists(o => o is { File: Large, VisionFile: Eye, VisionBytes: 9000 }), $"another quantization shares that file, and the host is told of it: {string.Join(", ", older)}");
+            await store.RemoveAsync(source.CacheKey(Repo, Eye));
             var text = await Pull("Q6_K");
             check(text.SequenceEqual([Reader]), $"a model that takes no pictures leaves it: {string.Join(", ", text)}");
-            await store.RemoveAsync(source.CacheKey(Repo, Eye));
+            int refused = 0;
+            provider.RefusePull = (_, _, _) => { refused++; return Task.FromResult<string?>("full"); };
+            check((await Pull("Q6_K")).Count == 0 && refused == 0, "and pulled again it needs no room");
+            provider.RefusePull = null;
             check(await provider.InstalledAsync($"hf.co/{Repo}:Q8_0") != null, "a model without that file is complete all the same");
             var missing = await Pull("Q8_0");
             check(missing.SequenceEqual([Eye]) && await Here(Eye), $"pulled again, only that file comes: {string.Join(", ", missing)}");

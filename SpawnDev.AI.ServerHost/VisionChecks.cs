@@ -171,7 +171,7 @@ static class VisionChecks
                 var at = (y * Side + x) * 4;
                 (rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]) = inside ? (r, g, b, (byte)255) : ((byte)255, (byte)255, (byte)255, (byte)255);
             }
-        return PngEncoder.EncodeRgba(rgba, Side, Side);
+        return SpawnDev.AI.Server.PngEncoder.EncodeRgba(rgba, Side, Side);
     }
 
     sealed class Recorder : IAiServerTransport
