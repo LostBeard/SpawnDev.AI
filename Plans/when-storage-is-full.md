@@ -44,15 +44,19 @@ Details, settled with Tuvok:
 
 ### 2. By models, not by files
 
-The files of a model go together or not at all. ML knows files; which of them belong to one model is known by the engine (SpawnDev.AI) and by SpawnGen. So the app may hand ML the groups. A file that two models share goes with the last of them.
+The files of a model go together or not at all. **Whoever loads a model gives a group name with the request, and ML keeps it with the file** (Lore's idea: no lists that go out of date). A file can be in several groups and goes with the last of them. Files from before have no group and count as single files. Nothing is guessed from the repository: some hold many independent models. A workflow is no group: with loaders, one text encoder serves several image models.
 
 ### 3. What never goes, under any setting
 
-What is loaded or being read, in this tab or another; what is being downloaded; the old version while an update runs; what this session or this workflow needs.
+What is loaded or being read, in this tab or another; what is being downloaded; the old version while an update runs; and what the app names as needed, such as the files of running and queued runs.
+
+**This replaces "used since the page was opened"** (TJ's decision of 2026-12-15), if TJ agrees. SpawnGen's page stays open for days: after ten workflows everything would be protected, nothing could go, and each new model would be streamed without a word (Lore). What is needed stays, not what was used.
+
+Among the rest, the app can give an order; without one the longest unused goes first. SpawnGen's: unfinished downloads that nobody waits for, files of no open and no saved workflow, files of saved workflows, files of the other open tabs.
 
 ### 4. The user hears of it
 
-Under "make room" too: afterwards, quietly, one line such as "Removed X (4 GB), unused since October, to make room for Y". Nobody has to click, but nobody has to wonder either.
+Under "make room" too: afterwards, quietly, one line such as "Removed X (4 GB), unused since October, to make room for Y". Nobody has to click, but nobody has to wonder either. **A model that doesn't fit** and is downloaded anew in every session gets a line that stays: its size, how much room is missing, whether the disk or the user's own limit is the reason, and the way to where something can be deleted. The report is plain data, as the engine can run in a worker.
 
 ### 5. Asked early
 
@@ -70,12 +74,13 @@ Where the size is known before the first byte, the question comes then and not a
 4. **Who may answer?** Swarm has roles (Worker, Coordinator, Admin, Owner), none of them about deleting, and BrainSpawn invites every device as Coordinator. So the full device decides by a setting of its own: "who may delete models here from another device: nobody / the hive's owner and admins / every device of my hive". It checks that against its own verified registry. Whoever may not gets "no room on <device>" without a list. The default is a question for TJ and Worf.
 5. **A permission is for one device** (Seven found this hole). The router sends a request to the next device when a session closes, and that one may have a model with the same name. So the permission names the device by its key, every other device ignores it, and a request with one is never sent on: when the device is gone, it ends with "<device> is not there any more".
 6. **Loads that nobody asked for directly:** the hive's planner sends some by itself. There is never a question there; the device follows its own setting, and with "always ask" it refuses. Answered with `Failed`, not `Refused` (which means "in use right now" from Hive 0.3.18 on). So that a full disk isn't tried every 30 s, the device's advert says that it has no room to store the model (Hive's part, Seven).
-7. **Older devices** don't know the list: they get the text "no room on <device>".
+7. **What was removed leaves the device's advert at once**, or the router sends work to a model that is gone.
+8. **Older devices** don't know the list: they get the text "no room on <device>".
 
 ## Questions
 
-- **Lore:** is "make room, and say so afterwards" right for SpawnGen? What about the models of the workflow that is open, and of saved ones? Is streaming good enough, or would you rather ask when a model would have to be downloaded again each time?
 - **Worf:** default, setting and the mark "keep": right for the Models page? A chat's download checks no room today when the user agreed earlier; it would go the same way as the others.
+- **TJ:** "what is needed stays" instead of "what was used since the page was opened stays" (section 3).
 - **TJ:** each device its own setting (proposed: yes); who may delete models on it from another device, by default.
 
 ## Answers
@@ -93,6 +98,12 @@ Where the size is known before the first byte, the question comes then and not a
 - **Desktop:** a full disk is treated like a network error, with more attempts and the system's message. It becomes a clear "the disk is full", whatever is decided on the rest.
 - **What was removed** ML can hand over with names, sizes and last use, under every setting.
 - **Hive:** the asking device sees "waiting for an answer", not a download that seems to hang. Nothing is deleted when nobody answers.
+
+### Lore (SpawnGen), 2026-12-29: agrees, with two changes that are in now (sections 2 and 3)
+
+- Never a question that holds up a run: the user queues a workflow and walks away.
+- Which files belong together SpawnGen knows for nodes that name their files and for LTX-Video and FLUX.2 Klein; not for TRELLIS.2, Wan 2.2, Kokoro and others, whose files the library opens. So the library names those groups itself.
+- SpawnGen needs from ML: the report with names, sizes and last use, the order, and the reason with the missing bytes.
 
 ### Seven (hive), 2026-12-29: agrees; read in the code
 
