@@ -120,8 +120,8 @@ static class HuggingFaceChecks
             Check(answer.Status == 400 && worker.Models.Count == 1, $"half a model: {answer.Status} {answer.Body}");
             await router.TryHandleAsync("POST", "/ai/models", JsonSerializer.SerializeToElement(new { name = "x", repo = "a/b", file = "y", sizeBytes = "many" }), answer = new());
             Check(answer.Status == 200 && worker.Models.Count == 2 && worker.Remove("x"), $"a size that is no number counts as unknown: {answer.Status} {answer.Body}");
-            foreach (var (eye, bytes) in new (string?, long)[] { ("mmproj.gguf", 7), (null, 0) })      // the second time as a page that knows nothing of it
-                await router.TryHandleAsync("POST", "/ai/models", JsonSerializer.SerializeToElement(new { name = "sees", repo = "a/b", file = "y", visionFile = eye, visionBytes = bytes }), answer = new());
+            foreach (var (eye, eyeBytes) in new (string?, long)[] { ("mmproj.gguf", 7), (null, 0) })      // the second time as a page that knows nothing of it
+                await router.TryHandleAsync("POST", "/ai/models", JsonSerializer.SerializeToElement(new { name = "sees", repo = "a/b", file = "y", visionFile = eye, visionBytes = eyeBytes }), answer = new());
             Check(worker.Models is [_, { VisionFile: "mmproj.gguf", VisionBytes: 7 }], $"with its part that sees, which stays: {worker.Models[^1].VisionFile} {worker.Models[^1].VisionBytes}");
             await router.TryHandleAsync("POST", "/ai/models", JsonSerializer.SerializeToElement(new { name = "sees", repo = "a/b", file = "another" }), answer = new());
             Check(worker.Models[^1].VisionFile == null && worker.Remove("sees"), "but not with another file under the same name");
