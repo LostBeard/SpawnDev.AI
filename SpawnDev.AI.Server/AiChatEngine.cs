@@ -131,7 +131,12 @@ public sealed class AiChatEngine : IAiChatService
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         using var load = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var warming = new Warming(model, stop, load);
-        lock (_warming) _warming.Add(warming);
+        lock (_warming)
+        {
+            _warming.Add(warming);
+            // An answer of this model is on its way, and builds all of this. Behind it, there is a conversation that this would push out of the model's memory.
+            if (_answering.Exists(asked => SameModel(asked, model))) stop.Cancel();
+        }
         try
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -204,13 +209,23 @@ public sealed class AiChatEngine : IAiChatService
     // A message goes before making ready: it does the same work, for an answer that somebody waits for.
     private void StopWarming(string model)
     {
-        static string Name(string model) => model.EndsWith(":latest", StringComparison.OrdinalIgnoreCase) ? model[..^":latest".Length] : model;
         lock (_warming)
+        {
+            _answering.Add(model);
             foreach (var warming in _warming)
             {
                 warming.Stop.Cancel();
-                if (!string.Equals(Name(warming.Model), Name(model), StringComparison.OrdinalIgnoreCase)) warming.Load.Cancel();
+                if (!SameModel(warming.Model, model)) warming.Load.Cancel();
             }
+        }
+    }
+
+    private readonly List<string> _answering = []; // the models of the answers that are asked for and not finished; under _warming's lock
+
+    private static bool SameModel(string a, string b)
+    {
+        static string Name(string model) => model.EndsWith(":latest", StringComparison.OrdinalIgnoreCase) ? model[..^":latest".Length] : model;
+        return string.Equals(Name(a), Name(b), StringComparison.OrdinalIgnoreCase);
     }
 
     // What a mixture of experts waited for in this answer: the experts that were not on the device, prompt included, and in the browser how often its recorded steps stopped for one. Empty for other models.
@@ -224,11 +239,15 @@ public sealed class AiChatEngine : IAiChatService
     private async Task<AiChatResult> AnswerAsync(AiChatRequest request, Func<string, Task>? onDelta, Func<Task>? onStart, CancellationToken ct)
     {
         StopWarming(request.Model);
-        var result = await GenerateAsync(request, onDelta, onStart, ct).ConfigureAwait(false);
-        _broughtGeneration = _registry.LoadGeneration;
-        // An answer has built all that making ready builds. Doing that again would only push this conversation out of the model's memory.
-        if (result.GeneratedTokens > 1) (_warmedModel, _warmedGeneration) = (request.Model, _registry.LoadGeneration);
-        return result;
+        try
+        {
+            var result = await GenerateAsync(request, onDelta, onStart, ct).ConfigureAwait(false);
+            _broughtGeneration = _registry.LoadGeneration;
+            // An answer has built all that making ready builds. Doing that again would only push this conversation out of the model's memory.
+            if (result.GeneratedTokens > 1) (_warmedModel, _warmedGeneration) = (request.Model, _registry.LoadGeneration);
+            return result;
+        }
+        finally { lock (_warming) _answering.Remove(request.Model); }
     }
 
     public Task<IReadOnlyList<AiModelInfo>> ListModelsAsync(CancellationToken ct = default)
@@ -625,9 +644,14 @@ public sealed class AiChatEngine : IAiChatService
             return Task.CompletedTask;
         };
 
+        // In the browser the generator records the step that writes a token, and gives that up for good when a model's steps differ, as Qwen4's do with a picture in the context. Without one they are alike again:
+        // each later chat would write at half the speed until the model is loaded anew (Lore and Tuvok, 2026-12-29). A model that cannot be recorded without pictures either is not tried again and again.
+        if (lm.NotRecordedForPictures && prompt.Pictures == null) (lm.NotRecordedForPictures, lm.Generator.EnableWebGPUDecodeCapture) = (false, true);
+        bool records = lm.Generator.EnableWebGPUDecodeCapture;
         var expertsBefore = (Misses: lm.Generator.ExpertMisses ?? 0, lm.Generator.ExpertStops);
         var res = await lm.Generator.GenerateAsync(promptIds, cfg, request.Options.Stops, stopIds, wrapped, ct, prompt.Pictures)
             .ConfigureAwait(false);
+        if (records && prompt.Pictures != null && !lm.Generator.EnableWebGPUDecodeCapture) lm.NotRecordedForPictures = true;
 
         // The planner's telemetry (ModelRegistry GetState, AiModelTelemetry): the engine's own GenerationStats (prefill, decode, time to first token, measured
         // inside the GGUF engine) and this pass's time from holding the model to its first text delta, which the engine cannot see (the template above, the

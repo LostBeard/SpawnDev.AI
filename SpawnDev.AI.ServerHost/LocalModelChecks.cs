@@ -323,11 +323,18 @@ static class LocalModelChecks
                         await engine.ChatAsync(new AiChatRequest { Model = model, Messages = [new("user", text)], Options = new() { Temperature = 0, MaxOutputTokens = 8 } });
                         return registry.Loaded().Single().Bytes;
                     }
-                    long loaded = await Ask("Hello"), used = await Ask(string.Join(" ", Enumerable.Repeat("one two three four", settings.ContextLength.Value / 8)) + ". What comes next?"), taken = before - Free();
+                    long loaded = await Ask("Hello"), used = await Ask(string.Join(" ", Enumerable.Repeat("one two three four", settings.ContextLength.Value / 8)) + ". What comes next?");
                     var run = registry.RunInfo(model)!;
+                    // The part that sees is expected from the start, and comes with the first picture
+                    if (run.Pictures)
+                    {
+                        await engine.ChatAsync(new AiChatRequest { Model = model, Messages = [new("user", "Which colour?") { Pictures = [AiChatPicture.FromFile(VisionChecks.Circle(255, 0, 0))] }], Options = new() { Temperature = 0, MaxOutputTokens = 8 } });
+                        used = registry.Loaded().Single().Bytes;
+                    }
+                    long taken = before - Free();
                     bool ok = estimate >= 0.8 * used && estimate <= 1.35 * used + (100 << 20);
                     if (!ok) failures++;
-                    Console.WriteLine($"TEST: {model}, {run.Engine}, {run.ContextLength} tokens, {run.KvPrecision}: expected {estimate / 1048576.0:F0} MB, holds {loaded / 1048576.0:F0} after a short answer, {used / 1048576.0:F0} after a long prompt; the device has {taken / 1048576.0:F0} MB less free|{(ok ? "PASS" : "FAIL")}");
+                    Console.WriteLine($"TEST: {model}, {run.Engine}, {run.ContextLength} tokens, {run.KvPrecision}: expected {estimate / 1048576.0:F0} MB, holds {loaded / 1048576.0:F0} after a short answer, {used / 1048576.0:F0} after a long prompt{(run.Pictures ? " and a picture" : "")}; the device has {taken / 1048576.0:F0} MB less free|{(ok ? "PASS" : "FAIL")}");
                 }
                 catch (Exception ex) { failures++; Console.WriteLine($"TEST: {model}, {settings.ContextLength} tokens, {settings.KvPrecision}: {ex.GetType().Name}: {ex.Message}|FAIL"); }
             }

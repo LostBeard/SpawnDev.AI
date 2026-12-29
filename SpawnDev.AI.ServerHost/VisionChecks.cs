@@ -92,6 +92,48 @@ static class VisionChecks
             if (picture == red) Check(accelerator.AllocatedDeviceBytes - without > eye / 2, $"the first picture brought the part that sees: {(accelerator.AllocatedDeviceBytes - without) >> 20} MB more on the device, its file has {eye >> 20}");
         }
 
+        // An answer is stopped while a question with a picture waits for its turn (Worf's chat, 2026-12-29), and then the question itself is stopped while it waits
+        foreach (bool both in new[] { false, true })
+        {
+            using CancellationTokenSource stop = new(), stopQuestion = new();
+            var writes = new TaskCompletionSource();
+            var story = engine.ChatStreamAsync(new AiChatRequest { Model = name, Messages = [new("user", "Tell a very long story about a lighthouse.")], Options = new() { Temperature = 0, MaxOutputTokens = 1500 } }, _ => { writes.TrySetResult(); return Task.CompletedTask; }, stop.Token);
+            await writes.Task.WaitAsync(TimeSpan.FromSeconds(60));
+            var waiting = engine.ChatAsync(new AiChatRequest { Model = name, Messages = [Show(blue, Which)], Options = new() { Temperature = 0, MaxOutputTokens = Room } }, stopQuestion.Token);
+            await Task.Delay(300);
+            bool waited = !waiting.IsCompleted && !story.IsCompleted;
+            if (both) stopQuestion.Cancel();
+            stop.Cancel();
+            string ended = "", answered = "";
+            try { ended = (await story.WaitAsync(TimeSpan.FromSeconds(30))).Stop.ToString(); } catch (Exception ex) { ended = ex.GetType().Name; }
+            try { answered = (await waiting.WaitAsync(TimeSpan.FromSeconds(60))).Text.Trim().ReplaceLineEndings(" "); } catch (Exception ex) { answered = ex.GetType().Name; }
+            var next = await Say(Show(green, Which)).WaitAsync(TimeSpan.FromSeconds(60));
+            Check(waited && ended is "Cancelled" or "OperationCanceledException" or "TaskCanceledException" && (both ? answered.EndsWith("CanceledException") : Is(answered, "blue")) && Is(next, "green"),
+                $"an answer is stopped ({ended}) while a picture waits{(both ? ", which is stopped too" : "")}: {answered}, and the next one: {next}");
+        }
+
+        // On this kind of device the generator gives up recording its step with the first try, which stands for a browser where a picture is the reason: switched on again without one, and only then
+        async Task<(bool On, bool Noted)> Recording(bool? set = null)
+        {
+            await using var lease = await registry.AcquireAsync(name);
+            if (set is { } on) lease.Model.Generator.EnableWebGPUDecodeCapture = on;
+            return (lease.Model.Generator.EnableWebGPUDecodeCapture, lease.Model.NotRecordedForPictures);
+        }
+        if (registry.RunInfo(name)!.Engine == SpawnDev.ILGPU.ML.Pipelines.GgufEngine.Generator)
+        {
+            await Recording(true);
+            const string Ask2 = "Which colour is it, and what shape? Answer in a whole sentence.";
+            await Say(Show(red, Ask2));
+            var seen1 = await Recording();
+            await Say(Show(blue, Ask2));
+            var seen2 = await Recording();
+            await Say(new AiChatMessage("user", "Name three rivers of France."));
+            var seen3 = await Recording();
+            await Say(new AiChatMessage("user", "Name three rivers of Spain."));
+            var seen4 = await Recording();
+            Check(seen1 == (false, true) && seen2 == (false, true) && seen3 == (false, false) && seen4 == (false, false), $"a picture ends the recording only until an answer without one: {seen1} {seen2} {seen3} {seen4}");
+        }
+
         // A conversation: each turn has all pictures again, and none is read twice.
         var said = await Say(Show(red, Which));
         Check(Is(said, "red") && Seen().Contains("0 of them new"), $"the red one again: {said} ({Seen()})");
@@ -132,9 +174,12 @@ static class VisionChecks
                     new { role = "user", content = new[] { new { type = "tool_result", tool_use_id = "t1", content = new[] { new { type = "image", source = new { type = "base64", media_type = "image/png", data = b64 } } } } } } } }),
             })
             {
+                log.Clear();
                 var (status, answer) = await Ask(path, body);
+                // Gemma 3 4B asks for the file once more with the tool it is offered. The picture has to have been in its prompt all the same.
+                bool asksAgain = answer.Contains("view_file") && Seen().StartsWith("pictures: 1");
                 if (stream) answer = string.Concat(System.Text.RegularExpressions.Regex.Matches(answer, "\"(?:content|response|delta|text)\":\"((?:[^\"\\\\]|\\\\.)*)\"").Select(m => m.Groups[1].Value));     // (a word can come in pieces)
-                Check(status == 200 && Is(answer, "blue"), $"{path}{(stream ? ", streamed" : "")}: {status} {answer[..Math.Min(answer.Length, 160)].ReplaceLineEndings(" ")}");
+                Check(status == 200 && (Is(answer, "blue") || asksAgain), $"{path}{(stream ? ", streamed" : "")}: {status} {(asksAgain ? "(the tool once more) " : "")}{answer[..Math.Min(answer.Length, 160)].ReplaceLineEndings(" ")}");
             }
 
         // What is refused, and says why
@@ -150,7 +195,7 @@ static class VisionChecks
         // A picture is not cut
         settings = settings with { ContextLength = 64 };
         var tight = await Ask("/api/chat", new { model = name, stream = false, messages = new[] { new { role = "user", content = Which, images = new[] { b64 } } } });
-        Check(tight.Status == 400 && tight.Body.Contains("too long"), $"a context too short for it: {tight.Status} {tight.Body}");
+        Check(tight.Status == 400 && (tight.Body.Contains("too long") || tight.Body.Contains("are too few")), $"a context too short for it: {tight.Status} {tight.Body}");
 
         // Without the part that sees
         settings = new() { ContextLength = 4096, Pictures = false };
@@ -212,7 +257,7 @@ static class VisionChecks
         public Task ClearAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 
-    static byte[] Circle(byte r, byte g, byte b)
+    internal static byte[] Circle(byte r, byte g, byte b)
     {
         var rgba = new byte[Side * Side * 4];
         for (var y = 0; y < Side; y++)

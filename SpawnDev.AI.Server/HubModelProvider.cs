@@ -543,6 +543,7 @@ public sealed class HubModelProvider : IAiModelProvider
         {
             stream.Seek(0, SeekOrigin.Begin);
             var gguf = await GGUFParser.ParseHeaderAsync(stream, ct).ConfigureAwait(false);
+            VisionPart.MarkTokens(gguf);
             var tok = SentencePieceTokenizer.FromGGUF(gguf)
                 ?? throw new InvalidOperationException($"'{opt.Name}' has no SentencePiece tokenizer metadata.");
             int ctxCap = gguf.ContextLength > 0 ? Math.Min((int)gguf.ContextLength, maxSeqLen) : maxSeqLen;

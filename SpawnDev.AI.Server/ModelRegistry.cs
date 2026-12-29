@@ -28,6 +28,8 @@ public sealed class LoadedModel : IDisposable, IDeviceSized
     internal Func<CancellationToken, Task<Stream?>>? SeeingPart { get; init; }
     /// <summary>For a model that was loaded without its part that sees because the file was not there: whether it is there now. Null for every other model.</summary>
     internal Func<CancellationToken, Task<bool>>? SeeingPartCame { get; init; }
+    /// <summary>The generator stopped recording its step in an answer with a picture (<see cref="GgufGenerator.EnableWebGPUDecodeCapture"/>): the next answer without one switches it on again.</summary>
+    internal bool NotRecordedForPictures { get; set; }
     /// <summary>It can be shown pictures, now or after its part that sees was loaded.</summary>
     internal bool CanSee => Generator.Vision != null || SeeingPart != null;
 

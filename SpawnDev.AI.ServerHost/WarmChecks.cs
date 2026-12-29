@@ -105,6 +105,29 @@ internal static class WarmChecks
         Check(answer.Text.Contains("Paris") && registry.LoadGeneration == loads + 1 && log.Exists(l => l.Contains("goes first")) && !log.Exists(l => l.Contains("read the start")),
             $"a message during it goes first: \"{answer.Text.Trim()}\", {registry.LoadGeneration - loads} load");
 
+        // One that is asked for while an answer is written waits for it, and is not made then: it would push the conversation out
+        chat.PerfLog = line => { lock (log) log.Add(line); };
+        foreach (bool loadedBefore in new[] { false, true })
+        {
+            if (!loadedBefore) await registry.EvictAsync();
+            log.Clear();
+            var begun = new TaskCompletionSource();
+            List<AiChatMessage> talk = [new("user", "Tell a story about a lighthouse.")];
+            // (on a thread of its own: here the call comes back when the answer is complete)
+            AiChatRequest story = new() { Model = modelB, Messages = [.. talk], Think = false, Options = new() { MaxOutputTokens = 200, Temperature = 0 } };
+            var telling = Task.Run(() => chat.ChatStreamAsync(story, _ => { begun.TrySetResult(); return Task.CompletedTask; }));
+            if (loadedBefore) await begun.Task; else await Task.Delay(50);
+            bool running = !telling.IsCompleted;
+            var late = chat.EnsureReadyAsync(modelB, system, [tool], false);
+            talk.Add(new("assistant", (await telling).Text));
+            bool made = await late.WaitAsync(TimeSpan.FromMinutes(1));
+            talk.Add(new("user", "How does it end?"));
+            int kept = -1;
+            chat.PassObserver = pass => kept = pass.ReusedPrefixTokens;
+            await chat.ChatAsync(new AiChatRequest { Model = modelB, Messages = talk, Think = false, Options = new() { MaxOutputTokens = 4, Temperature = 0 } });
+            Check(running && !made && kept > 10 && !log.Exists(l => l.Contains("read the start") || l.Contains("warm decode")), $"making it ready, asked for while it {(loadedBefore ? "answers" : "loads for an answer")}, leaves that conversation: the next question finds its first {kept} tokens (behind them the template leaves the empty think block out)");
+        }
+
         Console.WriteLine($"RESULTS: Failed: {failures}");
         return failures;
     }

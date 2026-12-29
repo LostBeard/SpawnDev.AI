@@ -262,6 +262,7 @@ internal static class GgufFiles
         try
         {
             gguf = await GGUFParser.ParseHeaderAsync(fs, ct).ConfigureAwait(false);
+            VisionPart.MarkTokens(gguf);
             tok = SentencePieceTokenizer.FromGGUF(gguf) ?? throw new InvalidOperationException($"'{info.Name}' has no SentencePiece tokenizer metadata.");
             int ctxCap = gguf.ContextLength > 0 ? Math.Min((int)gguf.ContextLength, maxSeqLen) : maxSeqLen;
             (var eye, again, blind) = await VisionPart.OpenAsync(gguf, [.. visionFiles.Select(path => (Func<CancellationToken, Task<Stream?>>)(_ => Task.FromResult<Stream?>(File.Exists(path) ? Open([path]) : null)))], engine, settings, ct).ConfigureAwait(false);

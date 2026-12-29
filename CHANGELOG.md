@@ -7,6 +7,9 @@ Notable changes per release. Stable from 1.1.0.
 - SpawnDev.AI.Hive: on SpawnDev.Hive 0.3.17, SpawnDev.Swarm 0.3.25 and SpawnDev.RTC 2.5.28. An iPhone connects to a hive in about 2 seconds, no longer in 26 to 51, and devices find each other again within seconds after the tracker was away for longer.
 - In the browser a message that came while its model was still loading loaded the model a second time. It waits for that load now. A message for another model ends the load, and `/api/warm` reports what a message stopped under `failed`, with `stopped: true`.
 - **In the browser a model that was made ready (`/api/warm`) begins its first answer without the pause behind the first word:** the step that writes a token was not recorded ahead, only in the first answer. `stepRecorded` in GET `/ai/models/settings` tells whether it is.
+- `/api/warm` for a model that is just answering no longer pushes that conversation out of the model's memory: the next question had to read all of it again.
+- Gemma 3 from Ollama can be shown pictures: its file has the marks for them as ordinary text.
+- In the browser a model that cannot be recorded with a picture in its context (Qwen 4) is recorded again for the first answer without one, instead of writing at half the speed until it is loaded anew.
 - In the browser a model stayed unable to see pictures when a pull brought its part that sees while the model was loading. The next question loads it with that part now.
 - A pull (`/api/pull`) that could not save the model says so. With a full browser storage it could report success although nothing was kept.
 - **Pictures in a chat, for models that see** (Qwen 3.5, Gemma 4 and others that SpawnDev.ILGPU.ML 5.8.88 can show pictures to): `AiChatMessage.Pictures`, and `images`, `image_url`, `input_image` and `image` on the routes of

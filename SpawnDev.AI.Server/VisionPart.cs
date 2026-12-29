@@ -27,6 +27,23 @@ internal static class VisionPart
         }
     }
 
+    // The words with which chat templates say that a picture comes
+    private static readonly string[] Marks = ["<start_of_image>", "<end_of_image>", "<|image|>", "<|vision_start|>", "<|image_pad|>", "<|vision_end|>"];
+
+    /// <summary>
+    /// Puts right what a file says of these words, before its tokenizer is made. Ollama's Gemma 3 has them as ordinary text (token type 1), so that the one its own chat template writes was cut into letters, and the prompt had no place for the
+    /// picture (found 2026-12-29). What somebody writes in a message stays text all the same.
+    /// </summary>
+    public static void MarkTokens(GGUFModel model)
+    {
+        const int Ordinary = 1, Control = 3;
+        if (!GGUFGraphBuilder.TakesPictures(model) || model.GetMetadataStringArray("tokenizer.ggml.tokens") is not { } tokens || model.GetMetadataIntArray("tokenizer.ggml.token_type") is not { } types) return;
+        bool changed = false;
+        foreach (var mark in Marks)
+            if (Array.IndexOf(tokens, mark) is >= 0 and var at && at < types.Length && types[at] == Ordinary) { types[at] = Control; changed = true; }
+        if (changed) model.Metadata["tokenizer.ggml.token_type"] = types;
+    }
+
     /// <summary>The bytes it adds to the model's, or 0: for a model that takes no pictures, or when the settings leave it out.</summary>
     public static long Bytes(GGUFModel model, long fileBytes, ModelSettings? settings) => settings?.Pictures != false && GGUFGraphBuilder.TakesPictures(model) ? fileBytes : 0;
 
