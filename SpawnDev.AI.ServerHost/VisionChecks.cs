@@ -64,10 +64,11 @@ static class VisionChecks
             await router.TryHandleAsync("POST", path, JsonSerializer.SerializeToElement(body), to);
             return (to.Status, to.Body);
         }
+        const int Room = 400;     // for models that think first and cannot be told not to
         async Task<string> Say(params AiChatMessage[] messages)
         {
             log.Clear();
-            return (await engine.ChatAsync(new AiChatRequest { Model = name, Messages = messages, Options = new() { Temperature = 0, MaxOutputTokens = 24 } })).Text.Trim().ReplaceLineEndings(" ");
+            return (await engine.ChatAsync(new AiChatRequest { Model = name, Messages = messages, Options = new() { Temperature = 0, MaxOutputTokens = Room } })).Text.Trim().ReplaceLineEndings(" ");
         }
         string Seen() => log.FirstOrDefault(l => l.StartsWith("pictures:")) ?? "none";
         bool Is(string answer, string colour) => answer.Contains(colour, StringComparison.OrdinalIgnoreCase);
@@ -75,6 +76,9 @@ static class VisionChecks
         const string Which = "What colour is the circle in this picture? Answer with one word.";
         const string Text = "Name the capital of France. Answer with one word.";
 
+        // What stays after a load without pictures belongs to the model's kernels (52 MB with Qwen3.5, once for the device), and is not the pictures'.
+        await Say(new AiChatMessage("user", Text));
+        await registry.EvictAsync();
         long before = accelerator.AllocatedDeviceBytes;
         var words = await Say(new AiChatMessage("user", Text));
         Check(Is(words, "Paris"), $"a chat without pictures: {words}");
@@ -108,7 +112,7 @@ static class VisionChecks
         var known = await Say(new AiChatMessage("user", Which) { Pictures = [AiChatPicture.FromId(AiChatPicture.IdOf(green))] });
         Check(Is(known, "green") && Seen().Contains("0 of them new"), $"a picture by its id: {known}");
         await registry.EvictAsync();
-        Check(accelerator.AllocatedDeviceBytes <= before + (32 << 20), $"unloaded with its pictures: {accelerator.AllocatedDeviceBytes - before} bytes more than before the load");
+        Check(accelerator.AllocatedDeviceBytes <= before + (1 << 20), $"unloaded with its pictures: {accelerator.AllocatedDeviceBytes - before} bytes more than after a chat without any");
         var forgotten = await Ask("/api/chat", new { model = name, stream = false, messages = new[] { new { role = "user", content = Which, images = new[] { id } } } });
         Check(forgotten.Status == 400 && forgotten.Body.Contains("unknown picture") && forgotten.Body.Contains(id), $"after it the id is unknown: {forgotten.Status} {forgotten.Body}");
 
@@ -117,12 +121,12 @@ static class VisionChecks
         foreach (var stream in new[] { false, true })
             foreach (var (path, body) in new (string, object)[]
             {
-                ("/api/chat", new { model = name, stream, options = new { temperature = 0, num_predict = 24 }, messages = new[] { new { role = "user", content = Which, images = new[] { b64 } } } }),
-                ("/api/generate", new { model = name, stream, options = new { temperature = 0, num_predict = 24 }, prompt = Which, images = new[] { b64 } }),
-                ("/v1/chat/completions", new { model = name, stream, temperature = 0, max_tokens = 24, messages = new[] { new { role = "user", content = new object[] { new { type = "text", text = Which }, new { type = "image_url", image_url = new { url } } } } } }),
-                ("/v1/responses", new { model = name, stream, temperature = 0, max_output_tokens = 24, input = new[] { new { role = "user", content = new object[] { new { type = "input_text", text = Which }, new { type = "input_image", image_url = url } } } } }),
-                ("/v1/messages", new { model = name, stream, temperature = 0, max_tokens = 24, messages = new[] { new { role = "user", content = new object[] { new { type = "image", source = new { type = "base64", media_type = "image/png", data = b64 } }, new { type = "text", text = Which } } } } }),
-                ("/v1/messages", new { model = name, stream, temperature = 0, max_tokens = 24, messages = new object[] { new { role = "user", content = "Look at the file circle.png. What colour is the circle in it? Answer with one word." },
+                ("/api/chat", new { model = name, stream, options = new { temperature = 0, num_predict = Room }, messages = new[] { new { role = "user", content = Which, images = new[] { b64 } } } }),
+                ("/api/generate", new { model = name, stream, options = new { temperature = 0, num_predict = Room }, prompt = Which, images = new[] { b64 } }),
+                ("/v1/chat/completions", new { model = name, stream, temperature = 0, max_tokens = Room, messages = new[] { new { role = "user", content = new object[] { new { type = "text", text = Which }, new { type = "image_url", image_url = new { url } } } } } }),
+                ("/v1/responses", new { model = name, stream, temperature = 0, max_output_tokens = Room, input = new[] { new { role = "user", content = new object[] { new { type = "input_text", text = Which }, new { type = "input_image", image_url = url } } } } }),
+                ("/v1/messages", new { model = name, stream, temperature = 0, max_tokens = Room, messages = new[] { new { role = "user", content = new object[] { new { type = "image", source = new { type = "base64", media_type = "image/png", data = b64 } }, new { type = "text", text = Which } } } } }),
+                ("/v1/messages", new { model = name, stream, temperature = 0, max_tokens = Room, tools = new[] { new { name = "view_file", description = "Shows a file.", input_schema = new { type = "object", properties = new { path = new { type = "string" } }, required = new[] { "path" } } } }, messages = new object[] { new { role = "user", content = "Look at the file circle.png. What colour is the circle in it? Answer with one word." },
                     new { role = "assistant", content = new[] { new { type = "tool_use", id = "t1", name = "read", input = new { file = "circle.png" } } } },
                     new { role = "user", content = new[] { new { type = "tool_result", tool_use_id = "t1", content = new[] { new { type = "image", source = new { type = "base64", media_type = "image/png", data = b64 } } } } } } } }),
             })
