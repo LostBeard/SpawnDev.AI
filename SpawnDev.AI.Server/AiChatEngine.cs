@@ -179,6 +179,14 @@ public sealed class AiChatEngine : IAiChatService
         lock (_warming) foreach (var stop in _warming) stop.Cancel();
     }
 
+    // What a mixture of experts waited for in this answer: the experts that were not on the device, prompt included, and in the browser how often its recorded steps stopped for one. Empty for other models.
+    private static string ExpertsOf(GgufTextGenerationPipeline generator, (long Misses, (long Stops, long Steps)? Stopped) before)
+    {
+        if (generator.ExpertMisses is not { } misses) return "";
+        var stopped = generator.ExpertStops is { } now ? $" stops={now.Stops - (before.Stopped?.Stops ?? 0)} in {now.Steps - (before.Stopped?.Steps ?? 0)} steps" : "";
+        return $" experts missing={misses - before.Misses}{stopped}";
+    }
+
     private async Task<AiChatResult> AnswerAsync(AiChatRequest request, Func<string, Task>? onDelta, Func<Task>? onStart, CancellationToken ct)
     {
         StopWarming();
@@ -580,6 +588,7 @@ public sealed class AiChatEngine : IAiChatService
             return Task.CompletedTask;
         };
 
+        var expertsBefore = (Misses: lm.Generator.ExpertMisses ?? 0, lm.Generator.ExpertStops);
         var res = await lm.Generator.GenerateAsync(promptIds, cfg, request.Options.Stops, stopIds, wrapped, ct, prompt.Pictures)
             .ConfigureAwait(false);
 
@@ -604,7 +613,7 @@ public sealed class AiChatEngine : IAiChatService
         PerfLog?.Invoke(
             $"{(onDelta != null ? "stream" : "once"),-6} prompt={promptIds.Length,6}tok reused={lm.Generator.LastReusedPrefix,6}tok " +
             $"TTFT={(firstMs >= 0 ? firstMs : sw.ElapsedMilliseconds),7}ms total={sw.ElapsedMilliseconds,7}ms " +
-            $"gen={res.GeneratedTokens,5}tok stop={res.Stop} engine={lm.Generator.Engine}");
+            $"gen={res.GeneratedTokens,5}tok stop={res.Stop} engine={lm.Generator.Engine}{ExpertsOf(lm.Generator, expertsBefore)}");
 
         double totalMs = sw.Elapsed.TotalMilliseconds;
         // Prompt eval and eval are the engine's own GenerationStats (its time to first token, and the decode after it), as Ollama reports its engine's;
