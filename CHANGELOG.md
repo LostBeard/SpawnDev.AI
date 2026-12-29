@@ -2,11 +2,11 @@
 
 Notable changes per release. Stable from 1.1.0.
 
-## SpawnDev.AI.Server 1.8.0 + SpawnDev.AI 1.8.0 (unreleased)
+## SpawnDev.AI.Server 1.8.0 + SpawnDev.AI 1.8.0 + SpawnDev.AI.Hive 1.8.0 (unreleased)
 
 - **Pictures in a chat, for models that see** (Qwen 3.5, Gemma 4 and others that SpawnDev.ILGPU.ML 5.8.88 can show pictures to): `AiChatMessage.Pictures`, and `images`, `image_url`, `input_image` and `image` on the routes of
   Ollama, OpenAI and Anthropic. A picture is read once per loaded model, not again with every turn, and can be named by its id (`AiChatPicture.IdOf`) afterwards. The file that sees (`mmproj`) comes with a pull, is
-  found in the folders of Ollama, LM Studio and Hugging Face, and is loaded where there is room (`ModelSettings.Pictures`). A model that cannot see answers 400 and says why. Gated by `vision-test` and `split-model-test`.
+  found in the folders of Ollama, LM Studio and Hugging Face, and can be left out (`ModelSettings.Pictures`). A model that cannot see answers 400 and says why. Gated by `vision-test` and `split-model-test`.
   [Docs/engines.md](Docs/engines.md#pictures-in-a-chat)
 - **The repetition and the presence penalty rest inside a call of a tool**, and what stands there does not count for them afterwards. JSON has to repeat its names and quotes. With a penalty of 1.5 Qwen3 1.7B broke the arguments of a
   call with eight entries, with 2 Qwen3 8B did, too; now both write them correctly, and the text behind the call repeats itself as little as before. At 1.3 the calls were right without it. For models that put one token before and one

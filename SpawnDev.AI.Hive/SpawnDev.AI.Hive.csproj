@@ -23,8 +23,8 @@
 		     This project is the ONLY place in SpawnDev.AI that references Swarm and Hive; SpawnDev.AI and SpawnDev.AI.Server stay free of them.
 		     The peers of one hive have to speak the same handshake and wire (Swarm 0.2.0 and Swarm 0.2.5 each broke it): raise the versions below for all peers together. -->
 		<IsPackable>true</IsPackable>
-		<Version>1.7.1</Version>
-		<PackageReleaseNotes>v1.7.1 - Security, desktop: anyone who joined the hive's tracker room could hang a connection; please update. On SpawnDev.RTC 2.5.25. Full history: CHANGELOG.md</PackageReleaseNotes>
+		<Version>1.8.0</Version>
+		<PackageReleaseNotes>v1.8.0 - Requests with pictures, up to one message of the hive. Full history: CHANGELOG.md</PackageReleaseNotes>
 		<Description>SpawnDev.AI as a hive peer over SpawnDev.Swarm: binds a HiveAiServerHost (serve) and a HiveAiClient (call) to an authenticated SwarmSession.</Description>
 	</PropertyGroup>
 
