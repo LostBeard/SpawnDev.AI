@@ -27,6 +27,8 @@ Notable changes per release. Stable from 1.1.0.
   On eight real models it was from 7% too low to 7% too high against what the device had less free, only for one of 270M 13 to 30% too high (`model-size-test`).
 - A resumed answer goes on without the space that some vocabularies put in front of every text (`SentencePieceTokenizer.EncodeContinuation`).
 - An unloaded video model leaves nothing behind on the chip. A few small buffers stayed until the garbage collector came.
+- The part of a model that sees (0.6 to 1 GB) is loaded with the first picture of a chat, so a chat without pictures needs no memory for it. `ModelSettings.Pictures` = true loads it with the model.
+- A mixture of experts that is made ready (`/api/warm`) gets the experts that most texts use onto the device first, so its first answers wait less for them.
 - **Fixed: tools of the Anthropic protocol (`/v1/messages`) reached the model in a form that its template does not know.** A template found a tool without parameters (Inkling 2), or did not take the tools at all, and
   the model got a general text about tools in place of its own (Gemma 4). They are written as OpenAI's now, so a tool stands in the prompt the same way whichever protocol brought it. Gated by `ollama-client-test`.
 - **The first message of a chat does not wait for the system text and the tools.** `/api/warm` takes `system`, `tools` and `think` beside the model, as the chat's requests will have them, and the model reads them ahead (`AiWorkerClient.WarmAsync`,

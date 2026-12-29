@@ -258,15 +258,15 @@ internal static class GgufFiles
     {
         // The generator owns this stream on either engine (ownsStream): the session engine reads weights from it on demand.
         var fs = Open(parts);
-        GgufGenerator gen; GGUFModel gguf; SentencePieceTokenizer tok; string? blind;
+        GgufGenerator gen; GGUFModel gguf; SentencePieceTokenizer tok; Func<CancellationToken, Task<Stream?>>? again; string? blind;
         try
         {
             gguf = await GGUFParser.ParseHeaderAsync(fs, ct).ConfigureAwait(false);
             tok = SentencePieceTokenizer.FromGGUF(gguf) ?? throw new InvalidOperationException($"'{info.Name}' has no SentencePiece tokenizer metadata.");
             int ctxCap = gguf.ContextLength > 0 ? Math.Min((int)gguf.ContextLength, maxSeqLen) : maxSeqLen;
-            (var eye, blind) = await VisionPart.OpenAsync(gguf, fs.Length, ctxCap, [.. visionFiles.Select(path => (Func<Task<Stream?>>)(() => Task.FromResult<Stream?>(File.Exists(path) ? Open([path]) : null)))], accelerator, engine, settings, ct).ConfigureAwait(false);
+            (var eye, again, blind) = await VisionPart.OpenAsync(gguf, [.. visionFiles.Select(path => (Func<CancellationToken, Task<Stream?>>)(_ => Task.FromResult<Stream?>(File.Exists(path) ? Open([path]) : null)))], engine, settings, ct).ConfigureAwait(false);
             await using var _ = eye;     // (read during the load only)
-            gen = await GgufGenerator.CreateAsync(accelerator, fs, ctxCap, model: gguf, engine: engine, ownsStream: true, ct: ct, lora: lora, mmproj: eye,
+            gen = await GgufGenerator.CreateAsync(accelerator, fs, ctxCap, model: gguf, engine: engine, ownsStream: true, ct: ct, lora: lora, mmproj: settings?.Pictures == true ? eye : null, pictures: eye != null,
                 expertCacheBytes: settings?.ExpertCacheBytes, drafts: settings?.Drafts, kvPrecision: settings?.KvPrecision ?? SpawnDev.ILGPU.ML.Kernels.KVCachePrecision.F16).ConfigureAwait(false);
         }
         catch { fs.Dispose(); throw; }
@@ -274,8 +274,9 @@ internal static class GgufFiles
         Console.WriteLine($"[SpawnDev.AI] {info.Name}: decoding with {gen.Engine}{(gen.EngineReason.Length > 0 ? " (" + gen.EngineReason + ")" : "")}");
         return new LoadedModel
         {
-            Info = info with { Family = string.IsNullOrEmpty(gguf.Architecture) ? "gguf" : gguf.Architecture, ContextLength = gguf.ContextLength, Capabilities = With(info.Capabilities, gguf, gen.Vision != null) },
+            Info = info with { Family = string.IsNullOrEmpty(gguf.Architecture) ? "gguf" : gguf.Architecture, ContextLength = gguf.ContextLength, Capabilities = With(info.Capabilities, gguf, again != null) },
             BlindBecause = blind,
+            SeeingPart = gen.Vision == null ? again : null,
             Gguf = gguf,
             Session = gen.Engine == GgufEngine.Generator ? gen.Session : null,
             Generator = gen,

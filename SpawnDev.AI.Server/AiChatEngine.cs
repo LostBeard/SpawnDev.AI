@@ -144,6 +144,10 @@ public sealed class AiChatEngine : IAiChatService
                 stop.Token.ThrowIfCancellationRequested();
                 _warmedModel = model;
                 _warmedGeneration = _registry.LoadGeneration;
+                // Nobody has asked anything yet, so what most texts use is the best guess at what a mixture of experts will need. (0 at once for every other model.)
+                await using (var lease = await _registry.AcquireAsync(model, stop.Token).ConfigureAwait(false))
+                    if (await lease.Model.Generator.BringPopularExpertsAsync(stop.Token).ConfigureAwait(false) is > 0 and var brought) PerfLog?.Invoke($"[AiChatEngine] brought the {brought:N0} experts that most texts use");
+                stop.Token.ThrowIfCancellationRequested();
                 PerfLog?.Invoke($"[AiChatEngine] warm decode of {model}: {clock.Elapsed.TotalSeconds:F1}s "
                               + "(load + kernel compilation + decode capture; a real turn after this should reach "
                               + "its first token quickly - if it does not, the cost is the graph, not the compile)");
@@ -216,7 +220,7 @@ public sealed class AiChatEngine : IAiChatService
     {
         const string Begin = "<tool_response>", End = "\n</tool_response>";
         static bool FromTool(AiChatMessage m) => m.Pictures is { Count: > 0 } && m.Content.StartsWith(Begin, StringComparison.Ordinal);
-        if (lm.Generator.Vision != null || !messages.Any(FromTool)) return messages;
+        if (lm.CanSee || !messages.Any(FromTool)) return messages;
         return [.. messages.Select(m => !FromTool(m) || m.Content.LastIndexOf(End, StringComparison.Ordinal) is not (>= 0 and var at) ? m
             : m with { Pictures = null, Content = m.Content.Insert(at, "\n[The tool returned a picture. You cannot see pictures.]") })];
     }
@@ -227,8 +231,10 @@ public sealed class AiChatEngine : IAiChatService
         if (!messages.Any(m => m.Pictures is { Count: > 0 })) return null;
         if (messages.FirstOrDefault(m => m.Pictures is { Count: > 0 } && !string.Equals(m.Role, "user", StringComparison.OrdinalIgnoreCase)) is { } other)
             throw new AiPictureException($"only messages of the user can have pictures, not one of the role '{other.Role}'");
-        if (lm.Generator.Vision is not { } eye) throw new AiPictureException($"\"{model}\" cannot see pictures{(lm.BlindBecause is { } why ? ": " + why : "")}");
-        return await lm.Pictures.GetAsync(messages.SelectMany(m => m.Pictures ?? []), eye, ct).ConfigureAwait(false);
+        if (!lm.CanSee) throw new AiPictureException($"\"{model}\" cannot see pictures{(lm.BlindBecause is { } why ? ": " + why : "")}");
+        List<AiChatPicture> asked = [.. messages.SelectMany(m => m.Pictures ?? [])];
+        lm.Pictures.Check(asked);
+        return await lm.Pictures.GetAsync(asked, await lm.SeeingAsync(ct).ConfigureAwait(false), ct).ConfigureAwait(false);
     }
 
     /// <summary>

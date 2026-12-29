@@ -23,8 +23,8 @@ public sealed record ModelSettings
     public bool? Drafts { get; init; }
 
     /// <summary>
-    /// Whether a model that can see is loaded with the part that does it, a file of its own (mmproj) with 0.6 to 1 GB for most models. Null: where the device has room for both. False: the memory is for other things, and
-    /// pictures are refused.
+    /// The part of a model that sees, a file of its own (mmproj) with 0.6 to 1 GB for most models. Null: it is loaded when the first picture comes, so that a chat without pictures needs no memory for it. True: with the model, for
+    /// a first picture that waits for nothing, and fetched if it is not here. False: never, and pictures are refused.
     /// </summary>
     public bool? Pictures { get; init; }
 }
@@ -48,7 +48,7 @@ public sealed record ModelRunInfo(GgufEngine Engine, int ContextLength, KVCacheP
 
     internal static ModelRunInfo Of(LoadedModel model) => new(model.Generator.Engine, model.ContextLength, model.Generator.KvPrecision,
         model.Session?.HasMtp == true && model.Generator.UseDrafts, model.Generator.LastDrafts,
-        model.Generator.ExpertMemoryBytes, model.Generator.ExpertMisses, model.Generator.ExpertsStayInFile) { Pictures = model.Generator.Vision != null, NoPicturesBecause = model.BlindBecause };
+        model.Generator.ExpertMemoryBytes, model.Generator.ExpertMisses, model.Generator.ExpertsStayInFile) { Pictures = model.CanSee, NoPicturesBecause = model.BlindBecause };
 }
 
 /// <summary>
@@ -75,19 +75,6 @@ internal static class ModelSize
     /// <param name="visionBytes">The file of the part that sees, when there is one: it counts when it will be loaded.</param>
     public static long Estimate(GGUFModel header, long fileBytes, int maxSeqLen, ModelSettings? settings, long visionBytes = 0)
         => Alone(header, fileBytes, maxSeqLen, settings) + VisionPart.Bytes(header, visionBytes, settings);
-
-    /// <summary>
-    /// Whether the part that sees fits beside a model that fits. True when nobody can say (WebGPU without a budget), when not even the model alone would (then it is tried, and this file decides nothing), and for a mixture of
-    /// experts: it keeps fewer of them on the device.
-    /// </summary>
-    public static bool HasRoomFor(GGUFModel header, long fileBytes, int maxSeqLen, ModelSettings? settings, long visionBytes, global::ILGPU.Runtime.Accelerator accelerator)
-    {
-        if (!accelerator.TryGetFreeMemory(out long free)) return true;
-        long alone = Alone(header, fileBytes, maxSeqLen, settings);
-        try { if (SpawnDev.ILGPU.ML.ModelNeeds.Of(header, fileBytes, maxSeqLen, settings?.KvPrecision ?? KVCachePrecision.F16, drafts: settings?.Drafts != false).CanRunInPart) return true; }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { return true; }
-        return alone > free || alone + visionBytes + visionBytes / 4 <= free;     // (a quarter: what a tower works with)
-    }
 
     private static long Alone(GGUFModel header, long fileBytes, int maxSeqLen, ModelSettings? settings)
     {

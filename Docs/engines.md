@@ -47,7 +47,7 @@ var answer = await engine.ChatAsync(new AiChatRequest
 });
 ```
 
-- A model that sees has a second file, the `mmproj`. A pull brings it, and one in the folder of a model from Ollama, LM Studio or Hugging Face is found. A model without it is complete, and answers texts.
+- A model that sees has a second file, the `mmproj`. A pull brings it, and one in the folder of a model from Ollama, LM Studio or Hugging Face is found. A model without it is complete, and answers texts. It is loaded with the first picture of a chat (`ModelSettings.Pictures` = true: with the model).
 - It takes memory on the device, so `ModelSettings.Pictures` decides: null (the default) loads it where there is room, true always, false never. `ModelRegistry.RunInfo(name)` tells what came of it: `Pictures`, and `NoPicturesBecause`.
 - Each picture is read once per loaded model. `AiChatPicture.FromId(id)` names one that it has seen.
 - PNG, BMP, TIFF and PNM are read everywhere, and in a browser all that it can show. For JPEG and WebP on a desktop the host sets `PictureDecoder.Other`, for example with SpawnDev.Codecs:

@@ -24,6 +24,23 @@ public sealed class LoadedModel : IDisposable, IDeviceSized
     /// <summary>Why it cannot be shown pictures, when it could with another setting or file. Null: it can, or it is a model that never could.</summary>
     internal string? BlindBecause { get; init; }
     internal PictureShelf Pictures { get; } = new();
+    /// <summary>Opens the part that sees, for a model that was loaded without it. Null: it is there, or there is none.</summary>
+    internal Func<CancellationToken, Task<Stream?>>? SeeingPart { get; init; }
+    /// <summary>It can be shown pictures, now or after its part that sees was loaded.</summary>
+    internal bool CanSee => Generator.Vision != null || SeeingPart != null;
+
+    /// <summary>The part that sees, loaded now if it was not yet. Only for the holder of the lease, between two answers.</summary>
+    internal async Task<GgufVisionEncoder> SeeingAsync(CancellationToken ct)
+    {
+        if (Generator.Vision is { } there) return there;
+        try
+        {
+            await using var file = await SeeingPart!(ct).ConfigureAwait(false) ?? throw new AiPictureException("the file of the part that sees (mmproj) is no longer there. Pull the model again to get it");
+            await Generator.AddVisionAsync(file, ct: ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not (OperationCanceledException or AiPictureException)) { throw new AiPictureException($"the part of the model that sees could not be loaded: {ex.Message}"); }     // the model goes on without it
+        return Generator.Vision!;
+    }
     /// <summary>An owned backing resource disposed with the model (a hub model stream in the browser).</summary>
     public IDisposable? OwnedStream { get; init; }
 

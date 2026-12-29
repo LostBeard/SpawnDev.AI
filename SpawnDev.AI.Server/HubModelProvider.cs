@@ -530,14 +530,14 @@ public sealed class HubModelProvider : IAiModelProvider
                 ?? throw new InvalidOperationException($"'{opt.Name}' has no SentencePiece tokenizer metadata.");
             int ctxCap = gguf.ContextLength > 0 ? Math.Min((int)gguf.ContextLength, maxSeqLen) : maxSeqLen;
             // The weights stream JS -> GPU on either engine (no managed copy); the generator owns the stream from here (ownsStream).
-            var (eye, blind) = await VisionPart.OpenAsync(gguf, stream.Length, ctxCap, [() => OpenVisionAsync(opt, settings, ct)], accelerator, Engine, settings, ct).ConfigureAwait(false);
+            var (eye, again, blind) = await VisionPart.OpenAsync(gguf, [stop => OpenVisionAsync(opt, settings, stop)], Engine, settings, ct).ConfigureAwait(false);
             await using var _ = eye;     // (read during the load only)
-            var gen = await GgufGenerator.CreateAsync(accelerator, stream, ctxCap, model: gguf, onProgress: OnLoadProgress, mmproj: eye,
+            var gen = await GgufGenerator.CreateAsync(accelerator, stream, ctxCap, model: gguf, onProgress: OnLoadProgress, mmproj: settings?.Pictures == true ? eye : null, pictures: eye != null,
                 engine: Engine, ownsStream: true, ct: ct, lora: lora, passes: opt.Passes,
                 expertCacheBytes: settings?.ExpertCacheBytes, drafts: settings?.Drafts, kvPrecision: settings?.KvPrecision ?? SpawnDev.ILGPU.ML.Kernels.KVCachePrecision.F16).ConfigureAwait(false);
             gen.EnableWebGPUDecodeCapture = enableWebGPUDecodeCapture;
             Console.WriteLine($"[SpawnDev.AI] {opt.Name}: decoding with {gen.Engine}{(gen.EngineReason.Length > 0 ? " (" + gen.EngineReason + ")" : "")}");
-            var can = GgufFiles.With(GgufFiles.Capabilities, gguf, gen.Vision != null);
+            var can = GgufFiles.With(GgufFiles.Capabilities, gguf, again != null);
             _thinks[opt.Name] = can.Contains("thinking");
             return new LoadedModel
             {
@@ -550,6 +550,7 @@ public sealed class HubModelProvider : IAiModelProvider
                 Generator = gen,       // owns the delivery stream now (ownsStream): it lives and dies with the loaded model
                 Tokenizer = tok,
                 BlindBecause = blind,
+                SeeingPart = gen.Vision == null ? again : null,
                 Format = ChatTemplates.DetectChatFormat(gguf),
             };
         }

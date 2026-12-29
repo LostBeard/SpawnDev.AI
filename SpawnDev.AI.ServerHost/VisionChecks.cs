@@ -76,19 +76,19 @@ static class VisionChecks
         const string Which = "What colour is the circle in this picture? Answer with one word.";
         const string Text = "Name the capital of France. Answer with one word.";
 
-        // What stays after a load without pictures belongs to the model's kernels (52 MB with Qwen3.5, once for the device), and is not the pictures'.
-        await Say(new AiChatMessage("user", Text));
-        await registry.EvictAsync();
         long before = accelerator.AllocatedDeviceBytes;
         var words = await Say(new AiChatMessage("user", Text));
         Check(Is(words, "Paris"), $"a chat without pictures: {words}");
         var run = registry.RunInfo(name);
         Check(run is { Pictures: true, NoPicturesBecause: null } && (await registry.Provider.ShowAsync(name))!.Capabilities.Contains("vision"), $"the model says that it sees, engine {run?.Engine}");
 
+        // The part that sees is loaded with the first picture, not before.
+        long without = accelerator.AllocatedDeviceBytes, eye = new FileInfo(found[0].VisionFiles[0]).Length;
         foreach (var (picture, colour) in new[] { (red, "red"), (blue, "blue"), (green, "green") })
         {
             var answer = await Say(Show(picture, Which));
             Check(Is(answer, colour) && Seen().Contains("1 of them new"), $"a {colour} circle: {answer} ({Seen()})");
+            if (picture == red) Check(accelerator.AllocatedDeviceBytes - without > eye / 2, $"the first picture brought the part that sees: {(accelerator.AllocatedDeviceBytes - without) >> 20} MB more on the device, its file has {eye >> 20}");
         }
 
         // A conversation: each turn has all pictures again, and none is read twice.
@@ -112,7 +112,7 @@ static class VisionChecks
         var known = await Say(new AiChatMessage("user", Which) { Pictures = [AiChatPicture.FromId(AiChatPicture.IdOf(green))] });
         Check(Is(known, "green") && Seen().Contains("0 of them new"), $"a picture by its id: {known}");
         await registry.EvictAsync();
-        Check(accelerator.AllocatedDeviceBytes <= before + (1 << 20), $"unloaded with its pictures: {accelerator.AllocatedDeviceBytes - before} bytes more than after a chat without any");
+        Check(accelerator.AllocatedDeviceBytes <= before + (1 << 20), $"unloaded with its pictures: {accelerator.AllocatedDeviceBytes - before} bytes more than before the load");
         var forgotten = await Ask("/api/chat", new { model = name, stream = false, messages = new[] { new { role = "user", content = Which, images = new[] { id } } } });
         Check(forgotten.Status == 400 && forgotten.Body.Contains("unknown picture") && forgotten.Body.Contains(id), $"after it the id is unknown: {forgotten.Status} {forgotten.Body}");
 

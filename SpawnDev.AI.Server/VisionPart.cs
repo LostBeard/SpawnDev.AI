@@ -1,4 +1,3 @@
-using ILGPU.Runtime;
 using SpawnDev.ILGPU.ML.GGUF;
 using SpawnDev.ILGPU.ML.Pipelines;
 
@@ -28,53 +27,37 @@ internal static class VisionPart
         }
     }
 
-    /// <summary>
-    /// How wide the rows are that it gives to the model, or 0 when this does not know its layers. Of the last layer, since the entry clip.vision.projection_dim is the width of an inner one in some files (Ministral 3: 9216, and
-    /// the model's is 3072).
-    /// </summary>
-    private static long WidthOf(GGUFModel tower)
-        => tower.Tensors.FirstOrDefault(t => t.Name is "mm.2.weight" or "mm.input_projection.weight") is { Dimensions: { Length: 2 } sides } ? sides[1] : 0;
-
     /// <summary>The bytes it adds to the model's, or 0: for a model that takes no pictures, or when the settings leave it out.</summary>
     public static long Bytes(GGUFModel model, long fileBytes, ModelSettings? settings) => settings?.Pictures != false && GGUFGraphBuilder.TakesPictures(model) ? fileBytes : 0;
 
     /// <summary>
-    /// The file to load with the model, open at its start, or why there is none (null: the model never takes pictures). The files are tried in their order until one belongs to the model: a tower whose rows have another width
-    /// belongs to another, and would make a model unusable that is fine without it.
+    /// The file that belongs to the model, open at its start, or why there is none (null: the model never takes pictures). The files are tried in their order until one belongs to the model. Whether the device has room for it is not
+    /// asked: it is loaded when the first picture comes (<see cref="LoadedModel.SeeingAsync"/>), and that says so if it does not fit.
     /// </summary>
     /// <param name="files">Each opens one.</param>
-    /// <param name="modelBytes">The model's own file.</param>
-    public static async Task<(Stream? File, string? Blind)> OpenAsync(GGUFModel model, long modelBytes, int maxSeqLen, IReadOnlyList<Func<Task<Stream?>>> files, Accelerator accelerator, GgufEngine engine, ModelSettings? settings, CancellationToken ct)
+    public static async Task<(Stream? File, Func<CancellationToken, Task<Stream?>>? Again, string? Blind)> OpenAsync(GGUFModel model, IReadOnlyList<Func<CancellationToken, Task<Stream?>>> files, GgufEngine engine, ModelSettings? settings, CancellationToken ct)
     {
-        if (!GGUFGraphBuilder.TakesPictures(model)) return (null, null);
-        if (settings?.Pictures == false) return (null, "its settings leave out the part that sees");
-        if (engine == GgufEngine.BatchDecoder) return (null, "the batch decoder, which this server is set to, takes no pictures");
-        bool another = false;
+        if (!GGUFGraphBuilder.TakesPictures(model)) return (null, null, null);
+        if (settings?.Pictures == false) return (null, null, "its settings leave out the part that sees");
+        if (engine == GgufEngine.BatchDecoder) return (null, null, "the batch decoder, which this server is set to, takes no pictures");
+        string? another = null;
         foreach (var open in files)
         {
-            var file = await open().ConfigureAwait(false);
+            var file = await open(ct).ConfigureAwait(false);
             if (file == null) continue;
             try
             {
-                var header = await GGUFParser.ParseHeaderAsync(file, ct).ConfigureAwait(false);
-                long width = WidthOf(header);
-                if (width > 0 && model.EmbeddingLength > 0 && width != model.EmbeddingLength) another = true;
-                // Asked for: loaded, whatever an estimate says.
-                else if (settings?.Pictures == null && !ModelSize.HasRoomFor(model, modelBytes, maxSeqLen, settings, file.Length, accelerator))
-                {
-                    await file.DisposeAsync().ConfigureAwait(false);
-                    return (null, "the device has room for the model, but hardly for the part that sees as well. The setting \"pictures\": true loads it all the same");
-                }
-                else
+                another = GGUFGraphBuilder.WhyTowerDoesNotFit(await GGUFParser.ParseHeaderAsync(file, ct).ConfigureAwait(false), model);
+                if (another == null)
                 {
                     file.Seek(0, SeekOrigin.Begin);
-                    return (file, null);
+                    return (file, open, null);
                 }
             }
-            catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or EndOfStreamException or InvalidDataException) { another = true; }    // no GGUF file: the model is fine without it
+            catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or EndOfStreamException or InvalidDataException) { another = ex.Message; }    // no GGUF file: the model is fine without it
             catch { await file.DisposeAsync().ConfigureAwait(false); throw; }
             await file.DisposeAsync().ConfigureAwait(false);
         }
-        return (null, another ? "the file beside it (mmproj) belongs to another model" : "the part that sees, a file of its own (mmproj), is not there. Pull the model again to get it");
+        return (null, null, another != null ? $"the file beside it (mmproj) is not for this model: {another}" : "the part that sees, a file of its own (mmproj), is not there. Pull the model again to get it");
     }
 }

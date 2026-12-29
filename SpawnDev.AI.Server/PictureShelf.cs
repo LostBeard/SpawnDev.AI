@@ -24,16 +24,20 @@ internal sealed class PictureShelf : IDisposable
     /// <summary>How many the vision part has read since the model was loaded.</summary>
     public int Encoded { get; private set; }
 
-    /// <summary>The pictures of a conversation, each read by the vision part unless it was before.</summary>
+    /// <summary>All that are only named have to be known: an error must not come after minutes of reading the others, or of loading the part that sees.</summary>
+    public void Check(IReadOnlyList<AiChatPicture> asked)
+    {
+        foreach (var p in asked)
+            if (p.File == null && !_seen.ContainsKey(p.Id) && !asked.Any(q => q.File != null && q.Id == p.Id))
+                throw new AiPictureException($"unknown picture {p.Id}: it was not sent to this model since it was loaded. Send the file.", p.Id);
+    }
+
+    /// <summary>The pictures of a conversation, each read by the vision part unless it was before. <see cref="Check"/> comes first.</summary>
     public async Task<IReadOnlyDictionary<string, EncodedPicture>> GetAsync(IEnumerable<AiChatPicture> pictures, GgufVisionEncoder eye, CancellationToken ct)
     {
         var wanted = new Dictionary<string, EncodedPicture>(StringComparer.Ordinal);
         long now = ++_clock;
         var asked = pictures.ToList();
-        // All that are only named first: an error must not come after minutes of reading the others.
-        foreach (var p in asked)
-            if (p.File == null && !_seen.ContainsKey(p.Id) && !asked.Exists(q => q.File != null && q.Id == p.Id))
-                throw new AiPictureException($"unknown picture {p.Id}: it was not sent to this model since it was loaded. Send the file.", p.Id);
         foreach (var p in asked.OrderBy(p => p.File == null))
         {
             if (wanted.ContainsKey(p.Id)) continue;
