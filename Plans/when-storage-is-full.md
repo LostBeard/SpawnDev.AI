@@ -66,16 +66,22 @@ Under "make room" too: afterwards, quietly, one line such as "Removed X (4 GB), 
 
 Where the size is known before the first byte, the question comes then and not after 30 GB. The disk can still fill up on the way; what has come stays.
 
-### 6. BrainSpawn's setting
+### 6. BrainSpawn (Worf)
 
-"When there is no room for a model": **always ask** (default), or **remove the model unused for the longest**. It belongs to the device whose storage it is. Perhaps a mark "keep" on single models, which then never go by themselves.
+- "When there is no room for a model": **always ask** (default), or **remove the model unused for the longest**. On the Settings page; it belongs to the device whose storage it is.
+- The Models page has a star for favourites. A model with a star never goes by itself, and is last in the question's list. The page hands the names over, as the stars are kept there.
+- The question lists what could go, with size and last use, and how much is still missing. The user picks; nothing is ticked beforehand. It is still there when the page is opened again, and holds up no other download.
+- A download from a chat is checked like all others, and downloads that are running count: today two at once are each checked alone.
+- The desktop app asks the same question. So the store there keeps the last use as well.
 
 ### 7. In a hive
 
 1. The device without room looks at its own setting. With "remove the longest unused" it does that and tells the asking device what it did.
-2. With "always ask", it depends on what was asked for. **Where any device will do** (a chat, a load), the hive tries the others first, and only when none has room does the user see the question. **Where the user chose the device** (a pull), it comes at once. The request ends with "no room on <device>" and what could go there. The asking device shows it. The user chooses: let another device do it, delete something there, or neither. "Another device" comes first, as people don't like to delete where they can't see.
+2. With "always ask", it depends on what was asked for. **Where any device will do** (a chat, a load), the hive tries the others first, and only when none has room does the user see the question. **Where the user chose the device** (a pull), it comes at once. The request ends with "no room on <device>" and what could go there. The asking device shows it. The user chooses: let another device do it, delete something there, or neither. "Another device" comes first for a chat, as people don't like to delete where they can't see. A download stays with the device that was chosen.
 3. **No answer: nothing is deleted.** Nothing is open anywhere either.
-4. **Who may answer?** Swarm has roles (Worker, Coordinator, Admin, Owner), none of them about deleting, and BrainSpawn invites every device as Coordinator. So the full device decides by a setting of its own: "who may delete models here from another device: nobody / the hive's owner and admins / every device of my hive". It checks that against its own verified registry. Whoever may not gets "no room on <device>" without a list. The default is a question for TJ and Worf.
+4. **Who may answer?** The full device checks it itself and trusts no page. Whoever may not gets "no room on <device>" without a list. Models that are marked private there are never named, to nobody. Today there is no way at all to delete a model on another device, and "others may download models to it" (`Takes`) is a switch on each device. **For TJ to decide:**
+   - **A (Worf):** `Takes` is on, and the asking device is an owner of the hive. In BrainSpawn that is only the device that began the hive, so a phone that joined cannot answer.
+   - **B (Data):** `Takes` is on; every device of the hive may answer. The user in TJ's example sits at such a phone.
 5. **A permission is for one device** (Seven found this hole). The router sends a request to the next device when a session closes, and that one may have a model with the same name. So the permission names the device by its key, every other device ignores it, and a request with one is never sent on: when the device is gone, it ends with "<device> is not there any more".
 6. **Loads that nobody asked for directly:** the hive's planner sends some by itself. There is never a question there; the device follows its own setting, and with "always ask" it refuses. Answered with `Failed`, not `Refused` (which means "in use right now" from Hive 0.3.18 on). So that a full disk isn't tried every 30 s, the device's advert says that it has no room to store the model (Hive's part, Seven).
 7. **What was removed leaves the device's advert at once**, or the router sends work to a model that is gone.
@@ -83,10 +89,9 @@ Where the size is known before the first byte, the question comes then and not a
 
 ## Questions
 
-- **Worf:** default, setting and the mark "keep": right for the Models page? A chat's download checks no room today when the user agreed earlier; it would go the same way as the others.
 - **TJ:** for apps that say what they need, that stays and not everything that was used since the page was opened (section 3). For now that is SpawnGen.
 - **Lore:** ten queued runs that need more than fits: is all of it protected and the rest streamed, or only the running run and the next one? The app decides that itself.
-- **TJ:** each device its own setting (proposed: yes); who may delete models on it from another device, by default.
+- **TJ:** who may delete models on another device: A or B (section 7, point 4).
 
 ## Answers
 
@@ -116,6 +121,10 @@ Where the size is known before the first byte, the question comes then and not a
 - When the asking device goes, its session closes at once or after 6 s, and every request in flight is cancelled. No request goes on in a later session. Android cuts a page's network about 5 s after it is hidden.
 - The rights, the planner's loads, `Failed` and the advert: in section 7.
 - Never register a message with a higher role than Worker for this: Swarm closes the whole session when a lower one sends it. Check in the handler.
+
+### Worf (BrainSpawn), 2026-12-29: agrees, with changes that are in now (section 6; for who may delete see section 7)
+
+- A download goes to the device that the user chose. It ends with "no room on <device>" and does not turn up on another one.
 
 ## Order, once agreed
 
