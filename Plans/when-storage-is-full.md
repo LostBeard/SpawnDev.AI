@@ -26,10 +26,12 @@ ML gets one setting for what happens when there is no room:
 | Setting | What it does | For whom |
 |---|---|---|
 | **Make room** | Today's way: the longest unused goes, or the model is streamed | SpawnGen, demos. Stays the default, so nothing changes for anyone who sets nothing |
-| **Ask** | Calls the app with what is needed and what could go, waits for the answer | BrainSpawn |
+| **Ask** | Ends with "no room", with what is missing and what could go. The user's answer is a new request that says what may go | BrainSpawn |
 | **Never remove** | Ends with "no room" | whoever wants that |
 
-The app gets: the bytes that are missing, and the candidates with size and last use. It answers with what may go, or "stop", or, for a load, "use it without storing it".
+The app gets: the bytes that are missing for the whole model, and the candidates with size and last use. It shows the question for as long as the user likes, and then asks again with one of these: these models may go; for a load, use it without storing it; or not at all.
+
+**Nothing waits for a person** (changed on 2026-12-29 after Tuvok's and Seven's answers; the first version held the request open). A request that waits keeps its lock and, for a load, graphics memory; it is gone when the page is closed; and a phone loses its session about 5 s after its page is hidden, so its user would come back to a question that belongs to nothing. What has been downloaded stays, and the new request goes on from there. What may go is checked again at the moment of deleting: it was in the list, and nobody uses it now.
 
 ### 2. By models, not by files
 
@@ -45,7 +47,7 @@ Under "make room" too: afterwards, quietly, one line such as "Removed X (4 GB), 
 
 ### 5. Asked early
 
-Where the size is known before the first byte, the question comes then and not after 30 GB. The disk can still fill up on the way; what has come stays while the question is open.
+Where the size is known before the first byte, the question comes then and not after 30 GB. The disk can still fill up on the way; what has come stays.
 
 ### 6. BrainSpawn's setting
 
@@ -54,16 +56,17 @@ Where the size is known before the first byte, the question comes then and not a
 ### 7. In a hive
 
 1. The device without room looks at its own setting. With "remove the longest unused" it does that and tells the asking device what it did.
-2. With "always ask", the question goes to the device that asked, with the name of the device that has no room, and the user answers there. A question on the full device itself is shown as well when a page is open there; the first answer counts.
-3. **No answer, or the asking device is gone: nothing is deleted.** The request ends with "no room on <device>", and another device of the hive can take it.
-4. **Who may answer?** Deleting is more than asking a question. Proposal: only a device whose owner may also manage the full device; for anyone else the answer is "no room on <device>", without a list of what lies there. How the hive tells these apart is Seven's and Worf's to say.
+2. With "always ask", the request ends with "no room on <device>" and what could go there. The asking device shows it. The user chooses: let another device do it, delete something there, or neither. "Another device" comes first, as people don't like to delete where they can't see.
+3. **No answer: nothing is deleted.** Nothing is open anywhere either.
+4. **Who may answer?** Swarm has roles (Worker, Coordinator, Admin, Owner), none of them about deleting, and BrainSpawn invites every device as Coordinator. So the full device decides by a setting of its own: "who may delete models here from another device: nobody / the hive's owner and admins / every device of my hive". It checks that against its own verified registry. Whoever may not gets "no room on <device>" without a list. The default is a question for TJ and Worf.
+5. **Loads that nobody asked for directly:** the hive's planner sends some by itself. There is never a question there; the device follows its own setting, and with "always ask" it refuses. Answered with `Failed`, not `Refused` (which means "in use right now" from Hive 0.3.18 on). So that a full disk isn't tried every 30 s, the device's advert says that it has no room to store the model (Hive's part, Seven).
+6. **Older devices** don't know the list: they get the text "no room on <device>".
 
 ## Questions
 
 - **Lore:** is "make room, and say so afterwards" right for SpawnGen? What about the models of the workflow that is open, and of saved ones? Is streaming good enough, or would you rather ask when a model would have to be downloaded again each time?
 - **Worf:** default, setting and the mark "keep": right for the Models page? A chat's download checks no room today when the user agreed earlier; it would go the same way as the others.
-- **Seven:** can a request that is under way carry a question back to the asking device, and what happens to it when that device goes? Which right separates "may use my models" from "may delete my models"?
-- **TJ:** the default for the hive when nobody answers (proposed: delete nothing), and the setting's place (proposed: each device its own).
+- **TJ:** each device its own setting (proposed: yes); who may delete models on it from another device, by default.
 
 ## Answers
 
@@ -81,9 +84,16 @@ Where the size is known before the first byte, the question comes then and not a
 - **What was removed** ML can hand over with names, sizes and last use, under every setting.
 - **Hive:** the asking device sees "waiting for an answer", not a download that seems to hang. Nothing is deleted when nobody answers.
 
+### Seven (hive), 2026-12-29: agrees; read in the code
+
+- A question could go back on the running request, and an answer would need a type of its own. An ordinary second request works without one; this is now the proposal.
+- When the asking device goes, its session closes at once or after 6 s, and every request in flight is cancelled. No request goes on in a later session. Android cuts a page's network about 5 s after it is hidden.
+- The rights, the planner's loads, `Failed` and the advert: in section 7.
+- Never register a message with a higher role than Worker for this: Swarm closes the whole session when a lower one sends it. Check in the handler.
+
 ## Order, once agreed
 
-1. ML: the setting, the call, groups of files, the report of what went. Default as today.
-2. SpawnDev.AI: groups by model, the question as a frame of a pull, a load and an update, the answer as a route.
+1. ML: the setting, "no room" with its list, the permission in the next request, groups of files, the report of what went. Default as today.
+2. SpawnDev.AI: groups by model, "no room" with its list as the end of a pull, a load and an update, and the permission as a field of the next one.
 3. BrainSpawn: the question, the setting. SpawnGen and the demos: the quiet line.
-4. Hive: the question to the asking device.
+4. Hive: the same through the hive, the setting for who may delete, the sign in the advert.
