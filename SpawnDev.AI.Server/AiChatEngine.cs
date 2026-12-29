@@ -76,7 +76,7 @@ public sealed class AiChatEngine : IAiChatService
 
     private string? _warmedModel;
     private long _warmedGeneration = -1; // ModelRegistry.LoadGeneration when _warmedModel was warmed
-    private long _broughtGeneration = -1;     // the load for which the popular experts were brought
+    private long _broughtGeneration = -1;     // the load for which the popular experts were brought, or which has answered already
     private readonly HashSet<CancellationTokenSource> _warming = []; // under its own lock: a message stops them all
 
     /// <summary>
@@ -149,19 +149,21 @@ public sealed class AiChatEngine : IAiChatService
                               + "(load + kernel compilation + decode capture; a real turn after this should reach "
                               + "its first token quickly - if it does not, the cost is the graph, not the compile)");
             }
-            if (!begins) return;
-            clock.Restart();
-            var read = await GenerateAsync(new AiChatRequest
+            if (begins)
             {
-                Model = model,
-                Messages = string.IsNullOrEmpty(system) ? [new("user", "Hello")] : [new("system", system), new("user", "Hello")],
-                ToolsJson = toolsJson, Think = think,
-                Options = new AiGenerationOptions { MaxOutputTokens = 1, Strategy = "greedy" },
-            }, null, null, stop.Token).ConfigureAwait(false);
-            if (!stop.IsCancellationRequested) PerfLog?.Invoke($"[AiChatEngine] read the start of the conversations ahead: {read.PromptTokens} tokens in {clock.Elapsed.TotalSeconds:F1}s");
-            stop.Token.ThrowIfCancellationRequested();
+                clock.Restart();
+                var read = await GenerateAsync(new AiChatRequest
+                {
+                    Model = model,
+                    Messages = string.IsNullOrEmpty(system) ? [new("user", "Hello")] : [new("system", system), new("user", "Hello")],
+                    ToolsJson = toolsJson, Think = think,
+                    Options = new AiGenerationOptions { MaxOutputTokens = 1, Strategy = "greedy" },
+                }, null, null, stop.Token).ConfigureAwait(false);
+                if (!stop.IsCancellationRequested) PerfLog?.Invoke($"[AiChatEngine] read the start of the conversations ahead: {read.PromptTokens} tokens in {clock.Elapsed.TotalSeconds:F1}s");
+                stop.Token.ThrowIfCancellationRequested();
+            }
             if (_broughtGeneration == _registry.LoadGeneration) return;
-            // What most texts use is the best guess at what a mixture of experts will need for the first question. Behind the text that was just read, which would push them out again; and once, since what a conversation uses is worth more. (0 at once for other models.)
+            // What most texts use is the best guess at what a mixture of experts will need for the first question. The last step, since a text read behind it would push them out again; once for a load, and not when a conversation has begun, since what that uses is worth more. (0 at once for other models.)
             _broughtGeneration = _registry.LoadGeneration;
             clock.Restart();
             await using var lease = await _registry.AcquireAsync(model, stop.Token).ConfigureAwait(false);
@@ -181,6 +183,7 @@ public sealed class AiChatEngine : IAiChatService
     {
         StopWarming();
         var result = await GenerateAsync(request, onDelta, onStart, ct).ConfigureAwait(false);
+        _broughtGeneration = _registry.LoadGeneration;
         // An answer has built all that making ready builds. Doing that again would only push this conversation out of the model's memory.
         if (result.GeneratedTokens > 1) (_warmedModel, _warmedGeneration) = (request.Model, _registry.LoadGeneration);
         return result;
