@@ -166,7 +166,8 @@ public sealed class AiChatEngine : IAiChatService
     // A message goes before making ready: it does the same work, for an answer that somebody waits for.
     private void StopWarming()
     {
-        lock (_warming) foreach (var stop in _warming) stop.Cancel();
+        // Over a copy: Cancel can run what waits for it at once, on this thread, and that takes its entry out of the set.
+        lock (_warming) foreach (var stop in _warming.ToArray()) stop.Cancel();
     }
 
     private async Task<AiChatResult> AnswerAsync(AiChatRequest request, Func<string, Task>? onDelta, Func<Task>? onStart, CancellationToken ct)
