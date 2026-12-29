@@ -16,7 +16,7 @@ Collected on 2026-12-28 from `todo.md`, from TJ's messages to Data since 2026-10
 
 | | What | State |
 |---|---|---|
-| 1 | Stable 1.8.0 with ILGPU 5.4.102 and ML 5.8.88 | Waits for ILGPU's full gate and ML |
+| 1 | Stable 1.8.0 with ILGPU 5.4.102 and ML 5.8.88 | ILGPU 5.4.102 is out (12-28) and referenced; waits for ML 5.8.88 |
 | 2 | The worker in the browser: budget, settings, `RunInfo`, for Qwen 4 in the page | Written with tests (`WorkerMemoryTests`), not run yet |
 | 3 | Pictures in a chat: a message that carries them, the mmproj file downloaded and deleted with its model, the Ollama and OpenAI routes | **Written, being tested** (`data/ai-pictures`, [Plans/pictures-in-a-chat.md](Plans/pictures-in-a-chat.md)) |
 | 4 | Chat memory that grows with the chat, for 256K on a 12 GB card | Waits for ML |
