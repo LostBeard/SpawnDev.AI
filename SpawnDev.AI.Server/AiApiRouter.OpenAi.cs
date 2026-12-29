@@ -74,7 +74,7 @@ public sealed partial class AiApiRouter
         var adapter = ReadChatAdapter(req);
         var request = new AiChatRequest
         {
-            Model = model, Messages = messages, Options = options, ToolsJson = given.Count == 0 ? null : given.Select(ChatTool).ToList(),
+            Model = model, Messages = messages, Options = options, ToolsJson = given.Count == 0 ? null : given.Select(tool => ChatTool(tool, "parameters")).ToList(),
             Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, LongPrompt = AiLongPrompt.Refuse, Think = ReadThink(req),
         };
         string thoughtId = "rs_" + Guid.NewGuid().ToString("N");
@@ -204,13 +204,13 @@ public sealed partial class AiApiRouter
         ? [.. tools.EnumerateArray().Where(tool => tool.ValueKind == JsonValueKind.Object && GetString(tool, "type") == "function" && GetString(tool, "name") is { Length: > 0 })] : [];
 
     /// <summary>In the form chat templates know: here the name stands beside the type, there it is one level down.</summary>
-    private static string ChatTool(JsonElement tool) => JsonSerializer.Serialize(new
+    private static string ChatTool(JsonElement tool, string schema) => JsonSerializer.Serialize(new
     {
         type = "function",
         function = new
         {
             name = GetString(tool, "name"), description = GetString(tool, "description") ?? "",
-            parameters = tool.TryGetProperty("parameters", out var parameters) && parameters.ValueKind == JsonValueKind.Object ? (object)parameters : new { type = "object", properties = new { } },
+            parameters = tool.TryGetProperty(schema, out var parameters) && parameters.ValueKind == JsonValueKind.Object ? (object)parameters : new { type = "object", properties = new { } },
         },
     });
 
