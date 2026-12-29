@@ -5,6 +5,7 @@ using SpawnDev.AI.Server;
 using SpawnDev.Codecs.Images.Jpeg;
 using SpawnDev.Codecs.Images.WebP;
 using SpawnDev.ILGPU.ML;
+using SpawnDev.ILGPU.ML.Hub;
 using SpawnDev.ILGPU.ML.Preprocessing;
 
 /// <summary>
@@ -162,8 +163,51 @@ static class VisionChecks
         Check(tool.Status == 200, $"a tool's picture does not end the conversation of a model that cannot see: {tool.Status} {tool.Body}");
 
         await registry.EvictAsync();
+
+        // In a browser: a pull brings the part that sees while the model loads, whether the list knew of that file before or the pull found it
+        foreach (var listed in new[] { true, false })
+        {
+            var source = new LateEye(folder, Path.GetFileName(found[0].VisionFiles[0]));
+            HubModelOption blindOne = new("late", "a/b", Path.GetFileName(found[0].Path), new FileInfo(found[0].Path).Length), seeing = blindOne with { VisionFile = source.Eye, VisionBytes = eye };
+            using var web = new HttpClient();
+            var hub = new HubModelProvider(source, web, [listed ? seeing : blindOne]);
+            hub.OnLoadProgress = (stage, _) => { if (stage != "fetch" && !source.Came) { source.Came = true; hub.Add(seeing); } };
+            await using var late = new ModelRegistry(hub, accelerator, 4096) { SettingsFor = _ => new() { ContextLength = 4096 } };
+            var asks = new AiChatEngine(late) { SuppressThinking = true };
+            await using (await late.AcquireAsync("late")) { }
+            var (cameInTime, before1) = (source.Came, late.LoadGeneration);
+            string saw;
+            try { saw = (await asks.ChatAsync(new AiChatRequest { Model = "late", Messages = [Show(red, Which)], Options = new() { Temperature = 0, MaxOutputTokens = Room } })).Text.Trim().ReplaceLineEndings(" "); }
+            catch (Exception ex) { saw = ex.Message; }
+            Check(cameInTime && Is(saw, "red"), $"its part that sees came while it loaded ({(listed ? "known before" : "found by the pull")}), and is used: {saw}");
+            await using (await late.AcquireAsync("late")) { }
+            Check(late.LoadGeneration == before1 + 1, $"for that it is loaded once more, not with every question: {late.LoadGeneration - before1} times");
+        }
+
         Console.WriteLine($"RESULT: {failures} failed");
         return failures;
+    }
+
+    /// <summary>A folder as a browser's storage, in which the part that sees is not there until <see cref="Came"/>.</summary>
+    sealed class LateEye(string folder, string eye) : ICachingModelSource, IModelStore
+    {
+        public string Eye => eye;
+        public volatile bool Came;
+        public IModelStore Store => this;
+        public string CacheKey(string repoId, string filePath) => filePath;
+        public IReadOnlyList<ActiveModelDownload> ActiveDownloads => [];
+        bool Has(string file) => (file != eye || Came) && File.Exists(Path.Combine(folder, file));
+        public Task<Stream> OpenAsync(string repoId, string filePath, CancellationToken cancellationToken = default) => Has(filePath) ? Task.FromResult<Stream>(File.OpenRead(Path.Combine(folder, filePath))) : throw new FileNotFoundException(filePath);
+        public Task<byte[]> FetchBytesAsync(string repoId, string filePath, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<bool> ExistsAsync(string key, CancellationToken cancellationToken = default) => Task.FromResult(Has(key));
+        public async Task<Stream?> OpenReadAsync(string key, CancellationToken cancellationToken = default) => Has(key) ? await OpenAsync("", key, cancellationToken) : null;
+        public Task<IReadOnlyList<ModelStoreEntry>> ListAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<ModelStoreEntry>>([.. new DirectoryInfo(folder).GetFiles().Where(f => Has(f.Name)).Select(f => new ModelStoreEntry(f.Name, f.Length, true))]);
+        public async Task<long> GetTotalSizeAsync(CancellationToken cancellationToken = default) => (await ListAsync(cancellationToken)).Sum(e => e.SizeBytes);
+        // The models of the user are never written here
+        public Task PutAsync(string key, Stream source, IProgress<ModelDownloadProgress>? progress = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task RemoveAsync(string key, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task ClearAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 
     static byte[] Circle(byte r, byte g, byte b)
