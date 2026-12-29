@@ -28,13 +28,13 @@ It can be cut into several files, have a part that sees, and come from Hugging F
 - else **unknown** when any of them is unknown, with the first reason;
 - else **same**.
 
-Only the newer files are fetched. The part that sees counts only when it is here. It is shared by the quantizations of a repository, so its update changes the others too: the answer names them.
+Only the newer files are fetched. The part that sees counts only when it is here. It is shared by the quantizations of a repository, and nobody guarantees that an old model file works with a new part that sees. So models that share a changed file are updated **together or not at all**: the answer names all of them with the bytes of all, the user says yes to that, and one switch covers their files. One of them whose version is unknown is checked first.
 
 **Ollama:** every file is checked against the manifest's digest after its download and recorded with it, so this needs nothing from ML: ask for the manifest of the same tag again and compare. Only the file of the model counts. A changed template or licence in the manifest is no reason for a download, as this engine doesn't read them.
 
 ## Routes
 
-- `GET /ai/models/updates?name=...` (without a name: all that are here). For each model: `state`, `why`, `bytes` to fetch, `files` (name, state, bytes), `also` (other models that share a file). Models of one repository are asked for in one call.
+- `GET /ai/models/updates?name=...` (without a name: all that are here). For each model: `state`, `why`, `bytes` to fetch, `files` (name, state, bytes), `also` (the models that are updated with it; their bytes are counted). Models of one repository are asked for in one call.
 - `POST /ai/models/check { name }`: hashes the files whose version is unknown. Frames with progress like a pull's; the last one is the answer of the route above.
 - `POST /ai/models/update { name }`: the frames of `/api/pull`, so that a page shows it with what it has. Ends with an error when there is nothing newer or no room.
 - `/api/pull` stays as it is: for a model that is here it does nothing. (Ollama's own client fetches the new version with it. Whether ours should too is a question for later: today a pull never replaces anything.)
@@ -48,6 +48,8 @@ Old and new lie side by side until the switch, so an update needs the size of th
 ## While it runs
 
 - A chat goes on with the old version, also one that is loaded in the meantime.
+- A load asks once which version counts and opens all its files by that, the part that sees included. Today `HubModelProvider` opens one file after another, and a switch in between would give a model that is half old and half new. ML gets a call for all files of a load (Tuvok sends its shape first); `LoadAsync` and `OpenVisionAsync` change to it.
+- The old files go when their last reader closes them (ML, other tabs too). Until the model is unloaded, both versions take up room: the old one counts as used.
 - After the switch the loaded model is still the old one. It is put out of memory when no answer runs, and the next question loads the new one. The state that the engine keeps between answers goes with it.
 - Two tabs, or a pull and an update at once: one update for each file, the second joins or is refused with the reason.
 - What was measured for the old version (memory needs, settings) is asked again; the user's settings stay.
@@ -61,9 +63,11 @@ With a host of our own in the test, that gives another file under the same name:
 - stopped in the middle, the host gone, a damaged file, no room: the old version answers and nothing is left over;
 - the program ends between the last byte and the switch: afterwards one whole version is here;
 - two updates of one model at once;
+- a load that begins right before the switch: every file of one version;
+- two quantizations with one part that sees: both new, or both old;
 - in Chrome, Firefox and Safari, as their stores differ.
 
-## Open
+## Settled with Tuvok (2026-12-29)
 
-- For ML: does the switch cover several files at once? A model cut into parts must never be half old and half new.
-- For ML: what does a reader do that has the old file open at the moment of the switch, and when is the old file removed?
+- One switch covers a list of files: one record is replaced as a whole, and only when every new file is complete and hashed.
+- A reader keeps its old file until it closes it. ML removes the file after the last one; what is left when a program ends goes at the next start.
