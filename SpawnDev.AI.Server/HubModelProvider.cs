@@ -188,6 +188,7 @@ public sealed class HubModelProvider : IAiModelProvider
         // the same file under a name of the host's own
         if (_models.FirstOrDefault(m => m.Repo == file.Repo && m.File == file.File) is { } known) return known;
         var found = new HubModelOption(file.Name, file.Repo, file.File, file.SizeBytes) { VisionFile = file.VisionFile, VisionBytes = file.VisionBytes };
+        if (found.VisionFile == null) _noVision[(found.Repo, found.File)] = true;
         Add(found);
         OnFound?.Invoke(found);
         return found;
@@ -385,15 +386,21 @@ public sealed class HubModelProvider : IAiModelProvider
         }
     }
 
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Repo, string File), bool> _noVision = [];     // looked for on Hugging Face, and there is none
+
     /// <summary>
     /// The same model with its vision file, if its repository has one: a model that was pulled before versions knew these files, or that the host listed itself. Without a connection the model stays as it is known.
     /// </summary>
     private async Task<HubModelOption> WithVisionAsync(HubModelOption opt, CancellationToken ct)
     {
-        if (opt.VisionFile != null || HuggingFace == null || opt.IsOllama || !opt.Chats || opt.FilesOf != null) return opt;
+        if (opt.VisionFile != null || HuggingFace == null || opt.IsOllama || !opt.Chats || opt.FilesOf != null || _noVision.ContainsKey((opt.Repo, opt.File))) return opt;
         try
         {
-            if ((await HuggingFace.FilesAsync(opt.Repo, ct).ConfigureAwait(false)).FirstOrDefault(f => f.File == opt.File) is not { VisionFile: { } eye } file) return opt;
+            if ((await HuggingFace.FilesAsync(opt.Repo, ct).ConfigureAwait(false)).FirstOrDefault(f => f.File == opt.File) is not { VisionFile: { } eye } file)
+            {
+                _noVision[(opt.Repo, opt.File)] = true;
+                return opt;
+            }
             var seeing = opt with { VisionFile = eye, VisionBytes = file.VisionBytes };
             Add(seeing);
             OnFound?.Invoke(seeing);
