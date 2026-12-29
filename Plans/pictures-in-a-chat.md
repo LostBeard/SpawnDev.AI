@@ -35,7 +35,7 @@ For BrainSpawn (Worf's number 3, 2026-12-28). Tested on 2026-12-28: `vision-test
 - A request over the limit is refused by the sender, with the reason. The receiver would close the connection, and end everybody's requests.
 
 ## Open
-- With ML 5.8.88-local.3: the part that sees is loaded with the first picture (`AddVisionAsync`), `WhyTowerDoesNotFit` says whose file it is. Written, not compiled yet.
+- Done with ML 5.8.88-local.3: the part that sees is loaded with the first picture (`AddVisionAsync`), `WhyTowerDoesNotFit` says whose file it is. Tested on CUDA and in a browser.
 - A picture in the result of a tool stands before `<tool_response>`, not in it. Gemma 4, Qwen3.5 and Inkling 2 answer rightly all the same (2026-12-28).
 - JPEG and WebP on a desktop: the host sets `PictureDecoder.Other` (`PhotoDecoder.cs` in SpawnDev.AI.ServerHost, with SpawnDev.Codecs).
 

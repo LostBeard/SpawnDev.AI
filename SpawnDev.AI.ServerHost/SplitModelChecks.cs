@@ -277,8 +277,8 @@ static class SplitModelChecks
     static async Task VisionAsync(Action<bool, string> check)
     {
         const string Eye = "mmproj-F16.gguf", Small = "seer-Q4_K_M.gguf", Large = "seer-Q8_0.gguf", Reader = "reader-Q6_K.gguf";
-        // Gemma 4 takes pictures, Llama does not. Headers are all that is looked at.
-        var host = new Host { [Small] = Header("gemma4", 1), [Large] = Header("gemma4", 2), [Reader] = Header("llama", 3), [Eye] = Bytes(9000, 21), ["mmproj-BF16.gguf"] = Bytes(9001, 22), ["mmproj-F32.gguf"] = Bytes(18_000, 23) };
+        // Gemma 4 takes pictures, Qwen2 does not (a "llama" may be a Mistral, which does). Headers are all that is looked at.
+        var host = new Host { [Small] = Header("gemma4", 1), [Large] = Header("gemma4", 2), [Reader] = Header("qwen2", 3), [Eye] = Bytes(9000, 21), ["mmproj-BF16.gguf"] = Bytes(9001, 22), ["mmproj-F32.gguf"] = Bytes(18_000, 23) };
         using var web = new HttpClient(host);
         var hub = new HuggingFaceModels(web) { BaseUrl = "https://hub.test" };
         var files = await hub.FilesAsync(Repo);

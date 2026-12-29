@@ -40,7 +40,13 @@ public sealed class ChatPictureTests
     [AiTest(Heavy = true, Timeout = 1_800_000)]
     public async Task AModelSeesWhatTheBrowserReads()
     {
-        var options = new AiWorkerServerOptions { VramBudgetBytes = _options.VramBudgetBytes, MaxSeqLen = 2048, SettingsFor = _ => new() { Pictures = true } };
+        await RunAsync(true);      // the part that sees is fetched, and loaded with the model
+        await RunAsync(null);      // it is here now, and loaded with the first picture
+    }
+
+    private async Task RunAsync(bool? pictures)
+    {
+        var options = new AiWorkerServerOptions { VramBudgetBytes = _options.VramBudgetBytes, MaxSeqLen = 2048, SettingsFor = _ => new() { Pictures = pictures } };
         options.Models.Add(new(Model, Repo, "Qwen3.5-0.8B-Q4_K_M.gguf", 533_000_000) { VisionFile = "mmproj-F16.gguf", VisionBytes = 205_000_000 });
         await using var server = new AiWorkerServer(_source, _http, options);
 
@@ -58,6 +64,8 @@ public sealed class ChatPictureTests
 
         byte[] red = await CircleAsync("red", "image/png"), blue = await CircleAsync("blue", "image/jpeg"), green = await CircleAsync("green", "image/webp");
         string Data(byte[] file) => Convert.ToBase64String(file);
+        var words = await Say(new { role = "user", content = "What is the capital of France? Answer with one word." });
+        Expect(words, "Paris", "a chat without pictures");
         var first = await Say(Show(Which, Data(red)));
         Expect(first, "red", "a PNG");
         var running = (await Ask("GET", $"/ai/models/settings?name={Uri.EscapeDataString(Model)}")).GetProperty("running");
@@ -67,6 +75,6 @@ public sealed class ChatPictureTests
         var two = await Say(Show(Which, Data(red)), new { role = "assistant", content = first }, Show("And in this one? Answer with one word.", Data(blue)));
         Expect(two, "blue", "the second of two");
         Expect(await Say(Show(Which, AiChatPicture.IdOf(green))), "green", "one by its id");
-        Console.WriteLine($"[ChatPictureTests] {first} | {two} | {running}");
+        Console.WriteLine($"[ChatPictureTests] pictures = {pictures?.ToString() ?? "null"}: {words} | {first} | {two} | {running}");
     }
 }
