@@ -175,6 +175,13 @@ if (args.Length > 0 && args[0] == "hugging-face-test")
     return;
 }
 
+// Gate: `length-test [cuda|opencl|cpu] [model]` - the length of a model grows with the chat (LengthChecks.cs). A real small model, about 1 GB of graphics memory.
+if (args.Length > 0 && args[0] == "length-test")
+{
+    Environment.ExitCode = await LengthChecks.RunAsync(args);
+    return;
+}
+
 // Gate: `ollama-registry-test` - models by their names at Ollama: names, headers, pulls that break off, damaged files (OllamaRegistryChecks.cs). Network, about 6 MB, no GPU.
 if (args.Length > 0 && args[0] == "ollama-registry-test")
 {

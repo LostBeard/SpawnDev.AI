@@ -269,6 +269,8 @@ public sealed class AiChatEngine : IAiChatService
         return Build(lm, messages, toolsJson, !SuppressThinking, await SeeAsync(lm, model, messages, ct).ConfigureAwait(false)).Length;
     }
 
+    private sealed class Ending(Func<ValueTask> end) : IAsyncDisposable { public ValueTask DisposeAsync() => end(); }
+
     /// <param name="Length">With the places that its pictures take.</param>
     private sealed record Prompt(int[] Ids, int[] Stops, int Length, IReadOnlyList<EncodedPicture>? Pictures);
 
@@ -500,9 +502,12 @@ public sealed class AiChatEngine : IAiChatService
         return sb.ToString();
     }
 
+    // Tokens for the closed think block, which is added after the prompt has its length.
+    private const int ThinkBlock = 8;
+
     // The prompt, as the request wants it when it is too long (AiLongPrompt). What still does not fit after that is cut by the decoder, which keeps the end.
     private Prompt FitPrompt(LoadedModel lm, AiGenerationOptions options, IReadOnlyList<AiChatMessage> messages, IReadOnlyList<string>? toolsJson, AiLongPrompt longPrompt, bool think,
-        IReadOnlyDictionary<string, EncodedPicture>? seen)
+        IReadOnlyDictionary<string, EncodedPicture>? seen, Prompt? whole = null)
     {
         var prompt = Shorten();
         // The decoder keeps the end of a text that is too long. A picture cannot be cut.
@@ -512,10 +517,9 @@ public sealed class AiChatEngine : IAiChatService
         Prompt Build(IReadOnlyList<AiChatMessage> m) => AiChatEngine.Build(lm, m, toolsJson, think, seen);
         Prompt Shorten()
         {
-            var prompt = Build(messages);
+            var prompt = whole ?? Build(messages);
             // The room the decoder leaves a prompt (SpawnDev.ILGPU.ML GenerationText.FitPrompt: the answer gets at most an eighth of the context when it is tight),
             // less a few tokens for the closed think block, which is added after this.
-            const int ThinkBlock = 8;
             int context = lm.ContextLength, answer = AnswerTokens(options);
             if (context <= 0 || prompt.Length + ThinkBlock + answer <= context - 1) return prompt;
             int room = context - 1 - ThinkBlock - Math.Clamp(answer, 64, Math.Max(64, context / 8));
@@ -553,7 +557,8 @@ public sealed class AiChatEngine : IAiChatService
         IReadOnlyList<string>? toolsJson, Func<string, Task>? onDelta, CancellationToken ct, AiLongPrompt longPrompt = AiLongPrompt.DropOldest, Func<Task>? onStart = null)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        await using var lease = await _registry.AcquireAsync(request.Model, RequestAdapter(request), ct).ConfigureAwait(false);
+        var lease = await _registry.AcquireAsync(request.Model, RequestAdapter(request), ct).ConfigureAwait(false);
+        await using var ending = new Ending(() => lease.DisposeAsync());    // the lease there is at the end: a chat that outgrows its model gets another one
         double loadMs = sw.Elapsed.TotalMilliseconds;
         var lm = lease.Model;
         // 🔴 `thinking` DEFAULTS TO TRUE in ChatTemplates, and not passing it is why gemma4:12b replied
@@ -573,7 +578,30 @@ public sealed class AiChatEngine : IAiChatService
         long seeMs = sw.ElapsedMilliseconds;
         var seen = await SeeAsync(lm, request.Model, promptMessages, ct).ConfigureAwait(false);
         if (seen != null) PerfLog?.Invoke($"pictures: {seen.Count}, {lm.Pictures.Encoded - encoded} of them new, read in {sw.ElapsedMilliseconds - seeMs}ms");
-        var prompt = FitPrompt(lm, request.Options, promptMessages, toolsJson, longPrompt, think, seen);
+        Prompt? whole = null;
+        if (_registry.GrowsWithTheChat && lm.ContextLength > 0)
+        {
+            whole = Build(lm, promptMessages, toolsJson, think, seen);
+            int answer = AnswerTokens(request.Options);
+            // Before the chat has to be shortened, and before an answer would be cut to less than half of the length
+            if (whole.Length + ThinkBlock + Math.Min(answer, lm.ContextLength / 2) > lm.ContextLength - 1)
+            {
+                double from = sw.Elapsed.TotalMilliseconds;
+                var longer = await _registry.GrowAsync(lease, request.Model, RequestAdapter(request), (int)Math.Min((long)whole.Length + ThinkBlock + answer + 1, int.MaxValue), ct).ConfigureAwait(false);
+                if (longer != lease)
+                {
+                    (lease, lm) = (longer, longer.Model);
+                    loadMs += sw.Elapsed.TotalMilliseconds - from;
+                    if (seen != null)
+                    {
+                        // What the old model saw went with it
+                        seen = await SeeAsync(lm, request.Model, promptMessages, ct).ConfigureAwait(false);
+                        whole = Build(lm, promptMessages, toolsJson, think, seen);
+                    }
+                }
+            }
+        }
+        var prompt = FitPrompt(lm, request.Options, promptMessages, toolsJson, longPrompt, think, seen, whole);
         var (promptIds, stopIds) = (prompt.Ids, prompt.Stops);
         if (onStart != null) await onStart().ConfigureAwait(false);
         if (!think)

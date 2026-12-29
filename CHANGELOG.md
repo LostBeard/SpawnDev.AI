@@ -2,6 +2,14 @@
 
 Notable changes per release. Stable from 1.1.0.
 
+## Next
+
+- **In the browser a chat can outgrow the length its model was loaded with.** A model that nobody chose a length for is loaded again with twice the length, or more, up to its own limit and to what the device has room for. Until now the beginning of the chat was forgotten at 4,096 tokens. A length the user chose never changes.
+  `ModelRegistry.GrowsWithTheChat`, off for other hosts; [Conversations longer than the context](Docs/protocols.md#conversations-longer-than-the-context).
+- GET `/ai/models/settings` tells how long a chat can get (`length`) and what the models may hold on the device together (`budget`). `/ai/progress` has `forTokens` while a model is loaded again for a longer chat.
+- **A load that finds no memory says so with a code of its own:** `model_room`, status 409, in all three protocols. `/api/chat` gives `context_length_exceeded` with the length of the chat and the longest that fits.
+- `AiWorkerClient.ChatStreamAsync` throws an `AiRequestException` with that code, and takes `longPrompt: AiLongPrompt.Refuse` for a caller that shortens a chat itself.
+
 ## SpawnDev.AI.Server 1.8.0 + SpawnDev.AI 1.8.0 + SpawnDev.AI.Hive 1.8.0 - 2026-12-29
 
 - SpawnDev.AI.Hive: on SpawnDev.Hive 0.3.17, SpawnDev.Swarm 0.3.25 and SpawnDev.RTC 2.5.28. An iPhone connects to a hive in about 2 seconds, no longer in 26 to 51, and devices find each other again within seconds after the tracker was away for longer.

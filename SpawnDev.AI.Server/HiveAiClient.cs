@@ -195,7 +195,7 @@ public sealed class HiveAiClient
         var body = JsonSerializer.SerializeToUtf8Bytes(AiChatWire.ChatRequest(model, messages, options, toolsJson, resumeFinalMessage), J);
         var reader = new AiChatStreamReader(onDelta, onUsage);
         await SendCoreAsync("POST", "/api/chat", body, reader.OnFrame, ct).ConfigureAwait(false);
-        if (reader.Error != null) throw new HttpRequestException($"/api/chat: {reader.Error}", null, (HttpStatusCode)reader.ErrorStatus);
+        if (reader.Error != null) throw new AiRequestException("/api/chat", reader.ErrorBody, reader.ErrorStatus);
         return reader.DoneReason;
     }
 

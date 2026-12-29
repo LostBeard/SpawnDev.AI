@@ -400,10 +400,10 @@ public sealed class HiveChatRouter
         return new AdapterRef(name, strength);
     }
 
-    // 409 model_not_assigned, 503 draining and 404 (a model this peer does not know) are refusals: another peer may serve it. Anything else is the answer.
+    // 409 model_not_assigned (or model_room: not enough memory there), 503 draining and 404 (a model this peer does not know) are refusals: another peer may serve it. Anything else is the answer.
     private static string? Refusal(int status, string? body) => status switch
     {
-        409 => "409 model_not_assigned",
+        409 => body?.Contains(AiRequestException.NoRoom) == true ? "409 model_room" : "409 model_not_assigned",
         503 => "503 draining",
         404 => "404 " + (body is { Length: > 120 } ? body[..120] : body),
         _ => null,

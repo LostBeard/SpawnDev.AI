@@ -1,6 +1,7 @@
 using System.Text.Json;
 using SpawnDev.AI.Server;
 using SpawnDev.ILGPU.ML.Hub;
+using SpawnDev.ILGPU.ML.Pipelines;
 using SpawnDev.SpawnJS;
 
 namespace SpawnDev.AI.Demo.Tests;
@@ -12,7 +13,7 @@ namespace SpawnDev.AI.Demo.Tests;
 /// <para><c>speed=owner/repo/file.gguf</c>, and optional <c>read=256,4000</c> (tokens of the prompts), <c>write=128</c>, <c>context=32768</c>, <c>rounds=3</c>, <c>drafts=0</c>. Without <c>speed</c> there is nothing to measure and
 /// the test is skipped.</para>
 /// <para>Every prompt begins with another number: a prompt that begins like the last one is not read again, and its reading speed would be a fairy tale.</para>
-/// <para>With <c>TestRunner --probe tools/browser-probes/token_times.js</c> it also prints where a written token's time goes, kernel by kernel.</para>
+/// <para>With <c>TestRunner --probe tools/browser-probes/token_times.js</c> it also prints where a written token's time goes, kernel by kernel, and the same for the reading of each prompt.</para>
 /// </remarks>
 public sealed class ModelSpeedTests
 {
@@ -50,15 +51,19 @@ public sealed class ModelSpeedTests
         options.Models.Add(new(Model, $"{at[0]}/{at[1]}", at[2], 0));
         await using var server = new AiWorkerServer(_source, _http, options);
 
+        int most = write;      // tokens of the next answer
+        List<(double Patch, double Replay, double Sync)> steps = [];      // the host's side of the written tokens (Generator engine)
+        GgufGenerator? generator = null;
         async Task<Turn> Ask(params object[] messages)
         {
             var watch = System.Diagnostics.Stopwatch.StartNew();
             double first = 0;
             string answer = "", problem = "";
             JsonElement? done = null;
-            var body = JsonSerializer.Serialize(new { model = Model, stream = true, options = new { num_predict = write, temperature = 0 }, messages });
+            var body = JsonSerializer.Serialize(new { model = Model, stream = true, options = new { num_predict = most, temperature = 0 }, messages });
             await server.HandleRequestAsync("POST", "/api/chat", body, f =>
             {
+                if (generator?.LastDecodeCaptureStepMs is { } step && (steps.Count == 0 || steps[^1] != step)) steps.Add(step);
                 var frame = AiWireFrame.FromJson(f);
                 if (frame.Status >= 400 || frame.T == "error") problem = $"{frame.Status}: {frame.Data}";
                 if (string.IsNullOrWhiteSpace(frame.Data) || !frame.Data.TrimStart().StartsWith('{')) return;
@@ -85,10 +90,12 @@ public sealed class ModelSpeedTests
 
         // The warm-up: the download, the kernels, the recording. Two lengths say how many tokens a word has and how many the rest of the prompt.
         int number = 100;
+        bool probed = SpawnJSRuntime.Instance!.Get<string?>("ilgpuTokenTimesText.name") is not null;
         var load = System.Diagnostics.Stopwatch.StartNew();
         var a = await Ask(User(Text(40, number++)));
         Console.WriteLine($"[ModelSpeedTests] {speed}: first answer {load.Elapsed.TotalSeconds:F1} s after the start");
         var b = await Ask(User(Text(140, number++)));
+        if (probed) { await using var lease = await server.Inside!.Value.Models.AcquireAsync(Model); generator = lease.Model.Generator; }      // stays where it is: this server has one model
         double each = (b.Prompt - a.Prompt) / 100.0, rest = a.Prompt - 40 * each;
         if (each <= 0) throw new Exception($"140 words are {b.Prompt} tokens and 40 are {a.Prompt}");
 
@@ -98,6 +105,7 @@ public sealed class ModelSpeedTests
             int words = Math.Max(1, (int)((length - rest) / each));
             List<Turn> news = [], seconds = [];
             await Ask(User(Text(words, number++)));      // this length once without counting
+            steps.Clear();
             for (int r = 0; r < rounds; r++)
             {
                 var text = Text(words, number++);
@@ -109,6 +117,26 @@ public sealed class ModelSpeedTests
             Console.WriteLine($"BENCH: browser {speed}, context {context}, {news[0].Prompt} tokens read, {write} written, {rounds} rounds, medians: "
                 + $"writes {Median(news.Select(t => t.WritesPerSecond)):F1} tok/s ({string.Join(", ", news.Select(t => t.WritesPerSecond.ToString("F1")))}), reads {Median(news.Select(t => t.ReadsPerSecond)):F0} tok/s, "
                 + $"first word {Median(news.Select(t => t.FirstMs)):F0} ms; second question: first word {Median(seconds.Select(t => t.FirstMs)):F0} ms, writes {Median(seconds.Select(t => t.WritesPerSecond)):F1} tok/s");
+            if (steps.Count > 0)
+                Console.WriteLine($"[StepTimes] {length} read, medians of {steps.Count} steps on the host, ms: changes {Median(steps.Select(s => s.Patch)):F2}, replay {Median(steps.Select(s => s.Replay)):F2}, wait {Median(steps.Select(s => s.Sync)):F2}; "
+                    + $"the last one's changes: {generator!.LastDecodeCapturePatchSplitMs}, how many: {generator.DecodeCaptureInfo}");
+        }
+        if (probed)
+        {
+            // Every launch in a pass of its own, so the whole is somewhat slower than the reading above. Answers of one token: nothing is recorded for them.
+            most = 1;
+            foreach (int length in lengths.Where(l => l + write + 64 <= context))
+            {
+                using var measured = server.Inside!.Value.Device.MeasureLaunches();
+                var turn = await Ask(User(Text(Math.Max(1, (int)((length - rest) / each)), number++)));
+                var report = await measured.TakeAsync();
+                var rows = report.Launches.GroupBy(l => (l.Kernel, l.Grid, l.Group)).Select(g => (g.Key, Count: g.Count(), Ms: g.Sum(l => l.Duration.TotalMilliseconds))).OrderByDescending(r => r.Ms).ToList();
+                Console.WriteLine($"[PromptTimes] {speed}: {turn.Prompt} tokens read in {turn.PromptMs:F0} ms, {report.Launches.Count} launches with {rows.Sum(r => r.Ms):F1} ms on the device");
+                foreach (var kernel in rows.GroupBy(r => r.Key.Kernel).Select(g => (g.Key, Count: g.Sum(r => r.Count), Ms: g.Sum(r => r.Ms))).OrderByDescending(k => k.Ms).Take(12)) Console.WriteLine($"[PromptTimes]   {kernel.Ms,9:F2} ms {kernel.Count,6} x  {kernel.Key}");
+                foreach (var r in rows.Take(24)) Console.WriteLine($"[PromptTimes]     {r.Ms,9:F2} ms {r.Count,6} x {r.Ms / r.Count * 1000,9:F1} us  {r.Key.Grid} of {r.Key.Group.X}  {r.Key.Kernel}");
+            }
+            most = write;
+            await Ask(User(Text(Math.Max(1, (int)((lengths[^1] - rest) / each)), number++)));      // the recorded step again, for the probe below
         }
         AiWireFrame? settings = null;
         await server.HandleRequestAsync("GET", $"/ai/models/settings?name={Model}", null, f => { var frame = AiWireFrame.FromJson(f); if (frame.T is "json") settings = frame; }, default);
@@ -116,7 +144,7 @@ public sealed class ModelSpeedTests
 
         // The probe's own test ends here: what it replays writes over the last token's place in the memory of this chat, and the server goes away with it.
         var js = SpawnJSRuntime.Instance!;
-        if (js.Get<string?>("ilgpuTokenTimesText.name") is null) return;
+        if (!probed) return;
         var times = await js.CallAsync<int, int, string>("ilgpuTokenTimesText", 20, 5);
         for (int i = 0, part = 0; i < times.Length; i += 2000, part++) Console.WriteLine($"[TokenTimes {part}] {times.Substring(i, Math.Min(2000, times.Length - i))}");
     }

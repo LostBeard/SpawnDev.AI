@@ -1006,7 +1006,7 @@ internal static class HiveChecks
     }
 
     /// <summary>An in-process transport that keeps what the router wrote (the worker's MessagePort transport has the same shape): the status, headers and body.</summary>
-    private sealed class RecordingTransport : IAiServerTransport
+    internal sealed class RecordingTransport : IAiServerTransport
     {
         private static readonly JsonSerializerOptions J = new(JsonSerializerDefaults.Web);
         public int Status { get; private set; }

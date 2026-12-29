@@ -15,10 +15,12 @@ internal static class AiChatWire
     /// <param name="toolsJson">Tool definitions, embedded as parsed JSON.</param>
     /// <param name="resumeFinalMessage">Sends <c>resume_final_message: true</c> (<see cref="AiChatRequest.ResumeFinalMessage"/>); false sends null (absent).</param>
     /// <param name="think"><see cref="AiChatRequest.Think"/>.</param>
+    /// <param name="longPrompt"><see cref="AiChatRequest.LongPrompt"/>: Refuse sends Ollama's <c>truncate: false</c>.</param>
     public static object ChatRequest(string model, IReadOnlyList<AiChatMessage> messages, AiGenerationOptions options, IReadOnlyList<string>? toolsJson,
-        bool resumeFinalMessage = false, bool? think = null) => new
+        bool resumeFinalMessage = false, bool? think = null, AiLongPrompt longPrompt = AiLongPrompt.DropOldest) => new
     {
         model,
+        truncate = longPrompt == AiLongPrompt.Refuse ? false : (bool?)null,
         think,
         messages = messages.Select(m => new { role = m.Role, content = m.Content, images = m.Pictures?.Select(p => p.File is { } file ? Convert.ToBase64String(file) : p.Id) }),
         // Embedded as parsed JSON, not as strings: the router requires a real array of tool objects
@@ -74,6 +76,9 @@ internal sealed class AiChatStreamReader(Action<string>? onDelta, Action<AiChatU
     /// <summary>The body of an error response (non-2xx json, or an error frame), else null.</summary>
     public string? Error { get; private set; }
 
+    /// <summary>All of the error as JSON, with its code, where the server sent one.</summary>
+    public string? ErrorBody { get; private set; }
+
     /// <summary>The status of an error response.</summary>
     public int ErrorStatus { get; private set; }
 
@@ -91,11 +96,13 @@ internal sealed class AiChatStreamReader(Action<string>? onDelta, Action<AiChatU
                     if (root.TryGetProperty("error", out var err) && err.ValueKind != JsonValueKind.Null)
                     {
                         Error = err.ValueKind == JsonValueKind.String ? err.GetString() : err.GetRawText();
+                        ErrorBody = root.GetRawText();
                         ErrorStatus = (root.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String ? code.GetString() : null) switch
                         {
                             "model_not_assigned" => 409,
                             "draining" => 503,
-                            "invalid_request" => 400,
+                            AiRequestException.NoRoom => 409,
+                            "invalid_request" or AiRequestException.TooLong => 400,
                             _ => 500,
                         };
                         break;
@@ -131,7 +138,7 @@ internal sealed class AiChatStreamReader(Action<string>? onDelta, Action<AiChatU
                 }
                 break;
             case "json" or "error" when f.Status is not (>= 200 and < 300) && f.Status != 0:
-                Error = f.Data;
+                Error = ErrorBody = f.Data;
                 ErrorStatus = f.Status;
                 break;
         }

@@ -103,6 +103,9 @@ public sealed partial class AiApiRouter
     /// </summary>
     public ModelSettingsTable? Settings { get; set; }
 
+    /// <summary>What the models may hold on the device together, in bytes, and whether that was measured or is still the value the host began with. Shown with a model's settings. Null, the default: not shown.</summary>
+    public Func<(long? Bytes, bool Measured)>? Budget { get; set; }
+
     /// <summary>Server version string reported by /api/version.</summary>
     public string Version { get; set; } = "0.1.0-spawndev";
 
@@ -224,10 +227,15 @@ public sealed partial class AiApiRouter
         if (await SettingsModel(name, t) is not string canonical) return;
         var own = Settings![canonical] ?? new();
         var run = _engine.Registry.RunInfo(canonical);
+        var length = await _engine.Registry.LengthAsync(canonical, t.Aborted);
+        var (budget, measured) = Budget?.Invoke() ?? default;
         await t.WriteJsonAsync(200, new
         {
             name = canonical,
             settings = new { contextLength = own.ContextLength, kvPrecision = own.KvPrecision?.ToString(), expertCacheBytes = own.ExpertCacheBytes, drafts = own.Drafts, pictures = own.Pictures },
+            // how long a chat can get: a client that shortens chats itself does so above mayGrowTo only (null: not known before the model is here)
+            length = new { automatic = length.Automatic, tokens = length.Tokens, mayGrowTo = length.MayGrowTo, noRoomForMore = length.NoRoomForMore },
+            budget = budget is long bytes ? new { bytes, measured } : null,
             running = run == null ? null : new
             {
                 engine = run.Engine.ToString(), contextLength = run.ContextLength, kvPrecision = run.KvPrecision?.ToString(), drafts = run.Drafts,
@@ -425,6 +433,8 @@ public sealed partial class AiApiRouter
     // ── Protocol-shaped errors ──
     private Task OpenAiError(IAiServerTransport t, string msg, int code, string? errorCode = null) =>
         t.WriteJsonAsync(code, new { error = new { message = msg, type = "invalid_request_error", code = errorCode ?? (code == 404 ? "model_not_found" : null) } });
+    // Ollama's shape has only "error"; the rest lets a client shorten the chat and ask again by itself.
+    private static object TooLong(AiPromptTooLongException ex) => new { error = ex.Message, code = AiRequestException.TooLong, tokens = ex.Tokens, maximum = ex.Maximum };
     private Task OllamaError(IAiServerTransport t, string msg, int code) =>
         t.WriteJsonAsync(code, new { error = msg });
     private Task AnthropicError(IAiServerTransport t, string msg, int code) =>
@@ -507,7 +517,7 @@ public sealed partial class AiApiRouter
                 {
                     Protocol.OpenAi => OpenAiError(t, ex.Message, 400, ex is AiPromptTooLongException ? "context_length_exceeded" : null),
                     Protocol.Anthropic => AnthropicError(t, ex.Message, 400),
-                    _ => OllamaError(t, ex.Message, 400),
+                    _ => ex is AiPromptTooLongException tooLong ? t.WriteJsonAsync(400, TooLong(tooLong)) : OllamaError(t, ex.Message, 400),
                 });
                 return;
             }
@@ -516,7 +526,7 @@ public sealed partial class AiApiRouter
             {
                 case Protocol.Anthropic: await t.WriteEventAsync("error", new { type = "error", error = new { type = "invalid_request_error", message = ex.Message } }); break;
                 case Protocol.OpenAi: await t.WriteEventAsync(null, new { error = new { message = ex.Message, type = "invalid_request_error" } }); break;
-                default: await t.WriteEventAsync(null, new { error = ex.Message, code = "invalid_request" }); break;
+                default: await t.WriteEventAsync(null, ex is AiPromptTooLongException tooLong ? TooLong(tooLong) : new { error = ex.Message, code = "invalid_request" }); break;
             }
         }
     }
@@ -552,10 +562,20 @@ public sealed partial class AiApiRouter
             // From CheckServableAsync (one thrown inside a route is a NotSupportedException that RefusalsAsBadRequest already answered).
             await ProtocolError(t, protocol, ex.Message, 400);
         }
-        catch (Exception ex) when (ex is ModelNotAssignedException or ModelDrainingException)
+        catch (Exception ex) when (ex is ModelNotAssignedException or ModelDrainingException or ModelNoRoomException)
         {
             if (!tracked.Started)
             {
+                if (ex is ModelNoRoomException)
+                {
+                    await (protocol switch
+                    {
+                        Protocol.OpenAi => OpenAiError(t, ex.Message, 409, AiRequestException.NoRoom),
+                        Protocol.Anthropic => t.WriteJsonAsync(409, new { type = "error", error = new { type = AiRequestException.NoRoom, message = ex.Message } }),
+                        _ => t.WriteJsonAsync(409, new { error = ex.Message, code = AiRequestException.NoRoom }),
+                    });
+                    return;
+                }
                 if (ex is ModelNotAssignedException { Adapter: { } wanted } nad)
                     await t.WriteJsonAsync(409, new { error = "model_not_assigned", model = nad.Model, adapter = new { name = wanted.NameOrPath, strength = wanted.Strength }, assigned = nad.Assigned, message = nad.Message });
                 else if (ex is ModelNotAssignedException na)
@@ -568,7 +588,7 @@ public sealed partial class AiApiRouter
                 }
                 return;
             }
-            string code = ex is ModelNotAssignedException ? "model_not_assigned" : "draining";
+            string code = ex switch { ModelNotAssignedException => "model_not_assigned", ModelNoRoomException => AiRequestException.NoRoom, _ => "draining" };
             switch (protocol)
             {
                 case Protocol.Anthropic: await t.WriteEventAsync("error", new { type = "error", error = new { type = code, message = ex.Message } }); break;

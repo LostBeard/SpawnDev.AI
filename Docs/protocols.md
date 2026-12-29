@@ -108,6 +108,30 @@ Every level but `none` counts as yes. The reasoning uses up the answer's token l
 
 The 400 comes before a stream starts. `/api/chat` leaves out about a quarter of the context at a time, so that the next turns begin with the same text and the
 cached prefix is used again. In code: `AiChatRequest.LongPrompt` (`DropOldest`, the default, or `Refuse`, which throws `AiPromptTooLongException`).
+`/api/chat` adds to its 400 what a program needs to shorten the chat itself: `{ "error", "code": "context_length_exceeded", "tokens", "maximum" }`.
+
+### A length that grows with the chat
+
+In the browser a model that nobody chose a length for starts with `AiWorkerServerOptions.MaxSeqLen` tokens. When a chat no longer fits, the model is loaded again with twice the length, or more if the chat needs it, up to the
+model's own limit. If the device has no room for that, it gets the longest that fits. A chat that needs more tries again once other models have given back enough memory, and otherwise after ten minutes (`ModelRegistry.TryLongerAgainAfter`). Only what still doesn't fit then is treated as in the table. The
+store for a chat is made as a whole at the load, so the longest at once would take memory for chats that stay short. Other hosts turn it on with `ModelRegistry.GrowsWithTheChat`.
+
+GET `/ai/models/settings?name=...` tells about it, also before the model is loaded:
+
+| Field | Meaning |
+|---|---|
+| `length.automatic` | Nobody chose a length for this model. |
+| `length.tokens` | The length it has, or would be loaded with. |
+| `length.mayGrowTo` | The longest it can get. A client that shortens chats itself does so above this only. `null`: not known before the model is here. |
+| `length.noRoomForMore` | `mayGrowTo` comes from the device, not from the model. |
+| `budget.bytes`, `budget.measured` | What all models may hold on the device together, and whether that was measured or is still the value the server began with. |
+
+While the model is loaded again, GET `/ai/progress` has the new length in `forTokens`.
+
+## A model that finds no memory
+
+A load for which the device or the computer has not enough memory is a 409 with the code `model_room` (`error.type` for Anthropic), or an error event with it when the stream has begun. Chrome on Windows often gives no such error:
+it moves memory of a full card to the computer's own, and everything gets slow.
 
 ## Sampling / options mapping
 

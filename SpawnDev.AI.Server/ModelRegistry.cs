@@ -160,7 +160,9 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     private ModelSettings SettingsOf(string canonical)
     {
         var settings = SettingsFor?.Invoke(canonical) ?? new();
-        return settings with { ContextLength = settings.ContextLength is int own and > 0 ? own : ContextLengthFor?.Invoke(canonical) is int length and > 0 ? length : _maxSeqLen };
+        if (settings.ContextLength is > 0) return settings;
+        int automatic = ContextLengthFor?.Invoke(canonical) is int length and > 0 ? length : _maxSeqLen;
+        return settings with { ContextLength = GrownTo(canonical, settings) is { } grown ? Math.Max(automatic, grown.Length) : automatic };
     }
 
     /// <summary>What a model in memory runs with, as it was after its load or after its latest answer. Null when it is not in memory.</summary>
@@ -203,6 +205,7 @@ public sealed partial class ModelRegistry : IAsyncDisposable
         private readonly ModelTelemetry? _telemetry;   // the telemetry of the load this lease uses (a reload has a new one)
         private int _released;
         public LoadedModel Model => _lease.Model;
+        internal string Key => _lease.Key;
         internal Lease(ModelRegistry owner, ModelLease<LoadedModel> lease) { _owner = owner; _lease = lease; _telemetry = owner.TelemetryFor(lease.Key); }
 
         /// <summary>
@@ -322,7 +325,19 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     {
         var settings = SettingsOf(canonical);
         int maxSeqLen = settings.ContextLength!.Value;
-        var model = await _provider.LoadAsync(canonical, _accelerator, maxSeqLen, EnableWebGPUDecodeCapture, adapter, settings, ct).ConfigureAwait(false);
+        LoadedModel? model = null;
+        try
+        {
+            model = await _provider.LoadAsync(canonical, _accelerator, maxSeqLen, EnableWebGPUDecodeCapture, adapter, settings, ct).ConfigureAwait(false);
+            // WebGPU tells at the next wait that there was no memory. Without this one the first answer would find out, and the model without its memory would count as loaded.
+            await _accelerator.SynchronizeAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            model?.Dispose();
+            if (ModelNoRoomException.Is(ex)) throw new ModelNoRoomException(canonical, ex);
+            throw;
+        }
         model.Settings = settings;
         model.AdapterLabel = adapter != null ? label : null;
         model.ContextLength = model.Info is { ContextLength: > 0 } info ? (int)Math.Min(info.ContextLength, maxSeqLen) : maxSeqLen;
@@ -372,6 +387,7 @@ public sealed partial class ModelRegistry : IAsyncDisposable
         // A model that fitted would be refused the next time.
         long measured = before != null && before != settings ? 0 : changed ? held : Math.Max(held, known.GetValueOrDefault(key));
         if (measured > 0) return (measured, AiHiveFitBytesSource.Measured);
+        if (GrownTo(canonical, SettingsFor?.Invoke(canonical)) is { } grown && grown.Length == settings.ContextLength) return (grown.Bytes, AiHiveFitBytesSource.Estimate);
         long estimate = await _provider.EstimateDeviceBytesAsync(canonical, settings.ContextLength!.Value, settings, ct).ConfigureAwait(false);
         if (estimate > 0) return (estimate, AiHiveFitBytesSource.Estimate);
         if (_residency.UnknownSizeBytes is long unknown) return (unknown, AiHiveFitBytesSource.UnknownSizeBytes);

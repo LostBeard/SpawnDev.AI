@@ -494,6 +494,23 @@ public sealed class HubModelProvider : IAiModelProvider
         }
     }
 
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _mostTokens = new(StringComparer.Ordinal);
+
+    /// <summary>From the header of a model that is here. Nothing is downloaded for it.</summary>
+    public async Task<int?> MostTokensAsync(string name, CancellationToken ct = default)
+    {
+        if (Find(name) is not { FilesOf: null } opt || _source is not ICachingModelSource caching) return null;
+        if (_mostTokens.TryGetValue(opt.Name, out int known)) return known;
+        if (!await IsHereAsync(StoreKey(opt, caching), caching, ct).ConfigureAwait(false)) return null;
+        try
+        {
+            await using var model = await OpenModelAsync(opt, ct).ConfigureAwait(false);
+            if (await GGUFParser.ParseHeaderAsync(model, ct).ConfigureAwait(false) is not { ContextLength: > 0 } header) return null;
+            return _mostTokens[opt.Name] = (int)Math.Min(header.ContextLength, int.MaxValue);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException) { return null; }   // the load says what is wrong with the file
+    }
+
     // For a model that is here: its header says whether a part that sees would be of any use.
     private async Task<bool> TakesPicturesAsync(HubModelOption opt, CancellationToken ct)
     {

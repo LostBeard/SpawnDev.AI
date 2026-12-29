@@ -61,6 +61,9 @@ public sealed record AiProgress
     /// <summary>Seconds since this activity began - what the caption counted before it could say anything else.</summary>
     [JsonPropertyName("elapsedSeconds")] public double ElapsedSeconds { get; init; }
 
+    /// <summary>The model is loaded again to make room for a longer chat: the tokens it will have room for, prompt and answer together. Null for any other load.</summary>
+    [JsonPropertyName("forTokens")] public int? ForTokens { get; init; }
+
     /// <summary>Nothing is loading or downloading.</summary>
     [JsonIgnore] public bool Idle => Phase == "idle";
 

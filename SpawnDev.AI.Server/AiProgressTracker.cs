@@ -32,6 +32,7 @@ public sealed class AiProgressTracker
     private string _model = "", _stage = "";
     private int _percent = -1;
     private long _startedAt;
+    private int _forTokens;
 
     /// <param name="source">
     /// Model delivery. A source that also implements <see cref="ICachingModelSource"/> can report its
@@ -75,13 +76,16 @@ public sealed class AiProgressTracker
         lock (_sync) { _model = ""; _stage = ""; _percent = -1; _startedAt = 0; }
     }
 
+    /// <summary>A model is loaded again because a chat outgrew it: the length it gets, or 0 when that is over.</summary>
+    public void ReportGrowing(int tokens) { lock (_sync) _forTokens = tokens; }
+
     /// <summary>What the server is doing right now.</summary>
     public AiProgress Snapshot()
     {
         string model, stage;
-        int percent;
+        int percent, forTokens;
         long startedAt;
-        lock (_sync) { model = _model; stage = _stage; percent = _percent; startedAt = _startedAt; }
+        lock (_sync) { forTokens = _forTokens; model = _model; stage = _stage; percent = _percent; startedAt = _startedAt; }
 
         var elapsed = startedAt == 0 ? 0 : (Environment.TickCount64 - startedAt) / 1000.0;
 
@@ -109,7 +113,7 @@ public sealed class AiProgressTracker
                 };
         }
 
-        if (model.Length == 0) return new AiProgress();
+        if (model.Length == 0) return forTokens > 0 ? new AiProgress { Phase = "load", ForTokens = forTokens } : new AiProgress();
 
         return new AiProgress
         {
@@ -118,6 +122,7 @@ public sealed class AiProgressTracker
             Stage = stage,
             Percent = percent,
             ElapsedSeconds = elapsed,
+            ForTokens = forTokens > 0 ? forTokens : null,
         };
     }
 }

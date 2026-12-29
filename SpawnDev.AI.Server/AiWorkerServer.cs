@@ -229,6 +229,8 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     private readonly SemaphoreSlim _initGate = new(1, 1);
     private Accelerator? _accelerator;
     private ModelRegistry? _registry;
+    /// <summary>For measurements: the device, and the models on it. Null until the server is ready.</summary>
+    internal (Accelerator Device, ModelRegistry Models)? Inside => _accelerator is { } a && _registry is { } r ? (a, r) : null;
     private AiApiRouter? _router;
     private AiImageEngine? _images;
     private AiVideoEngine? _videos;
@@ -236,6 +238,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     private readonly IAiVideoEncoder? _encoder;
     private readonly ModelSettingsTable _settings = new();
     private readonly SemaphoreSlim _measuring = new(1, 1);
+    private bool _measured;      // the budget is no longer the one it began with
 
     /// <summary>What all models may hold on the GPU together now, in bytes: <see cref="AiWorkerServerOptions.VramBudgetBytes"/> at first, and what was measured after a model needed more. Null before the server has started.</summary>
     public long? VramBudget => _residency?.BudgetBytes;
@@ -258,6 +261,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             _residency.BudgetBytes = null;
             var found = await SpawnDev.ILGPU.ML.DeviceRoom.LimitAsync(_accelerator, need + _residency.ReserveBytes, ct).ConfigureAwait(false);
             before = found is { Full: true } && _accelerator.DeviceMemoryBudgetBytes is long there ? there : Math.Max(budget, _accelerator.AllocatedDeviceBytes + need + _residency.ReserveBytes);
+            _measured = true;
             Console.WriteLine($"[AiWorkerServer] {model} needs {need >> 20} MB; the budget was {budget >> 20} MB and is {before >> 20} MB now, {_accelerator.AllocatedDeviceBytes >> 20} MB of it in use");
         }
         finally { _residency.BudgetBytes = before; _measuring.Release(); }
@@ -686,7 +690,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
                 _progress.ReportStage(provider.LoadingModel, stage, pct);
                 Console.WriteLine($"[model-load] {loadClock.Elapsed.TotalSeconds,7:F1}s {stage} {pct}%");
             };
-            _registry = new ModelRegistry(provider, _accelerator, _options.MaxSeqLen) { SettingsFor = name => _settings[name] ?? _options.SettingsFor?.Invoke(name), BeforeLoad = MeasureRoomAsync, AfterLoad = LogLoaded };
+            _registry = new ModelRegistry(provider, _accelerator, _options.MaxSeqLen) { SettingsFor = name => _settings[name] ?? _options.SettingsFor?.Invoke(name), BeforeLoad = MeasureRoomAsync, AfterLoad = LogLoaded, GrowsWithTheChat = true, Growing = (_, tokens) => _progress.ReportGrowing(tokens) };
             var engine = new AiChatEngine(_registry) { MaxOutputTokens = _options.MaxOutputTokens, PopularExpertsFrom = _options.PopularExpertsFrom, PerfLog = line => Console.WriteLine($"[AiWorkerServer] {line}") };     // (counts and times, no text of a chat)
             // Image generation + the agentic tool loop IN THE BROWSER: SD-Turbo streams from the
             // hub onto the same WebGPU device (E2E-gated path); generate_image registers once and
@@ -797,7 +801,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
                 Progress = _progress,
                 // Only the hub provider knows a model's download size and whether this device already
                 // has it - the desktop Ollama-cache provider has everything locally by definition.
-                HubModels = provider, Settings = _settings,
+                HubModels = provider, Settings = _settings, Budget = () => (VramBudget, _measured),
                 // The worker serves the page it belongs to and nobody else: the page may add models, download them ahead of a chat and delete them.
                 // Requests of other hive members come through the page, which lets only HivePeerRoutes pass (HiveAiServerHost.Allows).
                 AllowAddingModels = true, AllowModelChanges = true, AllowHiveDirectives = true,

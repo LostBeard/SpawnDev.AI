@@ -613,16 +613,19 @@ public sealed class AiWorkerClient : IAiFrameChannel
     /// &lt;tool_response&gt;. The text streams as without tools; the markup is not in it. (Until 1.5.6 a turn with tools came in one piece, and its calls were lost.)
     /// </remarks>
     /// <param name="onToolCall">Receives each tool call the model made.</param>
+    /// <param name="longPrompt">What to do with a conversation that is longer than the model can get. Refuse: an <see cref="AiRequestException"/> with <see cref="AiRequestException.TooLong"/>.</param>
+    /// <exception cref="AiRequestException">The server refused the chat or failed at it.</exception>
     public async Task<string> ChatStreamAsync(string model, IReadOnlyList<AiChatMessage> messages,
         AiGenerationOptions? options = null, Action<string>? onDelta = null,
-        IReadOnlyList<string>? toolsJson = null, CancellationToken ct = default, Action<AiChatUsage>? onUsage = null, bool? think = null, Action<string>? onThinking = null, Action<AiToolCall>? onToolCall = null)
+        IReadOnlyList<string>? toolsJson = null, CancellationToken ct = default, Action<AiChatUsage>? onUsage = null, bool? think = null, Action<string>? onThinking = null, Action<AiToolCall>? onToolCall = null,
+        AiLongPrompt longPrompt = AiLongPrompt.DropOldest)
     {
         options ??= new AiGenerationOptions();
         // The body and the frame reading are AiChatWire's, shared with HiveAiClient.
-        var body = JsonSerializer.Serialize(AiChatWire.ChatRequest(model, messages, options, toolsJson, think: think), J);
+        var body = JsonSerializer.Serialize(AiChatWire.ChatRequest(model, messages, options, toolsJson, think: think, longPrompt: longPrompt), J);
         var reader = new AiChatStreamReader(onDelta, onUsage, onThinking, onToolCall);
         await SendAsync("POST", "/api/chat", body, ct: ct, onFrame: reader.OnFrame);
-        if (reader.Error != null) throw new HttpRequestException($"/api/chat: {reader.Error}");
+        if (reader.Error != null) throw new AiRequestException("/api/chat", reader.ErrorBody, reader.ErrorStatus);
         return reader.DoneReason;
     }
 

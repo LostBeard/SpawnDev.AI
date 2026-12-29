@@ -79,6 +79,18 @@ internal static class ModelSize
     public static long Estimate(GGUFModel header, long fileBytes, int maxSeqLen, ModelSettings? settings, long visionBytes = 0)
         => Alone(header, fileBytes, maxSeqLen, settings) + VisionPart.Bytes(header, visionBytes, settings);
 
+    /// <summary>The least it can run with: of a mixture of experts not all of them have to be on the device. Without the part that sees, which comes when there is room for it.</summary>
+    public static long Least(GGUFModel header, long fileBytes, int maxSeqLen, ModelSettings? settings)
+    {
+        int length = header.ContextLength > 0 ? (int)Math.Min(header.ContextLength, maxSeqLen) : maxSeqLen;
+        try
+        {
+            var needs = SpawnDev.ILGPU.ML.ModelNeeds.Of(header, fileBytes, length, settings?.KvPrecision ?? KVCachePrecision.F16, drafts: settings?.Drafts != false);
+            return needs.CanRunInPart ? needs.LeastDeviceBytes : needs.DeviceBytes;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return Alone(header, fileBytes, maxSeqLen, settings); }
+    }
+
     private static long Alone(GGUFModel header, long fileBytes, int maxSeqLen, ModelSettings? settings)
     {
         int length = header.ContextLength > 0 ? (int)Math.Min(header.ContextLength, maxSeqLen) : maxSeqLen;

@@ -16,6 +16,10 @@ public interface IAiModelProvider
     /// <summary>Detailed metadata for one model (may read the GGUF header), or null if unknown.</summary>
     Task<AiModelInfo?> ShowAsync(string name, CancellationToken ct = default);
 
+    /// <summary>The longest chat a model was made for, in tokens, by its canonical name. Null: not known, for one that the provider does not have here.</summary>
+    async Task<int?> MostTokensAsync(string name, CancellationToken ct = default) =>
+        await ShowAsync(name, ct).ConfigureAwait(false) is { ContextLength: > 0 } info ? (int)Math.Min(info.ContextLength, int.MaxValue) : null;
+
     /// <summary>Resolve a requested name to its canonical form ("qwen2.5" → "qwen2.5:latest"), or null
     /// if the model isn't servable. Cheap - called per request; must not touch weights.</summary>
     Task<string?> ResolveAsync(string name, CancellationToken ct = default);
