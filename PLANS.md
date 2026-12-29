@@ -12,6 +12,7 @@ Collected on 2026-12-28 from `todo.md`, from TJ's messages to Data since 2026-10
 - What makes the stack unique: no Python, and no native dependencies like llama.cpp.
 - Some of the older wishes may still apply, but they wait behind this.
 - **No releases (TJ, 2026-12-29, to Tuvok):** "I don't want anyone releasing anymore nuget.org packages until we have everything ready for BrainSpawn to run with FAST engines on our supported models." BrainSpawn doesn't get one either until much more of the planned work is in. Packages between us go through the local feed. Fast engines come first; rows 7 and 8 below wait behind them.
+- **What counts as fast enough (TJ, 2026-12-29).** Desktop: "Unsloth Desktop is what we are usign as a bar and it uses lamma.cpp. I would also accept ollama as the bar." Browser (to Worf): "for the browser, the bar is our own desktop speeds. we try to get as close to that as possible. our desktop code gets faster, our browser code should also get faster". Same PC and card, same model file, same context. The numbers are kept in one table in SpawnDev.ILGPU.ML: `Plans/fast-enough-2026-12-29.md`.
 
 ## What BrainSpawn needs from here (Worf, 2026-12-28), most important first
 
