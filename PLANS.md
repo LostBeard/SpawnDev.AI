@@ -18,7 +18,7 @@ Collected on 2026-12-28 from `todo.md`, from TJ's messages to Data since 2026-10
 |---|---|---|
 | 1 | Stable 1.8.0 with ILGPU 5.4.102 and ML 5.8.88 | ILGPU 5.4.102 is out (12-28) and referenced; waits for ML 5.8.88 |
 | 2 | The worker in the browser: budget, settings, `RunInfo`, for Qwen 4 in the page | Written with tests (`WorkerMemoryTests`), not run yet |
-| 3 | Pictures in a chat: a message that carries them, the mmproj file downloaded and deleted with its model, the Ollama and OpenAI routes | **Written, being tested** (`data/ai-pictures`, [Plans/pictures-in-a-chat.md](Plans/pictures-in-a-chat.md)) |
+| 3 | Pictures in a chat: a message that carries them, the mmproj file downloaded and deleted with its model, the Ollama and OpenAI routes | **Works, in 1.8.0** (12-28: Gemma 4, Qwen3.5, Inkling 2 on CUDA, Qwen3.5 0.8B in a browser; [what is open](Plans/pictures-in-a-chat.md)) |
 | 4 | Chat memory that grows with the chat, for 256K on a 12 GB card | Waits for ML |
 | 5 | Which files are no chat models | `LocalModels.IsHelper` is public in 1.8.0 |
 | 6 | Search with orders, and more about each repository. TJ, 12-28: "The model search page will also need filters and sorting options" | Written: `HubSort`, `HubRepo.Created` and others. Tests run after ILGPU's gate |

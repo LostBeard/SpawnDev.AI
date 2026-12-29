@@ -1,6 +1,6 @@
 # Pictures in a chat (SpawnDev.AI 1.8 or 1.9)
 
-For BrainSpawn (Worf's number 3, 2026-12-28). Written, not tested yet (branch `data/ai-pictures`). ML 5.8.88 has what is under it: `GgufVisionEncoder` (Qwen4, Qwen3.5, Gemma 4, Inkling 2, Muse Glimmer), `ChatTemplates.BuildChatPrompt(..., pictures)`, `GgufGenerator.CreateAsync(..., mmproj)` and `GenerateAsync(..., pictures)`, decoders for PNG and JPEG.
+For BrainSpawn (Worf's number 3, 2026-12-28). Tested on 2026-12-28: `vision-test cuda` passes with Gemma 4 E2B, Qwen3.5 9B and Inkling 2 Mini (42 checks each), and `ChatPictureTests` in a browser on WebGPU with Qwen3.5 0.8B (PNG, JPEG, WebP). In the branch of 1.8.0. ML 5.8.88 has what is under it: `GgufVisionEncoder` (Qwen4, Qwen3.5, Gemma 4, Inkling 2, Muse Glimmer), `ChatTemplates.BuildChatPrompt(..., pictures)`, `GgufGenerator.CreateAsync(..., mmproj)` and `GenerateAsync(..., pictures)`, decoders for PNG and JPEG.
 
 ## The message
 - `AiChatMessage` gets `IReadOnlyList<AiChatPicture>? Pictures`, null for text. `new AiChatMessage("user", "...")` stays as it is.
