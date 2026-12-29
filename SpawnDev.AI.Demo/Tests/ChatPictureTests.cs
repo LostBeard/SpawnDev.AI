@@ -21,20 +21,61 @@ public sealed class ChatPictureTests
     /// <summary>New instance.</summary>
     public ChatPictureTests(IModelSource source, HttpClient http, AiWorkerServerOptions options, AiWorkerClient client) => (_source, _http, _options, _client) = (source, http, options, client);
 
-    private static async Task<byte[]> CircleAsync(string colour, string type)
+    private static async Task<byte[]> CircleAsync(string colour, string type, int wide = 256, int high = 256)
     {
-        using var canvas = new OffscreenCanvas(256, 256);
+        using var canvas = new OffscreenCanvas(wide, high);
         using var context = canvas.Get2DContext();
         context.FillStyle = "white";
-        context.FillRect(0, 0, 256, 256);
+        context.FillRect(0, 0, wide, high);
         context.FillStyle = colour;
         context.BeginPath();
-        context.Arc(128, 128, 80, 0, Math.PI * 2);
+        context.Arc(wide / 2, high / 2, high * 5 / 16, 0, Math.PI * 2);
         context.Fill();
         using var blob = await canvas.ConvertToBlob(new ConvertToBlobOptions { Type = type, Quality = 0.9f });
         using var buffer = await blob.ArrayBuffer();
         if (blob.Type != type) throw new Exception($"this browser writes {blob.Type}, not {type}: the test would prove nothing");
         return buffer.ReadBytes();
+    }
+
+    /// <summary>The picture is read while the user still types, in the worker as on a real page: the question then has only its own words to wait for.</summary>
+    [AiTest(Heavy = true, Timeout = 1_800_000)]
+    public async Task APictureIsReadWhileTheUserTypes()
+    {
+        const string Added = "added-seeing";
+        await _client.RequestJsonAsync("POST", "/ai/models", JsonSerializer.Serialize(new { name = Added, repo = Repo, file = "Qwen3.5-0.8B-Q4_K_M.gguf", sizeBytes = 533_000_000, visionFile = "mmproj-F16.gguf", visionBytes = 205_000_000 }));
+        await _client.RequestJsonAsync("POST", "/api/pull", JsonSerializer.Serialize(new { model = Added, stream = false }));
+        var options = new AiGenerationOptions { MaxOutputTokens = 24, Temperature = 0 };
+        AiChatMessage Show(byte[] file, string text) => new("user", text) { Pictures = [AiChatPicture.FromFile(file)] };
+        async Task<(string Text, double First, AiChatUsage Usage)> Ask(byte[] file)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            string text = ""; double first = 0; AiChatUsage? usage = null;
+            await _client.ChatStreamAsync(Added, [Show(file, Which)], options, d => { if (first == 0) first = clock.Elapsed.TotalMilliseconds; text += d; }, onUsage: u => usage = u, think: false);
+            return (text, first, usage!);
+        }
+        // The size of a photo. Both ways once without counting: the load, and the kernels, which are others for a short rest of a prompt
+        const int Wide = 1152, High = 864;
+        await Ask(await CircleAsync("black", "image/png", Wide, High));
+        var yellow = await CircleAsync("yellow", "image/png", Wide, High);
+        await _client.ReadAheadAsync(Added, [Show(yellow, "")], options, think: false);
+        await Ask(yellow);
+
+        var without = await Ask(await CircleAsync("red", "image/png", Wide, High));
+        var blue = await CircleAsync("blue", "image/jpeg", Wide, High);
+        var ahead = await _client.ReadAheadAsync(Added, [Show(blue, "")], options, think: false);
+        var with = await Ask(blue);
+        Console.WriteLine($"[ChatPictureTests] first word {without.First:F0} ms without and {with.First:F0} ms with reading ahead; prompt {without.Usage.Timings?.PromptEvalMs:F0} and {with.Usage.Timings?.PromptEvalMs:F0} ms; {ahead}");
+        if (ahead is not { Pictures: 1, Stopped: false } || ahead.PromptTokens < 500 || ahead.ReadTokens != ahead.PromptTokens) throw new Exception($"read ahead: {ahead}");
+        if (!with.Text.Contains("blue", StringComparison.OrdinalIgnoreCase) || !without.Text.Contains("red", StringComparison.OrdinalIgnoreCase)) throw new Exception($"answers: '{without.Text}', '{with.Text}'");
+        if (with.First > without.First / 2) throw new Exception($"the first word came after {with.First:F0} ms, and after {without.First:F0} without reading ahead");
+
+        using var stop = new CancellationTokenSource();
+        var green = await CircleAsync("green", "image/webp");
+        var reading = _client.ReadAheadAsync(Added, [Show(green, "")], options, think: false, ct: stop.Token);
+        stop.Cancel();
+        try { var ended = await reading; if (!ended.Stopped) throw new Exception($"stopped at once, and it was read all the same: {ended}"); } catch (OperationCanceledException) { }
+        var then = await Ask(green);
+        if (!then.Text.Contains("green", StringComparison.OrdinalIgnoreCase)) throw new Exception($"after a stop: '{then.Text}'");
     }
 
     /// <summary>One circle after the other in every format, then both in one chat, then one by its id.</summary>

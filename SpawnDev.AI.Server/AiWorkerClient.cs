@@ -631,7 +631,7 @@ public sealed class AiWorkerClient : IAiFrameChannel
 
     /// <summary>
     /// While the user still types: looks at the pictures of the chat and reads it up to and including the last of them, so that the question waits for its own words only. Call it when a picture is attached, and again with all of them
-    /// when another one is. Any message goes first, and one with the same pictures goes on from where this has come to.
+    /// when another one is. The question itself can be sent at any time: it goes on behind what is being read. Another message goes first and stops this.
     /// </summary>
     /// <param name="model">The model.</param>
     /// <param name="messages">The chat as the question will send it. The last message has the picture, and its text can be empty.</param>

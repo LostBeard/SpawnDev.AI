@@ -4,6 +4,7 @@ Notable changes per release. Stable from 1.1.0.
 
 ## Next
 
+- **A picture can be read while the user still types:** `AiWorkerClient.ReadAheadAsync` (and `HiveAiClient`), `"ahead": true` in `/api/chat`. The question then has only its own words to wait for: 196 ms to the first word instead of 649 with Qwen 3.5 0.8B and a picture of 1152 x 864 in Chrome on an RTX 4070, with the same answer. Gated by `ahead-test`.
 - **In the browser a chat can outgrow the length its model was loaded with.** A model that nobody chose a length for is loaded again with twice the length, or more, up to its own limit and to what the device has room for. Until now the beginning of the chat was forgotten at 4,096 tokens. A length the user chose never changes.
   `ModelRegistry.GrowsWithTheChat`, off for other hosts; [Conversations longer than the context](Docs/protocols.md#conversations-longer-than-the-context).
 - GET `/ai/models/settings` tells how long a chat can get (`length`) and what the models may hold on the device together (`budget`). `/ai/progress` has `forTokens` while a model is loaded again for a longer chat.

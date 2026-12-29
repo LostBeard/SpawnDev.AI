@@ -1,6 +1,6 @@
 # Read a picture while the user still types (row 12 of PLANS.md)
 
-Status: designed on 2026-12-29, not started. After the speed work and the growing chat length, which changes the same places in `AiChatEngine`.
+Status: built on 2026-12-29 (`AiChatEngine.ReadAheadAsync`, `ahead-test`). Open: a picture that is being looked at can only be stopped with the next SpawnDev.ILGPU.ML (`EncodeAsync` with a token).
 
 ## Why
 Worf, 12-29, Qwen3.5 0.8B on a GeForce 940MX, a picture of 1,002 tokens: 20 s to the answer on the desktop. Loading the part that sees takes 0.6 to 1 s of it, the picture itself 11, its tokens in the prompt 8. In a browser about 70 s:
@@ -16,8 +16,8 @@ front of the picture (system prompt, tools, thinking) is the same as in the ques
 3. Reads that prompt, and takes no answer from it. The generator keeps it, and the question goes on from there.
 
 ## Rules
-- **Nobody waits longer than without it.** A request that does not have these pictures ends the reading; one that has them waits for it, because it needs the same work. A picture that is being read cannot be interrupted today
-  (`GgufVisionEncoder.EncodeAsync` has no token): ask ML for it, or say how long it can take.
+- **Nobody waits longer than without it.** A request that does not have these pictures ends the reading. One that has them lets it finish and goes on behind it: it needs the same work, and a part of a prompt that is stopped is lost
+  (up to 1,024 tokens, half a minute on a small chip; seen in the first test runs on 12-29).
 - It never makes a model longer and never drops messages: when the chat does not fit, only the pictures are read.
 - It must not push out another chat's kept text without need: there is one kept text per model today.
 - A model that cannot see: the usual 400 with the reason. The app goes on as before.

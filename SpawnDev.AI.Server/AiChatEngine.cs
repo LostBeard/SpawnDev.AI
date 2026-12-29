@@ -80,8 +80,7 @@ public sealed partial class AiChatEngine : IAiChatService
     private readonly HashSet<Warming> _warming = []; // under its own lock: a message stops them all
     private sealed record Warming(string Model, CancellationTokenSource Stop, CancellationTokenSource Load)
     {
-        // Of ReadAheadAsync: a message that has these pictures, too, needs what is being looked at.
-        public CancellationTokenSource? Look { get; init; }
+        // Of ReadAheadAsync
         public IReadOnlySet<string>? Pictures { get; init; }
     }
 
@@ -220,10 +219,11 @@ public sealed partial class AiChatEngine : IAiChatService
             _answering.Add(model);
             foreach (var warming in _warming)
             {
-                warming.Stop.Cancel();
                 bool same = SameModel(warming.Model, model);
+                // The question whose pictures are being read needs all of this work, and a part of a prompt that is stopped is lost: half a minute on a small chip
+                if (same && warming.Pictures?.IsSubsetOf(request.Messages.SelectMany(m => m.Pictures ?? []).Select(p => p.Id)) == true) continue;
+                warming.Stop.Cancel();
                 if (!same) warming.Load.Cancel();
-                if (!same || warming.Pictures is { } seen && !request.Messages.Any(m => m.Pictures?.Any(p => seen.Contains(p.Id)) == true)) warming.Look?.Cancel();
             }
         }
     }

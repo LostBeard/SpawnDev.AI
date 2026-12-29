@@ -62,7 +62,7 @@ static class AheadChecks
             Check(again.PromptTokens == ahead.PromptTokens && !again.Stopped, $"asked for again: {again}");
         }
         var two = await engine.ReadAheadAsync(Request(60, new AiChatMessage("user", "") { Pictures = [AiChatPicture.FromFile(red), AiChatPicture.FromFile(blue)] }));
-        var both = await Ask(new AiChatMessage("user", "Which colours have the shapes in these two pictures?") { Pictures = [AiChatPicture.FromId(AiChatPicture.IdOf(red)), AiChatPicture.FromId(AiChatPicture.IdOf(blue))] });
+        var both = await Ask(new AiChatMessage("user", "Which two colours do the shapes in these pictures have? Answer with the two colours only.") { Pictures = [AiChatPicture.FromId(AiChatPicture.IdOf(red)), AiChatPicture.FromId(AiChatPicture.IdOf(blue))] });
         Check(two.Pictures == 2 && both.Reused == two.PromptTokens && both.New == 0 && both.Text.Contains("red", StringComparison.OrdinalIgnoreCase) && both.Text.Contains("blue", StringComparison.OrdinalIgnoreCase), $"two pictures, {two}, named by their ids in the question ({both.Reused} known): {both.Text}");
 
         // A message comes while it reads. Every moment is another place to be stopped in: the load, the part that sees, the picture, the prompt.
@@ -73,7 +73,7 @@ static class AheadChecks
             await Task.Delay(wait);
             var same = await Ask(Show(green, Colour));
             var ended = await reading.WaitAsync(TimeSpan.FromSeconds(30));
-            Check(same.Text.Contains("green", StringComparison.OrdinalIgnoreCase), $"its question after {wait} ms: {same.Text} ({ended}, {same.Reused} of {same.Prompt} tokens known, {same.New} pictures left to look at)");
+            Check(same.Text.Contains("green", StringComparison.OrdinalIgnoreCase) && !ended.Stopped && same.New == 0 && same.Reused == ended.PromptTokens && ended.PromptTokens > 16, $"its question after {wait} ms: {same.Text} ({ended}, {same.Reused} of {same.Prompt} tokens known, {same.New} pictures left to look at)");
             await registry.EvictAsync();
             reading = engine.ReadAheadAsync(Request(60, Show(green, "")));
             await Task.Delay(wait);
@@ -83,6 +83,32 @@ static class AheadChecks
             var then = await Ask(Show(green, Colour));
             Check(then.Text.Contains("green", StringComparison.OrdinalIgnoreCase), $"and the picture's question after that: {then.Text}");
         }
+
+        // The same with the model and its part that sees on the device, so that the picture itself and the prompt behind it are what is stopped. Each picture is new. The long text in front of it gives the prompt some time.
+        AiChatMessage[] long1 = [new("user", string.Join(' ', Enumerable.Repeat("tree house river stone bird cloud road", 300))), new("assistant", "I see many words.")];
+        await Ask([.. long1, Show(blue, Colour)]);
+        int amount = 0, inPrompt = 0;
+        foreach (int wait in new[] { 1, 20, 60, 120, 200, 300, 450 })
+        {
+            await Ask(new AiChatMessage("user", "Name the capital of France."));      // another chat takes the place of the long text
+            byte[] picture = VisionChecks.Circle(20, (byte)(150 + ++amount), 40);
+            var reading = engine.ReadAheadAsync(Request(60, [.. long1, Show(picture, "")]));
+            await Task.Delay(wait);
+            var same = await Ask([.. long1, Show(picture, Colour)]);
+            var ended = await reading.WaitAsync(TimeSpan.FromSeconds(30));
+            Check(same.Text.Contains("green", StringComparison.OrdinalIgnoreCase) && !ended.Stopped && same.New == 0 && same.Reused == ended.PromptTokens && ended.PromptTokens > 1024, $"loaded, its question after {wait} ms: {same.Text} ({ended}, {same.Reused} of {same.Prompt} tokens known, {same.New} pictures left to look at)");
+
+            await Ask(new AiChatMessage("user", "Name the capital of France."));
+            picture = VisionChecks.Circle(20, (byte)(150 + ++amount), 40);
+            reading = engine.ReadAheadAsync(Request(60, [.. long1, Show(picture, "")]));
+            await Task.Delay(wait);
+            var other = await Ask(new AiChatMessage("user", "Name the capital of Spain. Answer with one word."));
+            ended = await reading.WaitAsync(TimeSpan.FromSeconds(30));
+            var then = await Ask([.. long1, Show(picture, Colour)]);
+            if (ended is { Stopped: true, Pictures: 1 }) inPrompt++;
+            Check(other.Text.Contains("Madrid", StringComparison.OrdinalIgnoreCase) && then.Text.Contains("green", StringComparison.OrdinalIgnoreCase), $"loaded, another chat's question after {wait} ms: {other.Text}, then its own: {then.Text} ({ended})");
+        }
+        Check(inPrompt > 0, $"stopped behind the picture, in the prompt: {inPrompt} times");
 
         // Taken away again
         using (var stop = new CancellationTokenSource())

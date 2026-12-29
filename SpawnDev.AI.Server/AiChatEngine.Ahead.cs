@@ -6,7 +6,7 @@ public sealed partial class AiChatEngine
 {
     /// <summary>
     /// Looks at the pictures of a chat and reads it up to and including the last of them, while its user still types: the question then waits for its own words only. On a small graphics chip a picture takes 20 s, in a browser more than a
-    /// minute (Worf, 2026-12-29). Nothing is answered. A message that comes meanwhile goes first, and one with the same pictures goes on from where this has come to.
+    /// minute (Worf, 2026-12-29). Nothing is answered. Another message goes first and stops this; the question with these pictures waits for it, since it needs the same work, and goes on behind it.
     /// </summary>
     /// <param name="request">
     /// The request that the question will be, without its words: everything in front of the picture has to be the same (system text, tools, <see cref="AiChatRequest.Think"/>, the messages before).
@@ -19,8 +19,7 @@ public sealed partial class AiChatEngine
         if (pictures.Count == 0) return new(0, 0, 0, false);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         using var load = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        using var look = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var reading = new Warming(request.Model, stop, load) { Look = look, Pictures = pictures };
+        var reading = new Warming(request.Model, stop, load) { Pictures = pictures };
         lock (_warming)
         {
             // The answer that is written now belongs to the chat, or another chat would lose its place in the model's memory: neither can go on from here.
@@ -31,14 +30,14 @@ public sealed partial class AiChatEngine
         try
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
-            await (await _registry.AcquireAsync(request.Model, RequestAdapter(request), load.Token).ConfigureAwait(false)).DisposeAsync().ConfigureAwait(false);     // (as in EnsureReadyAsync: a message for this model does not stop its load)
-            look.Token.ThrowIfCancellationRequested();
-            await using var lease = await _registry.AcquireAsync(request.Model, RequestAdapter(request), look.Token).ConfigureAwait(false);
+            // A message for this model does not stop its load, it would have to begin it again (as in EnsureReadyAsync)
+            await using var lease = await _registry.AcquireAsync(request.Model, RequestAdapter(request), load.Token).ConfigureAwait(false);
+            stop.Token.ThrowIfCancellationRequested();
             var lm = lease.Model;
             var messages = ToolPicturesAsWords(lm, request.Messages);
-            if (await SeeAsync(lm, request.Model, messages, look.Token).ConfigureAwait(false) is not { } known) return new(0, 0, 0, false);
+            if (await SeeAsync(lm, request.Model, messages, stop.Token).ConfigureAwait(false) is not { } known) return new(0, 0, 0, false);
             seen = pictures.Count;
-            stop.Token.ThrowIfCancellationRequested();
+            stop.Token.ThrowIfCancellationRequested();     // (what was seen stays)
 
             bool think = request.Think ?? !SuppressThinking;
             var whole = Build(lm, messages, CallableTools(request, out _), think, known);
