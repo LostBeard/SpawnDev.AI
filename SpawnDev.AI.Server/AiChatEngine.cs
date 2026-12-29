@@ -144,7 +144,9 @@ public sealed class AiChatEngine : IAiChatService
                 {
                     Model = model,
                     Messages = [new("user", "Hi")],
-                    Options = new AiGenerationOptions { MaxOutputTokens = 8, Strategy = "greedy" },
+                    // In the browser the generator records the step that writes a token, but only when at least 8 are still to come after the one from the prompt. With 8 in all it recorded nothing here,
+                    // and the first answer had to, 3 seconds behind its first token with Qwen4 35B-A3B on an RTX 2060 (Lore, 2026-12-29).
+                    Options = new AiGenerationOptions { MaxOutputTokens = 10, Strategy = "greedy" },
                 }, null, null, stop.Token).ConfigureAwait(false);
                 stop.Token.ThrowIfCancellationRequested();
                 _warmedModel = model;
@@ -604,7 +606,7 @@ public sealed class AiChatEngine : IAiChatService
                     Timings = new AiChatTimings(loadMs, null, null, sw.Elapsed.TotalMilliseconds),
                 };
         }
-        long firstMs = -1;
+        long firstMs = -1, secondMs = -1;      // the second: the first step that is not the prompt, which has more to do when something is recorded or compiled in it
         double firstDeltaMs = -1;   // the first text delta, sub-millisecond: the planner's TimeToFirstDeltaMs (the engine's GenerationStats time the rest)
 
         Func<string, Task>? wrapped = null;
@@ -612,6 +614,7 @@ public sealed class AiChatEngine : IAiChatService
             wrapped = async d =>
             {
                 if (firstMs < 0) { firstMs = sw.ElapsedMilliseconds; firstDeltaMs = sw.Elapsed.TotalMilliseconds; }
+                else if (secondMs < 0) secondMs = sw.ElapsedMilliseconds;
                 await replying.PushAsync(d).ConfigureAwait(false);
             };
 
@@ -646,7 +649,7 @@ public sealed class AiChatEngine : IAiChatService
 
         PerfLog?.Invoke(
             $"{(onDelta != null ? "stream" : "once"),-6} prompt={promptIds.Length,6}tok reused={lm.Generator.LastReusedPrefix,6}tok " +
-            $"TTFT={(firstMs >= 0 ? firstMs : sw.ElapsedMilliseconds),7}ms {(shownMs >= 0 ? $"answer from={shownMs,7}ms " : "")}total={sw.ElapsedMilliseconds,7}ms " +
+            $"TTFT={(firstMs >= 0 ? firstMs : sw.ElapsedMilliseconds),7}ms {(secondMs >= 0 ? $"second text={secondMs,7}ms " : "")}{(shownMs >= 0 ? $"answer from={shownMs,7}ms " : "")}total={sw.ElapsedMilliseconds,7}ms " +
             $"gen={res.GeneratedTokens,5}tok stop={res.Stop} engine={lm.Generator.Engine}{ExpertsOf(lm.Generator, expertsBefore)}");
 
         double totalMs = sw.Elapsed.TotalMilliseconds;

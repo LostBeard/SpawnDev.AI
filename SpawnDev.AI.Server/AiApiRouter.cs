@@ -233,7 +233,7 @@ public sealed partial class AiApiRouter
                 engine = run.Engine.ToString(), contextLength = run.ContextLength, kvPrecision = run.KvPrecision?.ToString(), drafts = run.Drafts,
                 lastDrafts = run.LastDrafts is { } last ? new { steps = last.Steps, drafted = last.Drafted, right = last.Right } : null,
                 expertMemoryBytes = run.ExpertMemoryBytes, expertMisses = run.ExpertMisses, expertsStayInFile = run.ExpertsStayInFile,
-                pictures = run.Pictures, noPicturesBecause = run.NoPicturesBecause,
+                pictures = run.Pictures, noPicturesBecause = run.NoPicturesBecause, stepRecorded = run.StepRecorded,
             },
         });
     }

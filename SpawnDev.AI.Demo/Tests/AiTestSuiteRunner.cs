@@ -21,6 +21,7 @@ public static class AiTestSuiteRunner
     {
         typeof(AiServerTests),
         typeof(AiChatTests),
+        typeof(WarmUpTests),
         typeof(AiSpeechTests),
         typeof(AiVoiceTests),
         typeof(AiVoiceStreamingTests),
