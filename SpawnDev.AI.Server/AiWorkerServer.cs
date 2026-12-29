@@ -198,6 +198,8 @@ public sealed class AiWorkerServerOptions
     /// talk with pictures does not load both again for every turn; a third model has to trade against them.
     /// </remarks>
     public long VramBudgetBytes { get; set; } = 6_300_000_000;
+    /// <summary>When making a mixture of experts ready brings the experts that most texts use: <see cref="AiChatEngine.PopularExpertsFrom"/>.</summary>
+    public double PopularExpertsFrom { get; set; } = 0.45;
     /// <summary>Server-wide output-token clamp.</summary>
     public int MaxOutputTokens { get; set; } = 1024;
     /// <summary>
@@ -685,7 +687,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
                 Console.WriteLine($"[model-load] {loadClock.Elapsed.TotalSeconds,7:F1}s {stage} {pct}%");
             };
             _registry = new ModelRegistry(provider, _accelerator, _options.MaxSeqLen) { SettingsFor = name => _settings[name] ?? _options.SettingsFor?.Invoke(name), BeforeLoad = MeasureRoomAsync, AfterLoad = LogLoaded };
-            var engine = new AiChatEngine(_registry) { MaxOutputTokens = _options.MaxOutputTokens, PerfLog = line => Console.WriteLine($"[AiWorkerServer] {line}") };     // (counts and times, no text of a chat)
+            var engine = new AiChatEngine(_registry) { MaxOutputTokens = _options.MaxOutputTokens, PopularExpertsFrom = _options.PopularExpertsFrom, PerfLog = line => Console.WriteLine($"[AiWorkerServer] {line}") };     // (counts and times, no text of a chat)
             // Image generation + the agentic tool loop IN THE BROWSER: SD-Turbo streams from the
             // hub onto the same WebGPU device (E2E-gated path); generate_image registers once and
             // serves the internal loop, /v1/images/generations, and /ai/artifacts over the worker

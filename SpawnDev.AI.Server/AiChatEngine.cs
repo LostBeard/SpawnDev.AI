@@ -171,11 +171,28 @@ public sealed class AiChatEngine : IAiChatService
             _broughtGeneration = _registry.LoadGeneration;
             clock.Restart();
             await using var lease = await _registry.AcquireAsync(model, stop.Token).ConfigureAwait(false);
-            if (await lease.Model.Generator.BringPopularExpertsAsync(stop.Token).ConfigureAwait(false) is > 0 and var brought) PerfLog?.Invoke($"[AiChatEngine] brought the {brought:N0} experts that most texts use in {clock.Elapsed.TotalSeconds:F1}s");
+            double share = ShareOfExperts(lease.Model);
+            if (share < PopularExpertsFrom) PerfLog?.Invoke($"[AiChatEngine] {share:P0} of the experts have room on the device: the ones that most texts use are not brought, from {PopularExpertsFrom:P0} on they are");
+            else if (await lease.Model.Generator.BringPopularExpertsAsync(stop.Token).ConfigureAwait(false) is > 0 and var brought)
+                PerfLog?.Invoke($"[AiChatEngine] brought the {brought:N0} experts that most texts use in {clock.Elapsed.TotalSeconds:F1}s, {share:P0} of all have room on the device");
             return !stop.IsCancellationRequested;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { PerfLog?.Invoke($"[AiChatEngine] a message came while {model} was made ready, and goes first"); return false; }
         finally { lock (_warming) _warming.Remove(warming); }
+    }
+
+    /// <summary>
+    /// How much of a mixture of experts must have room on the device (0 to 1) for making it ready to bring the experts that most texts use. Default 0.45. Measured with Qwen4 35B-A3B in Chrome on an RTX 2060 (Lore, 2026-12-29): with
+    /// 54 % the first answer after making it ready missed 1,025 experts instead of about 5,700 without all of it, with 32 % it was not faster. Between those two nothing was measured. 0: always; more than 1: never.
+    /// </summary>
+    public double PopularExpertsFrom { get; set; } = 0.45;
+
+    // 1 for a model whose experts are all there, and for one without experts (there is nothing to bring then)
+    private static double ShareOfExperts(LoadedModel model)
+    {
+        if (model.Generator.ExpertMemoryBytes is not long there) return 1;
+        long all = SpawnDev.ILGPU.ML.ModelNeeds.Of(model.Gguf, 0, model.ContextLength).ExpertBytes;
+        return all > 0 ? (double)there / all : 1;
     }
 
     // A message goes before making ready: it does the same work, for an answer that somebody waits for.
