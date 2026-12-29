@@ -178,7 +178,7 @@ public sealed class AiChatEngine : IAiChatService
             else
             {
                 int brought = await lease.Model.Generator.BringPopularExpertsAsync(stop.Token).ConfigureAwait(false);
-                if (share < 1) PerfLog?.Invoke($"[AiChatEngine] brought the {brought:N0} experts that most texts use in {clock.Elapsed.TotalSeconds:F1}s, {share:P0} of all have room on the device");
+                if (share < 1) PerfLog?.Invoke($"[AiChatEngine] {share:P0} of the experts have room on the device, " + (brought > 0 ? $"brought the {brought:N0} that most texts use in {clock.Elapsed.TotalSeconds:F1}s" : "none to bring: it is not known which ones most texts use, or they are all there"));
             }
             return !stop.IsCancellationRequested;
         }

@@ -173,15 +173,17 @@ static class VisionChecks
             var hub = new HubModelProvider(source, web, [listed ? seeing : blindOne]);
             hub.OnLoadProgress = (stage, _) => { if (stage != "fetch" && !source.Came) { source.Came = true; hub.Add(seeing); } };
             await using var late = new ModelRegistry(hub, accelerator, 4096) { SettingsFor = _ => new() { ContextLength = 4096 } };
+            int loads = 0;
+            late.AfterLoad = (_, _, _) => loads++;
             var asks = new AiChatEngine(late) { SuppressThinking = true };
             await using (await late.AcquireAsync("late")) { }
-            var (cameInTime, before1) = (source.Came, late.LoadGeneration);
+            bool cameInTime = source.Came;
             string saw;
             try { saw = (await asks.ChatAsync(new AiChatRequest { Model = "late", Messages = [Show(red, Which)], Options = new() { Temperature = 0, MaxOutputTokens = Room } })).Text.Trim().ReplaceLineEndings(" "); }
             catch (Exception ex) { saw = ex.Message; }
             Check(cameInTime && Is(saw, "red"), $"its part that sees came while it loaded ({(listed ? "known before" : "found by the pull")}), and is used: {saw}");
             await using (await late.AcquireAsync("late")) { }
-            Check(late.LoadGeneration == before1 + 1, $"for that it is loaded once more, not with every question: {late.LoadGeneration - before1} times");
+            Check(loads == 2, $"for that it is loaded once more, not with every question: {loads} loads");
         }
 
         Console.WriteLine($"RESULT: {failures} failed");

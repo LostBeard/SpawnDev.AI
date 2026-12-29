@@ -6,7 +6,8 @@ namespace SpawnDev.AI.Demo.Tests;
 /// <summary>What making a model ready leaves for the first answer in a browser: nothing that takes long.</summary>
 public sealed class WarmUpTests
 {
-    private const string Model = "smollm2:360m-instruct-q8_0";
+    // Not one of llama's or Qwen3's kind: those are written by the batch decoder, which does not tell
+    private const string Model = "step-recorded";
     private readonly AiWorkerClient _client;
 
     /// <summary>New instance.</summary>
@@ -16,6 +17,7 @@ public sealed class WarmUpTests
     [AiTest(Heavy = true, Timeout = 600_000)]
     public async Task AModelMadeReadyHasItsStepRecorded()
     {
+        await _client.RequestJsonAsync("POST", "/ai/models", JsonSerializer.Serialize(new { name = Model, repo = "unsloth/Qwen3.5-0.8B-GGUF", file = "Qwen3.5-0.8B-Q4_K_M.gguf", sizeBytes = 533_000_000 }));
         await _client.RequestJsonAsync("POST", "/ai/models/settings", JsonSerializer.Serialize(new { name = Model, contextLength = 1536 }));      // so that it is loaded anew, whatever ran before
         try
         {

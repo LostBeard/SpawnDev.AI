@@ -133,7 +133,8 @@ internal static class WarmChecks
             double share;
             await using (var lease = await registry.AcquireAsync(name)) share = AiChatEngine.ShareOfExperts(lease.Model);
             Check(wrong == "" && Math.Abs(share - part) < 0.05, $"made ready with room for {part:P0} of the experts: {share:P1} {wrong}");
-            Check(log.Exists(l => l.Contains(part > 0.45 ? "experts that most texts use in" : "are not brought")), part > 0.45 ? "what most texts use is brought" : "below 45 % it is not");
+            // Which ones most texts use has been measured for Qwen4 35B-A3B alone, so for another model the way there is all that can be seen here
+            Check(log.Exists(l => l.Contains(part > 0.45 ? "have room on the device, " : "are not brought")), part > 0.45 ? "what most texts use is asked for" : "below 45 % it is not");
             var answer = await chat.ChatAsync(new AiChatRequest { Model = name, Messages = [new("user", "What is the capital of France? Answer with one word.")], Options = new() { MaxOutputTokens = 300, Temperature = 0 } });
             Check(answer.Text.Contains("Paris"), $"and it answers: {answer.Text.Trim().ReplaceLineEndings(" ")}");
         }

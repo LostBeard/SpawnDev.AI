@@ -45,12 +45,13 @@ public sealed record ModelRunInfo(GgufEngine Engine, int ContextLength, KVCacheP
     public bool Pictures { get; init; }
     /// <summary>Why not, when another setting or a file that is missing would change it.</summary>
     public string? NoPicturesBecause { get; init; }
-    /// <summary>In the browser: the step that writes a token has been recorded, and every further one replays it. The recording takes seconds with a large model, and is made once for a load: when the model is made ready, or in its first answer.</summary>
-    public bool StepRecorded { get; init; }
+    /// <summary>In the browser: the step that writes a token has been recorded, and every further one replays it. The recording takes seconds with a large model, and is made once for a load: when the model is made ready, or in its first answer.
+    /// Null on <see cref="GgufEngine.BatchDecoder"/>, which does not tell.</summary>
+    public bool? StepRecorded { get; init; }
 
     internal static ModelRunInfo Of(LoadedModel model) => new(model.Generator.Engine, model.ContextLength, model.Generator.KvPrecision,
         model.Session?.HasMtp == true && model.Generator.UseDrafts, model.Generator.LastDrafts,
-        model.Generator.ExpertMemoryBytes, model.Generator.ExpertMisses, model.Generator.ExpertsStayInFile) { Pictures = model.CanSee, NoPicturesBecause = model.BlindBecause, StepRecorded = model.Generator.DecodeCaptureInfo != null };
+        model.Generator.ExpertMemoryBytes, model.Generator.ExpertMisses, model.Generator.ExpertsStayInFile) { Pictures = model.CanSee, NoPicturesBecause = model.BlindBecause, StepRecorded = model.Generator.Engine == GgufEngine.Generator ? model.Generator.DecodeCaptureInfo != null : null };
 }
 
 /// <summary>
