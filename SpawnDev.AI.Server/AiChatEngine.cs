@@ -77,7 +77,8 @@ public sealed class AiChatEngine : IAiChatService
     private string? _warmedModel;
     private long _warmedGeneration = -1; // ModelRegistry.LoadGeneration when _warmedModel was warmed
     private long _broughtGeneration = -1;     // the load for which the popular experts were brought, or which has answered already
-    private readonly HashSet<CancellationTokenSource> _warming = []; // under its own lock: a message stops them all
+    private readonly HashSet<Warming> _warming = []; // under its own lock: a message stops them all
+    private sealed record Warming(string Model, CancellationTokenSource Stop, CancellationTokenSource Load);
 
     /// <summary>
     /// Make <paramref name="model"/> resident AND compiled, by running a real short generation.
@@ -117,22 +118,25 @@ public sealed class AiChatEngine : IAiChatService
     /// <param name="toolsJson">The tools, exactly as the requests will have them. Null: the server's own, as in a request.</param>
     /// <param name="think">As in the requests (<see cref="AiChatRequest.Think"/>): some models are told in the first turn.</param>
     /// <param name="ct">Stops it.</param>
-    public async Task EnsureReadyAsync(string model, string? system, IReadOnlyList<string>? toolsJson = null, bool? think = null, CancellationToken ct = default)
+    /// <returns>False when a message came and stopped it.</returns>
+    public async Task<bool> EnsureReadyAsync(string model, string? system, IReadOnlyList<string>? toolsJson = null, bool? think = null, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(model)) throw new ArgumentException("No model to warm.", nameof(model));
         // Warm only if this model is still resident from the load that was warmed: an eviction (the image engine
         // freeing VRAM, a hive Unload) or a swap A -> B -> A leaves the name equal but the warm state gone.
         bool warm = _warmedModel == model && _registry.IsLoaded && _registry.LoadGeneration == _warmedGeneration;
         bool begins = !string.IsNullOrEmpty(system) || toolsJson is { Count: > 0 };
-        if (warm && !begins) return;
+        if (warm && !begins) return true;
 
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        lock (_warming) _warming.Add(stop);
+        using var load = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var warming = new Warming(model, stop, load);
+        lock (_warming) _warming.Add(warming);
         try
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
-            // Loaded first, and a message does not stop that: it needs the same model, and would have to begin the load again.
-            await (await _registry.AcquireAsync(model, ct).ConfigureAwait(false)).DisposeAsync().ConfigureAwait(false);
+            // Loaded first, and a message for the same model does not stop that: it would have to begin the load again.
+            await (await _registry.AcquireAsync(model, load.Token).ConfigureAwait(false)).DisposeAsync().ConfigureAwait(false);
             stop.Token.ThrowIfCancellationRequested();
             if (!warm)
             {
@@ -162,21 +166,28 @@ public sealed class AiChatEngine : IAiChatService
                 if (!stop.IsCancellationRequested) PerfLog?.Invoke($"[AiChatEngine] read the start of the conversations ahead: {read.PromptTokens} tokens in {clock.Elapsed.TotalSeconds:F1}s");
                 stop.Token.ThrowIfCancellationRequested();
             }
-            if (_broughtGeneration == _registry.LoadGeneration) return;
+            if (_broughtGeneration == _registry.LoadGeneration) return true;
             // What most texts use is the best guess at what a mixture of experts will need for the first question. The last step, since a text read behind it would push them out again; once for a load, and not when a conversation has begun, since what that uses is worth more. (0 at once for other models.)
             _broughtGeneration = _registry.LoadGeneration;
             clock.Restart();
             await using var lease = await _registry.AcquireAsync(model, stop.Token).ConfigureAwait(false);
             if (await lease.Model.Generator.BringPopularExpertsAsync(stop.Token).ConfigureAwait(false) is > 0 and var brought) PerfLog?.Invoke($"[AiChatEngine] brought the {brought:N0} experts that most texts use in {clock.Elapsed.TotalSeconds:F1}s");
+            return !stop.IsCancellationRequested;
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { PerfLog?.Invoke($"[AiChatEngine] a message came while {model} was made ready, and goes first"); }
-        finally { lock (_warming) _warming.Remove(stop); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { PerfLog?.Invoke($"[AiChatEngine] a message came while {model} was made ready, and goes first"); return false; }
+        finally { lock (_warming) _warming.Remove(warming); }
     }
 
     // A message goes before making ready: it does the same work, for an answer that somebody waits for.
-    private void StopWarming()
+    private void StopWarming(string model)
     {
-        lock (_warming) foreach (var stop in _warming) stop.Cancel();
+        static string Name(string model) => model.EndsWith(":latest", StringComparison.OrdinalIgnoreCase) ? model[..^":latest".Length] : model;
+        lock (_warming)
+            foreach (var warming in _warming)
+            {
+                warming.Stop.Cancel();
+                if (!string.Equals(Name(warming.Model), Name(model), StringComparison.OrdinalIgnoreCase)) warming.Load.Cancel();
+            }
     }
 
     // What a mixture of experts waited for in this answer: the experts that were not on the device, prompt included, and in the browser how often its recorded steps stopped for one. Empty for other models.
@@ -189,7 +200,7 @@ public sealed class AiChatEngine : IAiChatService
 
     private async Task<AiChatResult> AnswerAsync(AiChatRequest request, Func<string, Task>? onDelta, Func<Task>? onStart, CancellationToken ct)
     {
-        StopWarming();
+        StopWarming(request.Model);
         var result = await GenerateAsync(request, onDelta, onStart, ct).ConfigureAwait(false);
         _broughtGeneration = _registry.LoadGeneration;
         // An answer has built all that making ready builds. Doing that again would only push this conversation out of the model's memory.

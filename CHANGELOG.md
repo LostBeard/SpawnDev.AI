@@ -5,7 +5,7 @@ Notable changes per release. Stable from 1.1.0.
 ## SpawnDev.AI.Server 1.8.0 + SpawnDev.AI 1.8.0 + SpawnDev.AI.Hive 1.8.0 (unreleased)
 
 - SpawnDev.AI.Hive: on SpawnDev.Hive 0.3.16, SpawnDev.Swarm 0.3.24 and SpawnDev.RTC 2.5.27.
-- In the browser a message that came while its model was still loading loaded the model a second time. It waits for that load now.
+- In the browser a message that came while its model was still loading loaded the model a second time. It waits for that load now. A message for another model ends the load, and `/api/warm` reports what a message stopped under `failed`, with `stopped: true`.
 - A pull (`/api/pull`) that could not save the model says so. With a full browser storage it could report success although nothing was kept.
 - **Pictures in a chat, for models that see** (Qwen 3.5, Gemma 4 and others that SpawnDev.ILGPU.ML 5.8.88 can show pictures to): `AiChatMessage.Pictures`, and `images`, `image_url`, `input_image` and `image` on the routes of
   Ollama, OpenAI and Anthropic. A picture is read once per loaded model, not again with every turn, and can be named by its id (`AiChatPicture.IdOf`) afterwards. The file that sees (`mmproj`) comes with a pull, is

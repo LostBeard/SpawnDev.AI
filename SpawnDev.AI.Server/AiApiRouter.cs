@@ -1594,7 +1594,7 @@ public sealed partial class AiApiRouter
 
     /// <summary>
     /// POST /api/warm - make model kinds resident NOW. Body: <c>{ kinds: ["vad","speech","voice"] }</c>.
-    /// Responds <c>{ warmed: [...], failed: [{ kind, error }] }</c>.
+    /// Responds <c>{ warmed: [...], failed: [{ kind, error, stopped? }] }</c>; stopped = true: a chat's message came before the model was ready, and goes first.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -1638,7 +1638,8 @@ public sealed partial class AiApiRouter
                             failed.Add(new { kind, error = "warming \"chat\" requires a \"model\" in the body" });
                         else if (IsChoosy && await ServedAsync(model, t.Aborted) == null)
                             failed.Add(new { kind, error = $"model '{model}' not found" });
-                        else { await _engine.EnsureReadyAsync(model, GetString(body, "system"), GetTools(body), ReadThink(body), t.Aborted); warmed.Add("chat"); }
+                        else if (await _engine.EnsureReadyAsync(model, GetString(body, "system"), GetTools(body), ReadThink(body), t.Aborted)) warmed.Add("chat");
+                        else failed.Add(new { kind, stopped = true, error = "a message came first and stopped it" });
                         break;
                     }
                     default: failed.Add(new { kind, error = "no such engine on this server" }); break;

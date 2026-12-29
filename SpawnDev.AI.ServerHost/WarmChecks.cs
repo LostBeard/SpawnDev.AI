@@ -47,16 +47,23 @@ internal static class WarmChecks
         await chat.EnsureReadyAsync(modelA);
         Check(registry.IsLoaded && warmDecodes == 4, $"A -> B -> A warms A again (resident {registry.IsLoaded}, decodes {warmDecodes})");
 
-        // A message that comes while its model still loads uses that load. (In the browser the host makes room before a load, which drops what is idle: here as there.)
-        await registry.EvictAsync();
-        int rooms = 0, loads = 0;
-        registry.AfterLoad = (_, _, _) => loads++;
+        // A message that comes while its model still loads uses that load, and one for another model ends it. (In the browser the host makes room before a load, which drops what is idle: here as there.)
+        int rooms = 0;
+        var loaded = new List<string>();
+        registry.AfterLoad = (name, _, _) => loaded.Add(name);
         registry.BeforeLoad = async (_, _, ct) => { rooms++; await Task.Delay(200, ct); await registry.EvictAsync(); };
-        var ready = chat.EnsureReadyAsync(modelA);
-        await Task.Delay(50);
-        var said = await chat.ChatAsync(new AiChatRequest { Model = modelA, Messages = [new("user", "Hello")], Options = new() { MaxOutputTokens = 4, Strategy = "greedy" } });
-        await ready;
-        Check(said.GeneratedTokens > 0 && rooms == 1 && loads == 1, $"a message that comes during the load does not load the model again ({loads} loads, room made {rooms} times)");
+        foreach (var asked in new[] { modelA, modelB })
+        {
+            await registry.EvictAsync();
+            loaded.Clear();
+            rooms = 0;
+            var early = chat.EnsureReadyAsync(modelA, null);
+            await Task.Delay(50);
+            var said = await chat.ChatAsync(new AiChatRequest { Model = asked, Messages = [new("user", "Hello")], Options = new() { MaxOutputTokens = 4, Strategy = "greedy" } });
+            bool finished = await early.WaitAsync(TimeSpan.FromMinutes(1));
+            Check(!finished && said.GeneratedTokens > 0 && loaded.Count == 1 && loaded[0].Contains(asked.Split(':')[0]) && rooms == (asked == modelA ? 1 : 2),
+                $"{modelA} loads, and a message for {asked} comes: loaded {string.Join(", ", loaded)}, room made {rooms} times");
+        }
         registry.BeforeLoad = null;
 
         // The start of the conversations is read ahead, over the route a page uses, and its first message goes on behind it.
