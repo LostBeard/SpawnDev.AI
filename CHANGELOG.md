@@ -4,8 +4,7 @@ Notable changes per release. Stable from 1.1.0.
 
 ## SpawnDev.AI.Hive 1.7.2 - 2026-12-29 - Security
 
-- **Security, desktop: the process could end with a stack overflow; please update.** It happened when a TURN server that is used over TCP closed the connection. Many empty UDP packets in a row reach the same code, so whoever can send packets to
-  an open port of the app could probably cause it, too. It gave no access to the hive. Browsers are not affected. Fixed in SpawnDev.RTC 2.5.27, which this version needs. SpawnDev.AI and SpawnDev.AI.Server stay at 1.7.0.
+- **Security, desktop: the process could end with a stack overflow; please update.** It happened when a TURN server that is used over TCP closed the connection, and many empty UDP packets in a row at an open port could cause it, too. It gave no access to the hive. Browsers are not affected. Fixed in SpawnDev.RTC 2.5.27, which this version needs. SpawnDev.AI and SpawnDev.AI.Server stay at 1.7.0.
 - On SpawnDev.Hive 0.3.16 and SpawnDev.Swarm 0.3.24.
 
 ## SpawnDev.AI.Hive 1.7.1 - 2026-12-28 - Security
