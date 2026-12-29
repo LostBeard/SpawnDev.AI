@@ -34,16 +34,17 @@ Only the newer files are fetched. The part that sees counts only when it is here
 
 ## Routes
 
-- `GET /ai/models/updates?name=...` (without a name: all that are here). For each model: `state`, `why`, `bytes` to fetch, `files` (name, state, bytes), `also` (the models that are updated with it; their bytes are counted). Models of one repository are asked for in one call.
+- `GET /ai/models/updates?name=...` (without a name: all that are here). For each model: `state`, `why`, `bytes` to fetch, `bytesHere` (what an update that was stopped has left of them), `published` (the latest date of the newer files; left out when the host doesn't say), `files` (name, state, bytes, bytesHere, published), `also` (the models that are updated with it; their bytes are counted). Models of one repository are asked for in one call.
 - `POST /ai/models/check { name }`: hashes the files whose version is unknown. Frames with progress like a pull's; the last one is the answer of the route above.
-- `POST /ai/models/update { name }`: the frames of `/api/pull`, so that a page shows it with what it has. Ends with an error when there is nothing newer or no room.
+- `POST /ai/models/update { name }`: the frames of `/api/pull`, so that a page shows it with what it has. Ends with an error when there is nothing newer or the store is full. Goes on from `bytesHere` when the published hash is still the one that was begun; else it begins anew.
+- `DELETE /ai/models/update { name }`: throws away what a stopped update has left. The version that is here stays.
 - `/api/pull` stays as it is: for a model that is here it does nothing. (Ollama's own client fetches the new version with it. Whether ours should too is a question for later: today a pull never replaces anything.)
 
 All three follow the rules of the pull: who may change models, hidden models, and stopping by ending the request.
 
 ## Room on the disk
 
-Old and new lie side by side until the switch, so an update needs the size of the newer files free, not the difference. `RefusePull` is asked with that number before the first byte. In the browser it is the same question as for a download.
+Old and new lie side by side until the switch, so an update needs the size of the newer files free, not the difference. `RefusePull` is asked with that number before the first byte, less `bytesHere`. It may refuse only where the free space is a known number, as on the desktop. The browser's figure is an estimate, and an estimate warns but never forbids (TJ's rule): the page warns there, the update tries, and when the store really is full it ends with that as the reason and the old version stays.
 
 ## While it runs
 
@@ -60,7 +61,9 @@ With a host of our own in the test, that gives another file under the same name:
 
 - same, newer and unknown, for one file, several files, with the part that sees, and from Ollama;
 - the old version answers during the update, the new one after it;
-- stopped in the middle, the host gone, a damaged file, no room: the old version answers and nothing is left over;
+- stopped in the middle, the page closed, the host gone, the store full: the old version answers, what has come stays, and the next update goes on from it;
+- the published hash has changed meanwhile, or the file is damaged: begun anew, never put together from two versions;
+- thrown away: nothing of the new version is left, the old one answers;
 - the program ends between the last byte and the switch: afterwards one whole version is here;
 - two updates of one model at once;
 - a load that begins right before the switch: every file of one version;
