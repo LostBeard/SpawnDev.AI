@@ -34,6 +34,7 @@ public static class AiTestSuiteRunner
         typeof(BundledVoiceTests),
         typeof(ReasoningModelTests),
         typeof(DecodeRateTests),
+        typeof(ModelSpeedTests),
         typeof(ThinkingFilterTests),
         typeof(StageDirectionTests),
         typeof(CharacterToolAccessTests),

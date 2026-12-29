@@ -39,6 +39,7 @@ var shared = false;
 var verbose = false;
 var externalUrl = "";
 var wavDir = "";
+var extraQuery = "";
 var heartbeatSeconds = 60;
 // ⚠️ PUBLISH by default. A `dotnet run` build is not the app: Blazor WASM is only relinked and
 // wasm-opt'd on publish, and this suite asserts on TIMINGS. --dev opts back into the fast loop
@@ -66,6 +67,9 @@ for (var i = 0; i < args.Length; i++)
             heartbeatSeconds = ++i < args.Length && int.TryParse(args[i], out var hb) && hb > 0 ? hb : 60;
             break;
         case "--wav": wavDir = ++i < args.Length ? args[i] : ""; break;
+        // Measuring: a script that the page loads together with ILGPU's plan helper (tools/browser-probes/token_times.js), and more of the address, for tests that read it.
+        case "--probe": StaticServer.Probe = File.ReadAllText(args[++i]); break;
+        case "--query": extraQuery = args[++i].TrimStart('?', '&'); break;
         case "-h":
         case "--help":
             Console.WriteLine("usage: [filter] [--filter <text>] [--heavy] [--headed] [--verbose] "
@@ -73,6 +77,8 @@ for (var i = 0; i < args.Length; i++)
                             + "[--heartbeat <seconds>]");
             Console.WriteLine("       [--dev]      serve a dev BUILD instead of publishing - faster "
                             + "loop, but its TIMINGS ARE NOT THE APP'S");
+            Console.WriteLine("       [--probe <script>] append a script to webgpuDispatchPlan.js as it is served, and start Chrome "
+                            + "with exact GPU timestamps; [--query <a=b&c=d>] add to the page's address");
             Console.WriteLine("       [--port <n>] port for the published static server (default 5299)");
             Console.WriteLine("       [--serve-only] publish and serve, run NO tests, and stay up until "
                             + "Ctrl+C - for the tools/drive-*.cs browser drivers, which bring their own "
@@ -146,6 +152,7 @@ try
         query += "&wav=1";
         Console.WriteLine($"  --wav: writing utterances to {wavDir}");
     }
+    if (extraQuery.Length > 0) query += "&" + extraQuery;
     return await RunAsync(url.TrimEnd('/') + "/" + query, headed, verbose, heavy, cold, wavDir, heartbeatSeconds);
 }
 finally
@@ -455,6 +462,8 @@ static async Task<IBrowserContext> LaunchAsync(IPlaywright playwright, bool head
         {
             Headless = !headed,
             Channel = "chrome",
+            // Chrome rounds GPU timestamps to 100 us without this, longer than most kernels run. Only for measuring: a visitor's Chrome does not have it.
+            Args = StaticServer.Probe is null ? [] : ["--enable-webgpu-developer-features"],
         });
     }
     catch

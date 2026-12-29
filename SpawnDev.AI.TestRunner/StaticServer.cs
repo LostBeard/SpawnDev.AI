@@ -23,6 +23,9 @@ internal static class StaticServer
 
     public static bool Isolated { get; set; } = true;
 
+    /// <summary>A script that is served behind ILGPU's <c>webgpuDispatchPlan.js</c>, so that it is in every scope before the first kernel is built. The published files stay as they are.</summary>
+    public static string? Probe { get; set; }
+
     public static void Start(string root, int port)
     {
         var listener = new HttpListener();
@@ -63,6 +66,7 @@ internal static class StaticServer
             ctx.Response.ContentType = Mime.TryGetValue(Path.GetExtension(path), out var m)
                 ? m : "application/octet-stream";
             var bytes = File.ReadAllBytes(path);
+            if (Probe != null && Path.GetFileName(path) == "webgpuDispatchPlan.js") bytes = [.. bytes, (byte)'\n', .. System.Text.Encoding.UTF8.GetBytes(Probe)];
             ctx.Response.ContentLength64 = bytes.Length;
             ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
         }
