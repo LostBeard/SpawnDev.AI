@@ -46,6 +46,8 @@ All three follow the rules of the pull: who may change models, hidden models, an
 
 Old and new lie side by side until the switch, so an update needs the size of the newer files free, not the difference. `RefusePull` is asked with that number before the first byte, less `bytesHere`. It may refuse only where the free space is a known number, as on the desktop. The browser's figure is an estimate, and an estimate warns but never forbids (TJ's rule): the page warns there, the update tries, and when the store really is full it ends with that as the reason and the old version stays.
 
+An update never removes a complete model to make room, neither another one nor the old version of its own. (A normal download in the browser does today when the storage is full: the longest unused first, none that was used since the page was opened. Whether that is right for a download that a user asks for is a question for TJ.)
+
 ## While it runs
 
 - A chat goes on with the old version, also one that is loaded in the meantime.
@@ -62,6 +64,7 @@ With a host of our own in the test, that gives another file under the same name:
 - same, newer and unknown, for one file, several files, with the part that sees, and from Ollama;
 - the old version answers during the update, the new one after it;
 - stopped in the middle, the page closed, the host gone, the store full: the old version answers, what has come stays, and the next update goes on from it;
+- the store full with other models in it: none of them is gone afterwards;
 - the published hash has changed meanwhile, or the file is damaged: begun anew, never put together from two versions;
 - thrown away: nothing of the new version is left, the old one answers;
 - the program ends between the last byte and the switch: afterwards one whole version is here;
