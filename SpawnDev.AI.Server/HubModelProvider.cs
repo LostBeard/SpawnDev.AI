@@ -350,18 +350,21 @@ public sealed class HubModelProvider : IAiModelProvider
             digest = await _source.GetContentIdAsync(opt.Repo, opt.VisionFile!, ct).ConfigureAwait(false) ?? opt.VisionFile!;
             var last = caching.CacheKey(opt.Repo, opt.VisionFile!);
             before = 0;
-            long size = await FetchAsync(last, token => _source.OpenAsync(opt.Repo, opt.VisionFile!, token), last, eyes).ConfigureAwait(false);
+            long size = await FetchAsync(last, token => KeepAsync(opt.Repo, opt.VisionFile!, token), last, eyes).ConfigureAwait(false);
             await report(new(digest, size, size)).ConfigureAwait(false);
         }
 
         async Task<long> FetchFileAsync(string repo, string file)
         {
-            try { return await FetchAsync(caching.CacheKey(repo, file), token => opt.Parts.Count > 1 && _source is HubModelSource keeper ? keeper.OpenAsync(repo, file, null, true, token) : _source.OpenAsync(repo, file, token)).ConfigureAwait(false); }
+            try { return await FetchAsync(caching.CacheKey(repo, file), token => KeepAsync(repo, file, token)).ConfigureAwait(false); }
             catch (Exception ex) when (opt.Parts.Count > 1 && ex is FileNotFoundException or HttpRequestException { StatusCode: System.Net.HttpStatusCode.NotFound })
             {
                 throw new FileNotFoundException($"'{opt.Name}' is cut into {opt.Parts.Count} files, and one of them is not there: {file}", file, ex);
             }
         }
+
+        // A load may go on without a stored file, a pull may not: that is all it is for.
+        Task<Stream> KeepAsync(string repo, string file, CancellationToken token) => _source is HubModelSource keeper ? keeper.OpenAsync(repo, file, null, true, token) : _source.OpenAsync(repo, file, token);
 
         async Task<long> FetchAsync(string part, Func<CancellationToken, Task<Stream>> open, string? alone = null, long expected = 0)
         {
@@ -382,6 +385,8 @@ public sealed class HubModelProvider : IAiModelProvider
                 throw;
             }
             await using var file = await opening.ConfigureAwait(false);
+            // A source that finds the storage full may give the file straight from the network
+            if (!await IsHereAsync(part, caching, ct).ConfigureAwait(false)) throw new IOException($"'{name}' was not saved: the storage has no room for it, or refused it. Free some space and pull it again.");
             return file.Length;
         }
     }

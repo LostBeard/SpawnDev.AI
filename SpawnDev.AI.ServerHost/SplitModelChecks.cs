@@ -79,6 +79,7 @@ static class SplitModelChecks
         void Check(bool ok, string what) { Console.WriteLine($"TEST: {what}|{(ok ? "PASS" : "FAIL")}"); if (!ok) failures++; }
         await NamesAsync(Check);
         await VisionAsync(Check);
+        await NotSavedAsync(Check);
         var host = new Host { [First] = Bytes(300_000, 1), [Second] = Bytes(200_000, 2), [Third] = Bytes(100_000, 3), ["toy-Q8_0.gguf"] = Bytes(50_000, 4), ["toy-F16-00001-of-00001.gguf"] = Bytes(60_000, 5),
             ["toy-Q5_K_M-00001-of-00002.gguf"] = Bytes(1000, 6), ["toy-Q6_K-00002-of-00002.gguf"] = Bytes(1000, 7), ["mmproj-toy-F16.gguf"] = Bytes(1000, 8), ["MTP/mtp-toy-Q8_0.gguf"] = Bytes(1100, 11), ["toy-dflash2-Q4_K_M.gguf"] = Bytes(1200, 12), ["draft-toy-F16.gguf"] = Bytes(1300, 13), ["imatrix.gguf"] = Bytes(1400, 14), ["other-Q8_0-00001-of-00002.gguf"] = Bytes(40_000, 9), ["other-Q8_0-00002-of-00002.gguf"] = Bytes(41_000, 10) };
         using var web = new HttpClient(host);
@@ -228,6 +229,35 @@ static class SplitModelChecks
             check(answers[0].Length > 20 && answers[0] == answers[1] && answers[1].Contains(' '), $"cut in two ({one.Length:N0} and {two.Length:N0} bytes) it answers as in one piece: \"{answers[0].Trim()}\" and \"{answers[1].Trim()}\"");
         }
         finally { Directory.Delete(folder, true); }
+    }
+
+    /// <summary>A browser's storage is full: the source gives the model straight from the network and keeps nothing.</summary>
+    static async Task NotSavedAsync(Action<bool, string> check)
+    {
+        var host = new Host { ["toy.gguf"] = new byte[1000] };
+        using var web = new HttpClient(host);
+        var folder = Directory.CreateTempSubdirectory("split-model-test").FullName;
+        try
+        {
+            var source = new FullStorage(new HttpClientModelSource(web, new FileModelStore(folder)));
+            var provider = new HubModelProvider(source, web, [new("toy", Repo, "toy.gguf", 1000)]);
+            async Task<string> Pull() { try { await provider.PullAsync("toy", _ => Task.CompletedTask); return ""; } catch (IOException ex) { return ex.Message; } }
+            var full = await Pull();
+            check(full.Contains("was not saved") && await provider.InstalledAsync("toy") == null, $"a pull that could not save the model fails: {full}");
+            source.Full = false;
+            check(await Pull() == "" && await provider.InstalledAsync("toy") != null, "and with room it can be repeated");
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    sealed class FullStorage(HttpClientModelSource inner) : ICachingModelSource
+    {
+        public bool Full = true;
+        public IModelStore Store => inner.Store;
+        public string CacheKey(string repoId, string filePath) => inner.CacheKey(repoId, filePath);
+        public IReadOnlyList<ActiveModelDownload> ActiveDownloads => inner.ActiveDownloads;
+        public Task<Stream> OpenAsync(string repoId, string filePath, CancellationToken cancellationToken = default) => Full ? Task.FromResult<Stream>(new MemoryStream(new byte[1000])) : inner.OpenAsync(repoId, filePath, cancellationToken);
+        public Task<byte[]> FetchBytesAsync(string repoId, string filePath, CancellationToken cancellationToken = default) => inner.FetchBytesAsync(repoId, filePath, cancellationToken);
     }
 
     /// <summary>What gguf-split does: the first file has all entries and half of the tensors, the second three entries and the other half. Offsets count from each file's own data.</summary>
