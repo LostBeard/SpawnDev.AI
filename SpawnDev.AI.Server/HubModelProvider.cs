@@ -158,7 +158,12 @@ public sealed class HubModelProvider : IAiModelProvider
     /// <summary>Adds a model, or replaces the one of the same name, while requests are answered.</summary>
     public void Add(HubModelOption model)
     {
-        lock (_adding) _models = [.. _models.Where(m => !string.Equals(m.Name, model.Name, StringComparison.OrdinalIgnoreCase)), model];
+        lock (_adding)
+        {
+            // A pull may have found the part that sees; the same model again without it does not take that away
+            if (model.VisionFile == null && Find(model.Name) is { VisionFile: { } eye } known && (known.Repo, known.File) == (model.Repo, model.File)) model = model with { VisionFile = eye, VisionBytes = known.VisionBytes };
+            _models = [.. _models.Where(m => !string.Equals(m.Name, model.Name, StringComparison.OrdinalIgnoreCase)), model];
+        }
     }
 
     /// <summary>Forgets a model. Its file stays: see <see cref="DeleteAsync"/>.</summary>
