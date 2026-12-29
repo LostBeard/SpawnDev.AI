@@ -42,9 +42,10 @@ static class VisionChecks
         byte[] jpeg = await toJpeg.EncodeAsync(pixels, Side, Side, new JpegEncodeOptions { Quality = 90 }), lying = await toJpeg.EncodeAsync(pixels.AsMemory(0, Side * High * 4), Side, High, new JpegEncodeOptions { Quality = 90, ExifOrientation = 6 }),
             webp = await toWebP.EncodeAsync(pixels, Side, Side, new WebPEncodeOptions());
         var (straight, turned, exact) = (await PictureDecoder.DecodeAsync(jpeg), await PictureDecoder.DecodeAsync(lying), await PictureDecoder.DecodeAsync(webp));
-        Check(straight is { Width: Side, Height: Side } && straight.Rgba.Zip(pixels).All(p => Math.Abs(p.First - p.Second) < 60) && exact is { Width: Side, Height: Side } && exact.Rgba.AsSpan().SequenceEqual(pixels), "JPEG and WebP are read");
+        if (straight != null && exact != null) Console.WriteLine($"JPEG: at most {straight.Rgba.Zip(pixels).Max(p => Math.Abs(p.First - p.Second))} off, {straight.Rgba.Zip(pixels).Average(p => Math.Abs(p.First - p.Second)):F2} on average, {straight.Rgba.Zip(pixels).Count(p => Math.Abs(p.First - p.Second) > 40)} of {pixels.Length} by more than 40; WebP {exact.Width} x {exact.Height}, {exact.Rgba.Zip(pixels).Count(p => p.First != p.Second)} different");
+        Check(straight is { Width: Side, Height: Side } && straight.Rgba.Zip(pixels).Average(p => Math.Abs(p.First - p.Second)) < 1 && exact is { Width: Side, Height: Side } && exact.Rgba.AsSpan().SequenceEqual(pixels), "JPEG and WebP are read");
         Check(turned is { Width: High, Height: Side }, $"a photo taken with the camera on its side is turned: {turned?.Width} x {turned?.Height}");
-        Check(await PictureDecoder.DecodeAsync(jpeg[..200]) == null, "a damaged photo is no picture");
+        Check(await photos.DecodeAsync(jpeg[..200]) == null, "a damaged photo is no picture");
 
         if (args.ElementAtOrDefault(2) is not { } folder) { Console.WriteLine($"RESULT: {failures} failed (no folder with a model was given)"); return failures; }
         var found = LocalModels.FindFolder(folder).Where(m => m.VisionFiles.Count > 0).ToList();
@@ -133,7 +134,7 @@ static class VisionChecks
 
         // What is refused, and says why
         foreach (var (what, image, why) in new[] { ("an address", "https://example.com/a.png", "not fetched"), ("no base64", "!!!", "no valid base64"), ("no picture", Convert.ToBase64String("hello, no picture"u8), "no picture file"),
-            ("half a file", Convert.ToBase64String(red.AsSpan(0, red.Length / 2)), "damaged"), ("nothing", "", "no data") })
+            ("half a file", Convert.ToBase64String(red.AsSpan(0, red.Length / 2)), "damaged"), ("the start of a photo", Convert.ToBase64String(jpeg.AsSpan(0, 200)), "damaged JPEG"), ("nothing", "", "no data") })
         {
             var no = await Ask("/api/chat", new { model = name, stream = false, messages = new[] { new { role = "user", content = Which, images = new[] { image } } } });
             Check(no.Status == 400 && no.Body.Contains(why), $"{what}: {no.Status} {no.Body}");

@@ -66,9 +66,11 @@ internal sealed class PictureShelf : IDisposable
         if (format == "PNG" && PngDecoder.GetDimensions(file) is var (wide, high) && (long)wide * high > MostPixels) throw new AiPictureException($"a picture of the chat is too large: {wide} x {high}");
         if (OperatingSystem.IsBrowser() && PictureDecoder.Other == null && format is not ("TIFF" or "PNM")) return await EncodeInBrowserAsync(file, format, eye).ConfigureAwait(false);
         DecodedPicture? picture;
-        try { picture = await PictureDecoder.DecodeAsync(file).ConfigureAwait(false); }
+        // The host's decoder is asked here: ML would say of a photo that it could not read that there is no decoder for its kind.
+        var photo = format is "JPEG" or "WebP" ? PictureDecoder.Other : null;
+        try { picture = await (photo != null ? photo(file) : PictureDecoder.DecodeAsync(file)).ConfigureAwait(false); }
         catch (NotSupportedException ex) { throw new AiPictureException($"this server cannot read a {format} file of the chat: {ex.Message}"); }
-        if (picture == null) throw new AiPictureException($"a picture of the chat is a damaged {format} file");
+        if (picture == null) throw new AiPictureException($"a picture of the chat is a damaged {format} file{(photo != null ? ", or one that this server's decoder does not know" : "")}");
         return await eye.EncodeAsync(MemoryMarshal.Cast<byte, int>(picture.Rgba).ToArray(), picture.Width, picture.Height).ConfigureAwait(false);     // (red is the low byte in both)
     }
 
