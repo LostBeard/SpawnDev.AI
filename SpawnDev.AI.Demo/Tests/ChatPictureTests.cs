@@ -16,9 +16,10 @@ public sealed class ChatPictureTests
     private readonly IModelSource _source;
     private readonly HttpClient _http;
     private readonly AiWorkerServerOptions _options;
+    private readonly AiWorkerClient _client;
 
     /// <summary>New instance.</summary>
-    public ChatPictureTests(IModelSource source, HttpClient http, AiWorkerServerOptions options) => (_source, _http, _options) = (source, http, options);
+    public ChatPictureTests(IModelSource source, HttpClient http, AiWorkerServerOptions options, AiWorkerClient client) => (_source, _http, _options, _client) = (source, http, options, client);
 
     private static async Task<byte[]> CircleAsync(string colour, string type)
     {
@@ -42,6 +43,25 @@ public sealed class ChatPictureTests
     {
         await RunAsync(true);      // the part that sees is fetched, and loaded with the model
         await RunAsync(null);      // it is here now, and loaded with the first picture
+    }
+
+    /// <summary>
+    /// The way of a real page: it adds a model with its part that sees, pulls both, and asks the worker, which reads the pictures. The other tests answer in the page itself, and a worker is another place: it has no window
+    /// (Worf, 2026-12-29: no picture was read in a worker, and no test here noticed).
+    /// </summary>
+    [AiTest(Heavy = true, Timeout = 1_800_000)]
+    public async Task TheWorkerSeesWithAModelThatThePageAdded()
+    {
+        const string Added = "added-seeing";
+        await _client.RequestJsonAsync("POST", "/ai/models", JsonSerializer.Serialize(new { name = Added, repo = Repo, file = "Qwen3.5-0.8B-Q4_K_M.gguf", sizeBytes = 533_000_000, visionFile = "mmproj-F16.gguf", visionBytes = 205_000_000 }));
+        await _client.RequestJsonAsync("POST", "/api/pull", JsonSerializer.Serialize(new { model = Added, stream = false }));
+        foreach (var (colour, type) in new[] { ("red", "image/png"), ("blue", "image/jpeg"), ("green", "image/webp") })
+        {
+            var answer = await _client.RequestJsonAsync("POST", "/api/chat", JsonSerializer.Serialize(new { model = Added, stream = false, think = false, options = new { num_predict = 24, temperature = 0 },
+                messages = new[] { new { role = "user", content = Which, images = new[] { Convert.ToBase64String(await CircleAsync(colour, type)) } } } }));
+            var said = JsonDocument.Parse(answer).RootElement.GetProperty("message").GetProperty("content").GetString() ?? "";
+            if (!said.Contains(colour, StringComparison.OrdinalIgnoreCase)) throw new Exception($"{type} in the worker: '{said}', not {colour}");
+        }
     }
 
     /// <summary>

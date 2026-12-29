@@ -83,7 +83,7 @@ internal sealed class PictureShelf : IDisposable
     {
         var js = SpawnJSRuntime.Instance;
         using var blob = new Blob(new[] { file });
-        using var worker = js.IsWindow ? null : js.Get<WorkerGlobalScope>("self");
+        var worker = js.GlobalThis as WorkerGlobalScope;     // (the runtime keeps it)
         ImageBitmap? bitmap = null;
         try
         {
