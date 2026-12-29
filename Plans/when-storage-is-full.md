@@ -33,6 +33,14 @@ The app gets: the bytes that are missing for the whole model, and the candidates
 
 **Nothing waits for a person** (changed on 2026-12-29 after Tuvok's and Seven's answers; the first version held the request open). A request that waits keeps its lock and, for a load, graphics memory; it is gone when the page is closed; and a phone loses its session about 5 s after its page is hidden, so its user would come back to a question that belongs to nothing. What has been downloaded stays, and the new request goes on from there. What may go is checked again at the moment of deleting: it was in the list, and nobody uses it now.
 
+Details, settled with Tuvok:
+
+- The new request deletes only what it names, and only if that makes enough room. Otherwise nothing goes, and "no room" comes again with a fresh list. The same when one of them is in use by then.
+- Unfinished downloads are in the list, marked as such. Under "ask" only the user can let them go.
+- The request names all files of the model, or only the current file can be counted. When a host doesn't tell a size there is no number, and the app says "not enough room" without one.
+- Files of a model that download side by side can each end this way: the engine makes one question of them.
+- A load that ends this way begins again on the graphics card; only the stored files stay. So a load asks before it begins, wherever that is possible.
+
 ### 2. By models, not by files
 
 The files of a model go together or not at all. ML knows files; which of them belong to one model is known by the engine (SpawnDev.AI) and by SpawnGen. So the app may hand ML the groups. A file that two models share goes with the last of them.
