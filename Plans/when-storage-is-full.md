@@ -35,7 +35,8 @@ The app gets: the bytes that are missing for the whole model, and the candidates
 
 Details, settled with Tuvok:
 
-- The new request deletes only what it names, and only if that makes enough room. Otherwise nothing goes, and "no room" comes again with a fresh list. The same when one of them is in use by then.
+- The new request deletes only what it names, and only if that makes enough room; when fewer of them are enough by then, only those. Otherwise nothing goes, and "no room" comes again with a fresh list. The same when one of them is in use by then.
+- It carries the last use that the user was shown for each. If a model was used since, nothing is deleted and a fresh list comes: the user agreed to "unused since October", not to that. So nobody has to remember which list was shown.
 - Unfinished downloads are in the list, marked as such. Under "ask" only the user can let them go.
 - The request names all files of the model, or only the current file can be counted. When a host doesn't tell a size there is no number, and the app says "not enough room" without one.
 - Files of a model that download side by side can each end this way: the engine makes one question of them.
@@ -64,11 +65,12 @@ Where the size is known before the first byte, the question comes then and not a
 ### 7. In a hive
 
 1. The device without room looks at its own setting. With "remove the longest unused" it does that and tells the asking device what it did.
-2. With "always ask", the request ends with "no room on <device>" and what could go there. The asking device shows it. The user chooses: let another device do it, delete something there, or neither. "Another device" comes first, as people don't like to delete where they can't see.
+2. With "always ask", it depends on what was asked for. **Where any device will do** (a chat, a load), the hive tries the others first, and only when none has room does the user see the question. **Where the user chose the device** (a pull), it comes at once. The request ends with "no room on <device>" and what could go there. The asking device shows it. The user chooses: let another device do it, delete something there, or neither. "Another device" comes first, as people don't like to delete where they can't see.
 3. **No answer: nothing is deleted.** Nothing is open anywhere either.
 4. **Who may answer?** Swarm has roles (Worker, Coordinator, Admin, Owner), none of them about deleting, and BrainSpawn invites every device as Coordinator. So the full device decides by a setting of its own: "who may delete models here from another device: nobody / the hive's owner and admins / every device of my hive". It checks that against its own verified registry. Whoever may not gets "no room on <device>" without a list. The default is a question for TJ and Worf.
-5. **Loads that nobody asked for directly:** the hive's planner sends some by itself. There is never a question there; the device follows its own setting, and with "always ask" it refuses. Answered with `Failed`, not `Refused` (which means "in use right now" from Hive 0.3.18 on). So that a full disk isn't tried every 30 s, the device's advert says that it has no room to store the model (Hive's part, Seven).
-6. **Older devices** don't know the list: they get the text "no room on <device>".
+5. **A permission is for one device** (Seven found this hole). The router sends a request to the next device when a session closes, and that one may have a model with the same name. So the permission names the device by its key, every other device ignores it, and a request with one is never sent on: when the device is gone, it ends with "<device> is not there any more".
+6. **Loads that nobody asked for directly:** the hive's planner sends some by itself. There is never a question there; the device follows its own setting, and with "always ask" it refuses. Answered with `Failed`, not `Refused` (which means "in use right now" from Hive 0.3.18 on). So that a full disk isn't tried every 30 s, the device's advert says that it has no room to store the model (Hive's part, Seven).
+7. **Older devices** don't know the list: they get the text "no room on <device>".
 
 ## Questions
 
