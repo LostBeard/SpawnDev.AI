@@ -159,6 +159,17 @@ public interface IAiWorkerApi
     /// every dispatch this engine makes crosses to JS. This measures that crossing alone: no GPU, no await.
     /// </remarks>
     Task<double> BenchmarkInteropAsync(int iterations);
+
+    /// <summary>
+    /// A page lends its workers for reading model files, because a shared worker can have none of its own: <see cref="SpawnDev.SpawnJS.Toolbox.OPFSRangeReader.BorrowWorkers"/>. <see cref="AiWorkerClient"/> does it for every tab; one of them is used, and
+    /// when it is closed the next.
+    /// </summary>
+    Task BorrowReadersAsync([WorkerTransfer] MessagePort port, string lockName);
+
+    /// <summary>
+    /// Reads 40 ranges of 0.45 MB, as many as a token of a large mixture of experts can need, from a file it makes, and returns the median of <paramref name="rounds"/> in milliseconds. Negative: they were read as blob slices, without workers. Diagnostic only.
+    /// </summary>
+    Task<double> BenchmarkReadsAsync(int rounds);
 }
 
 /// <summary>Configuration for the in-browser (worker) AI server - register in DI in ALL scopes
@@ -298,6 +309,16 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     /// <summary>Runs <see cref="ManagedBenchmark.Interop"/> in the worker. See IAiWorkerApi for why.</summary>
     public Task<double> BenchmarkInteropAsync(int iterations) =>
         Task.FromResult(ManagedBenchmark.Interop(iterations));
+
+    /// <inheritdoc/>
+    public Task BorrowReadersAsync([WorkerTransfer] MessagePort port, string lockName)
+    {
+        SpawnDev.SpawnJS.Toolbox.OPFSRangeReader.BorrowWorkers(port, lockName);
+        return Task.CompletedTask;
+    }
+
+    /// <inheritdoc/>
+    public Task<double> BenchmarkReadsAsync(int rounds) => ManagedBenchmark.ReadsAsync(rounds);
 
     /// <inheritdoc/>
     [return: WorkerTransfer(true)]
@@ -885,6 +906,50 @@ public static class ManagedBenchmark
         sw.Stop();
         if (acc < 0) Console.WriteLine("unreachable");
         return sw.Elapsed.TotalMilliseconds;
+    }
+
+    /// <summary>See <see cref="IAiWorkerApi.BenchmarkReadsAsync"/>.</summary>
+    public static async Task<double> ReadsAsync(int rounds)
+    {
+        const int Files = 4, Size = 16 << 20, Range = 471040, Ranges = 40;
+        using var root = await SpawnJSRuntime.Instance!.CallAsync<FileSystemDirectoryHandle>("navigator.storage.getDirectory");
+        string name = $"read-benchmark-{Guid.NewGuid():N}";
+        using var folder = await root.GetDirectoryHandle(name, true);
+        var files = new List<FileSystemFileHandle>();
+        try
+        {
+            using var bytes = new Uint8Array(Size);
+            for (int f = 0; f < Files; f++)
+            {
+                files.Add(await folder.GetFileHandle($"{f}", true));
+                using var to = await files[f].CreateWritable();
+                await to.Write(bytes);
+                await to.Close();
+            }
+            var random = new Random(40);
+            var took = new List<double>();
+            bool workers = true;
+            using (var reader = await SpawnDev.SpawnJS.Toolbox.OPFSRangeReader.Open(files))
+                for (int r = 0; r <= rounds; r++)
+                {
+                    long[] at = [.. Enumerable.Range(0, Ranges).Select(_ => random.NextInt64(reader.Length - Range))];
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    using var read = await reader.ReadRangesAsync(at, Range);
+                    if (r > 0) took.Add(clock.Elapsed.TotalMilliseconds);      // the first one opens the files
+                    workers &= reader.UsesSyncAccess;
+                }
+            took.Sort();
+            return workers ? took[took.Count / 2] : -took[took.Count / 2];
+        }
+        finally
+        {
+            foreach (var file in files) file.Dispose();
+            for (int tries = 0; ; tries++)      // the reader's locks go a moment after it
+            {
+                try { await root.RemoveEntry(name, true); break; }
+                catch when (tries < 20) { await Task.Delay(50); }
+            }
+        }
     }
 
     /// <summary>N scheduler round-trips; returns elapsed milliseconds. mode 0 = Yield, 1 = Delay(0).</summary>

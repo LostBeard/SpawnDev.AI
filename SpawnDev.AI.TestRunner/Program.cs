@@ -12,6 +12,7 @@ using Microsoft.Playwright;
 //   dotnet run --project SpawnDev.AI.TestRunner -- --headed         watch it in a real browser window
 //   dotnet run --project SpawnDev.AI.TestRunner -- --url http://... use an already running dev server
 //   dotnet run --project SpawnDev.AI.TestRunner -- --cold          wipe the browser profile first
+//   dotnet run --project SpawnDev.AI.TestRunner -- --not-isolated  no COOP/COEP headers, as on GitHub Pages: no SharedArrayBuffer
 //   dotnet run --project SpawnDev.AI.TestRunner -- --dedicated     dedicated worker, so its console reaches
 //                                                                 the window and model-load progress is
 //                                                                 VISIBLE (a shared worker's is not)
@@ -54,6 +55,7 @@ for (var i = 0; i < args.Length; i++)
         case "--cold": cold = true; break;
         case "--dedicated": dedicated = true; break;
         case "--shared": shared = true; break;
+        case "--not-isolated": StaticServer.Isolated = false; break;
         case "--verbose": verbose = true; break;
         case "--dev": dev = true; break;
         case "--serve-only": serveOnly = true; break;

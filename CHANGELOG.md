@@ -4,6 +4,7 @@ Notable changes per release. Stable from 1.1.0.
 
 ## SpawnDev.AI.Server 1.8.0 + SpawnDev.AI 1.8.0 + SpawnDev.AI.Hive 1.8.0 (unreleased)
 
+- SpawnDev.AI.Hive: on SpawnDev.Hive 0.3.15, SpawnDev.Swarm 0.3.23 and SpawnDev.RTC 2.5.26.
 - **Pictures in a chat, for models that see** (Qwen 3.5, Gemma 4 and others that SpawnDev.ILGPU.ML 5.8.88 can show pictures to): `AiChatMessage.Pictures`, and `images`, `image_url`, `input_image` and `image` on the routes of
   Ollama, OpenAI and Anthropic. A picture is read once per loaded model, not again with every turn, and can be named by its id (`AiChatPicture.IdOf`) afterwards. The file that sees (`mmproj`) comes with a pull, is
   found in the folders of Ollama, LM Studio and Hugging Face, and can be left out (`ModelSettings.Pictures`). A model that cannot see answers 400 and says why. Gated by `vision-test` and `split-model-test`.
@@ -29,6 +30,8 @@ Notable changes per release. Stable from 1.1.0.
 - An unloaded video model leaves nothing behind on the chip. A few small buffers stayed until the garbage collector came.
 - The part of a model that sees (0.6 to 1 GB) is loaded with the first picture of a chat, so a chat without pictures needs no memory for it. `ModelSettings.Pictures` = true loads it with the model.
 - A model that was downloaded before 1.8.0 gets its part that sees with another pull, which fetches that file alone. If the model is in memory meanwhile, the next request loads it again. In a browser this needs `AiWorkerServerOptions.HuggingFace`, or `HubModelOption.VisionFile` in the list of models.
+- **In the browser, the shared worker reads model files with the workers of a tab.** It can have none of its own, and read them several times slower: a model whose experts stay in the file reads for every token. `AiWorkerClient` lends them, one tab's
+  are used, and when that tab is closed the next one's; without any it reads as before. Fastest on a page that is NOT cross-origin isolated.
 - A mixture of experts that is made ready (`/api/warm`) gets the experts that most texts use onto the device first, so its first answers wait less for them.
 - **Fixed: tools of the Anthropic protocol (`/v1/messages`) reached the model in a form that its template does not know.** A template found a tool without parameters (Inkling 2), or did not take the tools at all, and
   the model got a general text about tools in place of its own (Gemma 4). They are written as OpenAI's now, so a tool stands in the prompt the same way whichever protocol brought it. Gated by `ollama-client-test`.

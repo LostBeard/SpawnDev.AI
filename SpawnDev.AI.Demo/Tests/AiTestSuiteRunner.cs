@@ -41,6 +41,7 @@ public static class AiTestSuiteRunner
         typeof(ToolPlumbingTests),
         typeof(WorkerMemoryTests),
         typeof(ChatPictureTests),
+        typeof(SharedReadsTests),
         typeof(ToolDefinitionTests),
         typeof(OllamaSourcedModelTests),
         typeof(AgentRoomEchoTests),

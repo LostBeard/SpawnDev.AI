@@ -4,9 +4,7 @@
 /// A static file server for the published app, with the SAME headers PlaywrightMultiTest sets.
 /// </summary>
 /// <remarks>
-/// ⚠️ COOP/COEP are not optional: SharedArrayBuffer is gated behind cross-origin isolation, and the
-/// WebWorkers transport needs it. Serve without them and the app boots and then fails in a way that looks
-/// nothing like a missing header.
+/// COOP/COEP make the page cross-origin isolated, which SharedArrayBuffer needs. The live demo on GitHub Pages has neither: <see cref="Isolated"/> = false (<c>--not-isolated</c>) serves as it does.
 /// </remarks>
 internal static class StaticServer
 {
@@ -22,6 +20,8 @@ internal static class StaticServer
         [".onnx"] = "application/octet-stream", [".txt"] = "text/plain", [".md"] = "text/markdown",
         [".br"] = "application/octet-stream", [".gz"] = "application/octet-stream",
     };
+
+    public static bool Isolated { get; set; } = true;
 
     public static void Start(string root, int port)
     {
@@ -54,8 +54,11 @@ internal static class StaticServer
                 path = Path.Combine(root, "index.html");
                 if (!File.Exists(path)) { ctx.Response.StatusCode = 404; ctx.Response.Close(); return; }
             }
-            ctx.Response.Headers["Cross-Origin-Opener-Policy"] = "same-origin";
-            ctx.Response.Headers["Cross-Origin-Embedder-Policy"] = "require-corp";
+            if (Isolated)
+            {
+                ctx.Response.Headers["Cross-Origin-Opener-Policy"] = "same-origin";
+                ctx.Response.Headers["Cross-Origin-Embedder-Policy"] = "require-corp";
+            }
             ctx.Response.Headers["Cross-Origin-Resource-Policy"] = "cross-origin";
             ctx.Response.ContentType = Mime.TryGetValue(Path.GetExtension(path), out var m)
                 ? m : "application/octet-stream";

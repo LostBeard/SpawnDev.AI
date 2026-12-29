@@ -1,4 +1,5 @@
 using System.Text.Json;
+using SpawnDev.SpawnJS.Toolbox;
 using SpawnDev.SpawnJS.WebWorkers;
 using ArrayBuffer = SpawnDev.SpawnJS.JSObjects.ArrayBuffer;
 using Float32Array = SpawnDev.SpawnJS.JSObjects.Float32Array;
@@ -84,6 +85,7 @@ public sealed class AiWorkerClient : IAiFrameChannel
                     // NRE on the first Run below instead of the dedicated fallback this method promises.
                     _worker = await _workers.GetSharedWebWorker(SharedWorkerName);
                     if (_worker == null) Console.WriteLine("[worker] shared worker unavailable, using a dedicated one");
+                    else await LendReadersAsync(_worker);
                 }
                 _worker ??= await _workers.GetWebWorker()
                     ?? throw new NotSupportedException("Web workers are not available in this browser.");
@@ -103,6 +105,23 @@ public sealed class AiWorkerClient : IAiFrameChannel
         }
         finally { _initGate.Release(); }
     }
+
+    private OPFSLentWorkers? _readers;     // as long as this tab lives
+
+    // A shared worker can have no workers, and reads model files several times slower without. This is about speed alone, so a tab that cannot lend any is no error.
+    private async Task LendReadersAsync(AsyncCallDispatcher worker)
+    {
+        try
+        {
+            if (await OPFSRangeReader.LendWorkersAsync() is not { } lent) return;
+            await worker.Run<IAiWorkerApi>(s => s.BorrowReadersAsync(lent.Port, lent.Lock));
+            _readers = lent;
+        }
+        catch (Exception ex) { Console.WriteLine($"[worker] this tab does not read for the shared worker: {ex.Message}"); }
+    }
+
+    /// <summary>Attached worker: how long it takes to read what one token of a large mixture of experts can need (<see cref="IAiWorkerApi.BenchmarkReadsAsync"/>).</summary>
+    public async Task<double> MeasureReadsAsync(int rounds = 10) => await _worker!.Run<IAiWorkerApi, double>(s => s.BenchmarkReadsAsync(rounds));
 
     /// <summary>
     /// Time the SAME pure-.NET workload in this window and in the worker, and print the ratio.
