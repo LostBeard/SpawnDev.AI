@@ -47,6 +47,18 @@ internal static class WarmChecks
         await chat.EnsureReadyAsync(modelA);
         Check(registry.IsLoaded && warmDecodes == 4, $"A -> B -> A warms A again (resident {registry.IsLoaded}, decodes {warmDecodes})");
 
+        // A message that comes while its model still loads uses that load. (In the browser the host makes room before a load, which drops what is idle: here as there.)
+        await registry.EvictAsync();
+        int rooms = 0, loads = 0;
+        registry.AfterLoad = (_, _, _) => loads++;
+        registry.BeforeLoad = async (_, _, ct) => { rooms++; await Task.Delay(200, ct); await registry.EvictAsync(); };
+        var ready = chat.EnsureReadyAsync(modelA);
+        await Task.Delay(50);
+        var said = await chat.ChatAsync(new AiChatRequest { Model = modelA, Messages = [new("user", "Hello")], Options = new() { MaxOutputTokens = 4, Strategy = "greedy" } });
+        await ready;
+        Check(said.GeneratedTokens > 0 && rooms == 1 && loads == 1, $"a message that comes during the load does not load the model again ({loads} loads, room made {rooms} times)");
+        registry.BeforeLoad = null;
+
         // The start of the conversations is read ahead, over the route a page uses, and its first message goes on behind it.
         string system = "You are the assistant of a small library in the mountains. " + string.Join(" ", Enumerable.Range(1, 60).Select(i => $"Rule {i}: be brief, friendly and exact about shelf {i}."));
         string tool = """{"type":"function","function":{"name":"find_book","description":"Finds a book by its title.","parameters":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}}}""";

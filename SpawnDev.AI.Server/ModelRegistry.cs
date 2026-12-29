@@ -101,6 +101,7 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     private readonly ModelResidency _residency;
     private readonly bool _ownsResidency;
     private readonly SemaphoreSlim _gate = new(1, 1); // serialize decode (and model swaps / loads)
+    private readonly SemaphoreSlim _loading = new(1, 1);    // from BeforeLoad to the end of that load; taken before _gate, never under it
     private int _waiting;                             // callers waiting on _gate (the queue depth)
     private string? _slotKey;                         // OnDemand: the key of the one chat model; under _gate
     private long _loadGeneration;
@@ -146,7 +147,7 @@ public sealed partial class ModelRegistry : IAsyncDisposable
 
     /// <summary>
     /// Called before a request that will load its model, with the name and the bytes it is expected to hold (0: unknown). For a host whose device cannot say what is free: it can find out here. Like
-    /// <see cref="EvictOtherKind"/> it is called without the gate, so it may drop models, this registry's own too; requests can call it at the same time.
+    /// <see cref="EvictOtherKind"/> it is called without the gate, so it may drop models, this registry's own too. One call at a time; a request that comes while a model loads waits for that load first.
     /// </summary>
     internal Func<string, long, CancellationToken, Task>? BeforeLoad { get; set; }
 
@@ -241,6 +242,7 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     public async Task<Lease> AcquireAsync(string modelName, AdapterRef? adapter, CancellationToken ct = default)
     {
         BeginRequest();
+        bool loads = false;
         try
         {
             if (Mode == ResidencyMode.Managed) return await AcquireAssignedAsync(modelName, adapter, ct).ConfigureAwait(false);
@@ -254,11 +256,17 @@ public sealed partial class ModelRegistry : IAsyncDisposable
             var canonical = await _provider.ResolveAsync(modelName, ct).ConfigureAwait(false)
                 ?? throw new FileNotFoundException($"Model '{modelName}' is not available from this provider.");
             string key = KeyPrefix + canonical;
-            if (BeforeLoad != null)
+            bool IsHere()
             {
-                bool here = _residency.Resident.Any(r => r.Key == key);
-                if (here) lock (_loadedInfo) here = _loadedInfo.GetValueOrDefault(key).Settings == SettingsOf(canonical);
-                if (!here) await BeforeLoad(canonical, await ExpectedBytesAsync(key, canonical, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
+                if (!_residency.Resident.Any(r => r.Key == key)) return false;
+                lock (_loadedInfo) return _loadedInfo.GetValueOrDefault(key).Settings == SettingsOf(canonical);
+            }
+            if (BeforeLoad != null && !IsHere())
+            {
+                // A message often comes while its model still loads. Making room for it then would throw out what has just been loaded, for a second load.
+                await _loading.WaitAsync(ct).ConfigureAwait(false);
+                loads = true;
+                if (!IsHere()) await BeforeLoad(canonical, await ExpectedBytesAsync(key, canonical, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
             }
             await WaitGateAsync(key, ct).ConfigureAwait(false);
             try
@@ -298,6 +306,7 @@ public sealed partial class ModelRegistry : IAsyncDisposable
             EndRequest();
             throw;
         }
+        finally { if (loads) _loading.Release(); }
     }
 
     // Before anything is dropped for it: a model that cannot chat would fail to load after the others are gone.
