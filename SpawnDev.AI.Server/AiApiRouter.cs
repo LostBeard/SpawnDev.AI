@@ -1160,7 +1160,7 @@ public sealed partial class AiApiRouter
         string model = GetString(req, "model") ?? "";
         if (IsChoosy && await ServedAsync(model, t.Aborted) == null) { await AnthropicError(t, $"model '{model}' not found", 404); return; }
         var messages = AnthropicMessages(req);
-        int n = await _engine.CountTokensAsync(model, messages, GetTools(req), t.Aborted);
+        int n = await _engine.CountTokensAsync(model, messages, AnthropicTools(req), t.Aborted);
         await t.WriteJsonAsync(200, new { input_tokens = n });
     }
 
@@ -1173,7 +1173,7 @@ public sealed partial class AiApiRouter
         bool stream = GetBool(req, "stream") ?? false;
         var options = ReadAnthropicOptions(req);
         options.Stops = GetStringArray(req, "stop_sequences");
-        var tools = GetTools(req);
+        var tools = AnthropicTools(req);
         string id = "msg_" + Guid.NewGuid().ToString("N")[..24];
         var adapter = ReadChatAdapter(req);
         var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req), LongPrompt = AiLongPrompt.Refuse, Think = ReadThink(req) };
@@ -1280,6 +1280,18 @@ public sealed partial class AiApiRouter
         foreach (var tool in tl.EnumerateArray()) list.Add(tool.GetRawText());
         return list;
     }
+
+    /// <summary>
+    /// The tools of an Anthropic request in the form that the models' templates read: <c>{ name, input_schema }</c> becomes <c>{ type: "function", function: { name, parameters } }</c>. As they came, a template
+    /// found no parameters (Inkling 2 was told <c>"parameters":{}</c>), or did not take the tools at all, and the model got a general text about tools in place of its own (Gemma 4).
+    /// </summary>
+    private static List<string>? AnthropicTools(JsonElement req) => GetTools(req)?.ConvertAll(json =>
+    {
+        using var given = JsonDocument.Parse(json);
+        var tool = given.RootElement;
+        if (tool.ValueKind != JsonValueKind.Object || tool.TryGetProperty("function", out _)) return json;
+        return ChatTool(tool, tool.TryGetProperty("input_schema", out _) ? "input_schema" : "parameters");
+    });
 
     private static JsonElement ParseJsonOrEmpty(string json)
     {

@@ -835,7 +835,7 @@ public sealed class AiChatEngine : IAiChatService
     {
         if (!tokenizer.TryGetId("<think>", out var open) || !tokenizer.TryGetId("</think>", out var close))
         {
-            how = "thinking NOT suppressed: no <think> token in this vocabulary (not a reasoning model)";
+            how = "thinking not suppressed here: no <think> token in this vocabulary (whether the model thinks is up to its template)";
             return promptIds;   // not a hybrid reasoning model - nothing to suppress
         }
 

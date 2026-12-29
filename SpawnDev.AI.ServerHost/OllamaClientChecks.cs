@@ -201,6 +201,22 @@ internal static class OllamaClientChecks
         int real = (await Ask("POST", "/v1/messages", asked)).Frames[0].GetProperty("usage").GetProperty("input_tokens").GetInt32();
         Check(counted == real && counted > without, $"count_tokens counts the tools: {counted}, really {real}, {without} without them");
 
+        // The same tool in each protocol's own form gives the same prompt: a template looks for its parameters in one place.
+        var place = new { type = "object", properties = new { place = new { type = "string", description = "Where to look." } }, required = new[] { "place" } };
+        var question = new[] { new { role = "user", content = "Where is the cat?" } };
+        List<(string Prompt, string Tools)> prompts = [];
+        foreach (var (path, body) in new (string, object)[]
+        {
+            ("/v1/chat/completions", new { model = Toy, max_tokens = 4, messages = question, tools = new[] { new { type = "function", function = new { name = "look", description = "Looks at a place.", parameters = place } } } }),
+            ("/v1/messages", new { model = Toy, max_tokens = 4, messages = question, tools = new[] { new { name = "look", description = "Looks at a place.", input_schema = place } } }),
+            ("/v1/responses", new { model = Toy, max_output_tokens = 16, input = "Where is the cat?", tools = new[] { new { type = "function", name = "look", description = "Looks at a place.", parameters = place } } }),
+        })
+        {
+            await Ask("POST", path, body);
+            prompts.Add((pass!.RenderedPrompt, string.Join("", pass.ToolsJson ?? [])));
+        }
+        Check(prompts[0].Prompt.Contains("Where to look.") && prompts.TrueForAll(p => p == prompts[0]), $"a tool stands in the prompt the same way, whichever protocol brought it: {string.Join(" / ", prompts.Select(p => p.Tools).Distinct())}");
+
         // A client may ask for far more than this server gives: only what it gives is kept free.
         engine.MaxOutputTokens = 64;
         var talk = Talk(6);
