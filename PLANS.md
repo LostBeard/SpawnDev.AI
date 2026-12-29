@@ -11,12 +11,13 @@ Collected on 2026-12-28 from `todo.md`, from TJ's messages to Data since 2026-10
 - User interface, ML and P2P: professional and jaw-droppingly powerful. Nothing sloppy.
 - What makes the stack unique: no Python, and no native dependencies like llama.cpp.
 - Some of the older wishes may still apply, but they wait behind this.
+- **No releases (TJ, 2026-12-29, to Tuvok):** "I don't want anyone releasing anymore nuget.org packages until we have everything ready for BrainSpawn to run with FAST engines on our supported models." BrainSpawn doesn't get one either until much more of the planned work is in. Packages between us go through the local feed. Fast engines come first; rows 7 and 8 below wait behind them.
 
 ## What BrainSpawn needs from here (Worf, 2026-12-28), most important first
 
 | | What | State |
 |---|---|---|
-| 1 | Stable 1.8.0 with ILGPU 5.4.102 and ML 5.8.88 | ILGPU 5.4.102 is out (12-28) and referenced; waits for ML 5.8.88 |
+| 1 | Stable 1.8.0 with ILGPU 5.4.102 and ML 5.8.88 | **Out** (12-29) |
 | 2 | The worker in the browser: budget, settings, `RunInfo`, for Qwen 4 in the page | Works, tested in a browser (12-28). Qwen 4 Q2 in the page on an RTX 2060: writing went from about 2 to 4.1 to 7.0 tokens/s, a short follow-up from 9.6 to 13.1 s down to 3.5 to 5.4 s (Lore). In 1.8.0 a tab's workers read for the shared engine (7.3 ms instead of 23 to 25 for 40 ranges; Lore measures Qwen 4 with it). Before that: with the engine in a tab's dedicated worker instead of the shared one it writes about 28 % faster (last answer 7.9 to 10.0 tokens/s, first 4.1 to 5.3; Lore, 12-28), and an isolated page (COOP/COEP) adds almost nothing. On an isolated page the browser copies what a tab reads for the shared engine, and the gain is gone (`tools/browser-probes/port_probe.js`). First comes the warm-up (`WarmAsync`), which BrainSpawn does not call yet. |
 | 3 | Pictures in a chat: a message that carries them, the mmproj file downloaded and deleted with its model, the Ollama and OpenAI routes | **Works, in 1.8.0** (12-28: Gemma 4, Qwen3.5, Inkling 2 on CUDA, Qwen3.5 0.8B in a browser; [what is open](Plans/pictures-in-a-chat.md)) |
 | 4 | Chat memory that grows with the chat, for 256K on a 12 GB card | Waits for ML |
