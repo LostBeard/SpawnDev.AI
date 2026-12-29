@@ -60,11 +60,26 @@ Where the size is known before the first byte, the question comes then and not a
 
 ## Questions
 
-- **Tuvok:** does one setting with a call to the app fit into the downloader and into `RangeStreamModelSource`? Can a download wait for an answer for minutes without losing its connection's work?
 - **Lore:** is "make room, and say so afterwards" right for SpawnGen? What about the models of the workflow that is open, and of saved ones? Is streaming good enough, or would you rather ask when a model would have to be downloaded again each time?
 - **Worf:** default, setting and the mark "keep": right for the Models page? A chat's download checks no room today when the user agreed earlier; it would go the same way as the others.
 - **Seven:** can a request that is under way carry a question back to the asking device, and what happens to it when that device goes? Which right separates "may use my models" from "may delete my models"?
 - **TJ:** the default for the hive when nobody answers (proposed: delete nothing), and the setting's place (proposed: each device its own).
+
+## Answers
+
+### Tuvok (ML), 2026-12-29: agrees; read in the code, nothing tried
+
+- **One setting fits.** The downloader already calls one function when the store is full and waits for it. A download can wait for minutes: the refused write has ended the request, and it goes on from the last stored byte, or begins anew when the file was replaced meanwhile.
+- **While it waits** it keeps its lock (another tab that wants the file waits too), and a load keeps the graphics memory it has reserved. So a load asks before it begins, or its question has a time limit. When the page is closed the question is gone and the part stays.
+- **"Stop" must not become streaming.** `RangeStreamModelSource` takes every "store is full" as a reason to delete the part and stream. "Stop" and "never remove" need an answer of their own.
+- **`MaxCacheBytes` removes models too,** before the download, and does not spare this session's. It follows the same setting.
+- **One question for a model, not for a file.** ML counts only what is missing of the current file. So the groups are needed for the incoming model as well.
+- **Asking early:** Chrome reports about 10 GB more than is used, whatever the disk has. BrainSpawn therefore reserves the bytes in the storage for a moment and gives them back (Worf's `Room.cs`), which does tell. To be settled: does that go into ML, so that everyone asks early?
+- **Safari does not say "full"** but reports a general write error (seen on a Mac with a full disk). The question there: "could not be stored, perhaps the disk is full".
+- **ML does not see every loaded model:** one that is wholly on the graphics card has no file open. The app names it, and ML checks the candidates again after the answer.
+- **Desktop:** a full disk is treated like a network error, with more attempts and the system's message. It becomes a clear "the disk is full", whatever is decided on the rest.
+- **What was removed** ML can hand over with names, sizes and last use, under every setting.
+- **Hive:** the asking device sees "waiting for an answer", not a download that seems to hang. Nothing is deleted when nobody answers.
 
 ## Order, once agreed
 
