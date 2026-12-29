@@ -44,6 +44,42 @@ public sealed class ChatPictureTests
         await RunAsync(null);      // it is here now, and loaded with the first picture
     }
 
+    /// <summary>
+    /// A model that was downloaded before versions knew of its part that sees. A picture downloads nothing and says what is missing, a pull brings it, and the next picture is seen although the model was in memory all the time.
+    /// With <see cref="ModelSettings.Pictures"/> = true the load fetches it.
+    /// </summary>
+    [AiTest(Heavy = true, Timeout = 1_800_000)]
+    public async Task AnOlderModelGetsItsPartThatSees()
+    {
+        var caching = (ICachingModelSource)_source;
+        string eye = caching.CacheKey(Repo, "mmproj-F16.gguf"), red = Convert.ToBase64String(await CircleAsync("red", "image/png"));
+        foreach (bool? pictures in new bool?[] { null, true })
+        {
+            await caching.Store.RemoveAsync(eye);
+            var options = new AiWorkerServerOptions { VramBudgetBytes = _options.VramBudgetBytes, MaxSeqLen = 2048, HuggingFace = new(_http), SettingsFor = _ => new() { Pictures = pictures } };
+            options.Models.Add(new(Model, Repo, "Qwen3.5-0.8B-Q4_K_M.gguf", 533_000_000));
+            await using var server = new AiWorkerServer(_source, _http, options);
+            async Task<(int Status, string Text)> Ask(string path, object body)
+            {
+                AiWireFrame? last = null;
+                await server.HandleRequestAsync("POST", path, JsonSerializer.Serialize(body), f => { var frame = AiWireFrame.FromJson(f); if (frame.T is "json" or "text" or "error") last = frame; }, default);
+                return (last?.Status ?? 0, last?.Data ?? "");
+            }
+            Task<(int Status, string Text)> Show() => Ask("/api/chat", new { model = Model, stream = false, think = false, options = new { num_predict = 24, temperature = 0 }, messages = new[] { new { role = "user", content = Which, images = new[] { red } } } });
+            if (pictures == null)
+            {
+                var blind = await Show();
+                if (blind.Status != 400 || !blind.Text.Contains("Pull the model again")) throw new Exception($"without the file: {blind}");
+                if (await caching.Store.ExistsAsync(eye)) throw new Exception("a picture downloaded the file that nobody had agreed to");
+                var pull = await Ask("/api/pull", new { model = Model, stream = false });
+                if (pull.Status != 200 || !await caching.Store.ExistsAsync(eye)) throw new Exception($"the pull did not bring the file: {pull}");
+            }
+            var seen = await Show();
+            if (seen.Status != 200 || !seen.Text.Contains("red", StringComparison.OrdinalIgnoreCase)) throw new Exception($"pictures = {pictures?.ToString() ?? "null"}, the file is there: {seen}");
+            Console.WriteLine($"[ChatPictureTests] an older model, pictures = {pictures?.ToString() ?? "null"}: {seen.Text}");
+        }
+    }
+
     private async Task RunAsync(bool? pictures)
     {
         var options = new AiWorkerServerOptions { VramBudgetBytes = _options.VramBudgetBytes, MaxSeqLen = 2048, SettingsFor = _ => new() { Pictures = pictures } };

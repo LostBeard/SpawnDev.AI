@@ -28,6 +28,7 @@ Notable changes per release. Stable from 1.1.0.
 - A resumed answer goes on without the space that some vocabularies put in front of every text (`SentencePieceTokenizer.EncodeContinuation`).
 - An unloaded video model leaves nothing behind on the chip. A few small buffers stayed until the garbage collector came.
 - The part of a model that sees (0.6 to 1 GB) is loaded with the first picture of a chat, so a chat without pictures needs no memory for it. `ModelSettings.Pictures` = true loads it with the model.
+- A model that was downloaded before 1.8.0 gets its part that sees with another pull, which fetches that file alone. If the model is in memory meanwhile, the next request loads it again. In a browser this needs `AiWorkerServerOptions.HuggingFace`, or `HubModelOption.VisionFile` in the list of models.
 - A mixture of experts that is made ready (`/api/warm`) gets the experts that most texts use onto the device first, so its first answers wait less for them.
 - **Fixed: tools of the Anthropic protocol (`/v1/messages`) reached the model in a form that its template does not know.** A template found a tool without parameters (Inkling 2), or did not take the tools at all, and
   the model got a general text about tools in place of its own (Gemma 4). They are written as OpenAI's now, so a tool stands in the prompt the same way whichever protocol brought it. Gated by `ollama-client-test`.

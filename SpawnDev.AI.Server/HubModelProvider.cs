@@ -530,6 +530,9 @@ public sealed class HubModelProvider : IAiModelProvider
                 ?? throw new InvalidOperationException($"'{opt.Name}' has no SentencePiece tokenizer metadata.");
             int ctxCap = gguf.ContextLength > 0 ? Math.Min((int)gguf.ContextLength, maxSeqLen) : maxSeqLen;
             // The weights stream JS -> GPU on either engine (no managed copy); the generator owns the stream from here (ownsStream).
+            // Asked for by the settings, but nobody has looked for it: the model was pulled before versions knew these files
+            if (settings?.Pictures == true && GGUFGraphBuilder.TakesPictures(gguf)) opt = await WithVisionAsync(opt, ct).ConfigureAwait(false);
+            async Task<bool> CameAsync(CancellationToken stop) => _source is ICachingModelSource caching && Find(opt.Name)?.VisionFile is { } file && await IsHereAsync(caching.CacheKey(opt.Repo, file), caching, stop).ConfigureAwait(false);
             var (eye, again, blind) = await VisionPart.OpenAsync(gguf, [stop => OpenVisionAsync(opt, settings, stop)], Engine, settings, ct).ConfigureAwait(false);
             await using var _ = eye;     // (read during the load only)
             var gen = await GgufGenerator.CreateAsync(accelerator, stream, ctxCap, model: gguf, onProgress: OnLoadProgress, mmproj: settings?.Pictures == true ? eye : null, pictures: eye != null,
@@ -551,6 +554,7 @@ public sealed class HubModelProvider : IAiModelProvider
                 Tokenizer = tok,
                 BlindBecause = blind,
                 SeeingPart = gen.Vision == null ? again : null,
+                SeeingPartCame = blind != null && settings?.Pictures != false && !await CameAsync(ct).ConfigureAwait(false) ? CameAsync : null,
                 Format = ChatTemplates.DetectChatFormat(gguf),
             };
         }

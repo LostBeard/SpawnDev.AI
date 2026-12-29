@@ -167,6 +167,11 @@ public sealed class AiWorkerServerOptions
 {
     /// <summary>Models the worker can serve (streamed from the hub, browser-cached).</summary>
     public List<HubModelOption> Models { get; } = new();
+    /// <summary>
+    /// When set, a pull looks up on Hugging Face which file belongs to the model for pictures (<see cref="HubModelOption.VisionFile"/>), and can bring models that are not in <see cref="Models"/>: see
+    /// <see cref="HubModelProvider.HuggingFace"/>. Null (the default): a pull brings only the files that <see cref="Models"/> names.
+    /// </summary>
+    public HuggingFaceModels? HuggingFace { get; set; }
     /// <summary>Context cap per loaded model.</summary>
     public int MaxSeqLen { get; set; } = 4096;
     /// <summary>
@@ -637,7 +642,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             var context = builder.ToContext();
             _accelerator = await context.CreatePreferredAcceleratorAsync().ConfigureAwait(false)
                 ?? throw new NotSupportedException("No GPU accelerator is available in this browser (WebGPU required).");
-            var provider = new HubModelProvider(_source, _http, _options.Models);
+            var provider = new HubModelProvider(_source, _http, _options.Models) { HuggingFace = _options.HuggingFace };
             // 🔴 THE SAME DEFECT THE VOICE ENGINES ALREADY PAID FOR, in the place it hurts most. This hook
             // was declared and handed to CreateFromGGUFStreamAsync, and NOTHING SUBSCRIBED IT - so loading
             // a chat model reported nothing at all. MEASURED: gemma4:12b takes 7.4 minutes to become

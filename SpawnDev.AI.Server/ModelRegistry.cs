@@ -26,6 +26,8 @@ public sealed class LoadedModel : IDisposable, IDeviceSized
     internal PictureShelf Pictures { get; } = new();
     /// <summary>Opens the part that sees, for a model that was loaded without it. Null: it is there, or there is none.</summary>
     internal Func<CancellationToken, Task<Stream?>>? SeeingPart { get; init; }
+    /// <summary>For a model that was loaded without its part that sees because the file was not there: whether it is there now. Null for every other model.</summary>
+    internal Func<CancellationToken, Task<bool>>? SeeingPartCame { get; init; }
     /// <summary>It can be shown pictures, now or after its part that sees was loaded.</summary>
     internal bool CanSee => Generator.Vision != null || SeeingPart != null;
 
@@ -265,9 +267,9 @@ public sealed partial class ModelRegistry : IAsyncDisposable
                 if (adapter != null) CheckOnDemandAdapter(modelName, canonical, adapter);
                 // The resident model: a lease, nothing else (no size estimate, no load).
                 var lease = _residency.TryAcquireResident<LoadedModel>(key, key);
-                if (lease != null && lease.Model.Settings != SettingsOf(canonical))
+                if (lease != null && (lease.Model.Settings != SettingsOf(canonical) || await CameAsync(lease).ConfigureAwait(false)))
                 {
-                    // The host wants it otherwise now
+                    // The host wants it otherwise now, or a pull brought the part that sees
                     await lease.DisposeAsync().ConfigureAwait(false);
                     lease = null;
                     await _residency.ReleaseAsync(key).ConfigureAwait(false);
@@ -332,6 +334,13 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     }
 
     // What a load of `key` is expected to hold, for ModelResidency to make room: what it held the last time with the same settings when known, else the provider's estimate.
+    // Whether the file is there is no reason for a request to fail, and the caller holds a lease that has to end.
+    private static async Task<bool> CameAsync(ModelLease<LoadedModel> lease)
+    {
+        try { return lease.Model.SeeingPartCame is { } came && await came(CancellationToken.None).ConfigureAwait(false); }
+        catch (Exception ex) { Console.WriteLine($"[SpawnDev.AI] {lease.Key}: whether its part that sees is there now is not known: {ex.Message}"); return false; }
+    }
+
     private async Task<long> ExpectedBytesAsync(string key, string canonical, CancellationToken ct)
     {
         var (bytes, source) = await LoadSizeAsync(key, canonical, ct).ConfigureAwait(false);
