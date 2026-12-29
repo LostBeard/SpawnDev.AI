@@ -2,7 +2,7 @@
 
 Notable changes per release. Stable from 1.1.0.
 
-## SpawnDev.AI.Server 1.8.0 + SpawnDev.AI 1.8.0 + SpawnDev.AI.Hive 1.8.0 (2026-12-29)
+## SpawnDev.AI.Server 1.8.0 + SpawnDev.AI 1.8.0 + SpawnDev.AI.Hive 1.8.0 - 2026-12-29
 
 - SpawnDev.AI.Hive: on SpawnDev.Hive 0.3.17, SpawnDev.Swarm 0.3.25 and SpawnDev.RTC 2.5.28. An iPhone connects to a hive in about 2 seconds, no longer in 26 to 51, and devices find each other again within seconds after the tracker was away for longer.
 - In the browser a message that came while its model was still loading loaded the model a second time. It waits for that load now. A message for another model ends the load, and `/api/warm` reports what a message stopped under `failed`, with `stopped: true`.
