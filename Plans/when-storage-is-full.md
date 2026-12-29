@@ -44,13 +44,17 @@ Details, settled with Tuvok:
 
 ### 2. By models, not by files
 
-The files of a model go together or not at all. **Whoever loads a model gives a group name with the request, and ML keeps it with the file** (Lore's idea: no lists that go out of date). A file can be in several groups and goes with the last of them. Files from before have no group and count as single files. Nothing is guessed from the repository: some hold many independent models. A workflow is no group: with loaders, one text encoder serves several image models.
+The files of a model go together or not at all. **Whoever loads a model gives a group name with the request, and ML keeps it with the file** (Lore's idea: no lists that go out of date). A file can be in several groups and goes with the last of them. An entry gets its group whenever it is opened with one, so stored models get theirs at their next use and count as single files until then. A shared file that another group still has doesn't count as room gained. A group is as recent as its most recently used file. Before anything is deleted, ML checks that no file of the group is in use, so none goes by halves. Nothing is guessed from the repository: some hold many independent models. A workflow is no group: with loaders, one text encoder serves several image models.
 
 ### 3. What never goes, under any setting
 
 What is loaded or being read, in this tab or another; what is being downloaded; the old version while an update runs; and what the app names as needed, such as the files of running and queued runs.
 
-**This replaces "used since the page was opened"** (TJ's decision of 2026-12-15), if TJ agrees. SpawnGen's page stays open for days: after ten workflows everything would be protected, nothing could go, and each new model would be streamed without a word (Lore). What is needed stays, not what was used.
+**What was used since the page was opened** (TJ's decision of 2026-12-15) also stays, **for apps that don't say what they need.** Without it, a page with three models of which two fit would push out the first for the third, and download all of them again at every visit (Tuvok).
+
+**For apps that do say it, only what is needed stays,** if TJ agrees. SpawnGen's page stays open for days: after ten workflows everything would be protected, nothing could go, and each new model would be streamed without a word (Lore).
+
+"I need this" is something the app holds, not a list it hands over: a browser lock on the group, as ML has for single entries. Every tab and worker of the site sees it, and it goes by itself when a page closes or crashes. Where a browser has no page locks it counts within the page only.
 
 Among the rest, the app can give an order; without one the longest unused goes first. SpawnGen's: unfinished downloads that nobody waits for, files of no open and no saved workflow, files of saved workflows, files of the other open tabs.
 
@@ -80,7 +84,8 @@ Where the size is known before the first byte, the question comes then and not a
 ## Questions
 
 - **Worf:** default, setting and the mark "keep": right for the Models page? A chat's download checks no room today when the user agreed earlier; it would go the same way as the others.
-- **TJ:** "what is needed stays" instead of "what was used since the page was opened stays" (section 3).
+- **TJ:** for apps that say what they need, that stays and not everything that was used since the page was opened (section 3). For now that is SpawnGen.
+- **Lore:** ten queued runs that need more than fits: is all of it protected and the rest streamed, or only the running run and the next one? The app decides that itself.
 - **TJ:** each device its own setting (proposed: yes); who may delete models on it from another device, by default.
 
 ## Answers
