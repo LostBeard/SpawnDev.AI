@@ -76,6 +76,7 @@ public sealed class AiChatEngine : IAiChatService
 
     private string? _warmedModel;
     private long _warmedGeneration = -1; // ModelRegistry.LoadGeneration when _warmedModel was warmed
+    private long _broughtGeneration = -1;     // the load for which the popular experts were brought
     private readonly HashSet<CancellationTokenSource> _warming = []; // under its own lock: a message stops them all
 
     /// <summary>
@@ -144,10 +145,6 @@ public sealed class AiChatEngine : IAiChatService
                 stop.Token.ThrowIfCancellationRequested();
                 _warmedModel = model;
                 _warmedGeneration = _registry.LoadGeneration;
-                // Nobody has asked anything yet, so what most texts use is the best guess at what a mixture of experts will need. (0 at once for every other model.)
-                await using (var lease = await _registry.AcquireAsync(model, stop.Token).ConfigureAwait(false))
-                    if (await lease.Model.Generator.BringPopularExpertsAsync(stop.Token).ConfigureAwait(false) is > 0 and var brought) PerfLog?.Invoke($"[AiChatEngine] brought the {brought:N0} experts that most texts use");
-                stop.Token.ThrowIfCancellationRequested();
                 PerfLog?.Invoke($"[AiChatEngine] warm decode of {model}: {clock.Elapsed.TotalSeconds:F1}s "
                               + "(load + kernel compilation + decode capture; a real turn after this should reach "
                               + "its first token quickly - if it does not, the cost is the graph, not the compile)");
@@ -162,6 +159,13 @@ public sealed class AiChatEngine : IAiChatService
                 Options = new AiGenerationOptions { MaxOutputTokens = 1, Strategy = "greedy" },
             }, null, null, stop.Token).ConfigureAwait(false);
             if (!stop.IsCancellationRequested) PerfLog?.Invoke($"[AiChatEngine] read the start of the conversations ahead: {read.PromptTokens} tokens in {clock.Elapsed.TotalSeconds:F1}s");
+            stop.Token.ThrowIfCancellationRequested();
+            if (_broughtGeneration == _registry.LoadGeneration) return;
+            // What most texts use is the best guess at what a mixture of experts will need for the first question. Behind the text that was just read, which would push them out again; and once, since what a conversation uses is worth more. (0 at once for other models.)
+            _broughtGeneration = _registry.LoadGeneration;
+            clock.Restart();
+            await using var lease = await _registry.AcquireAsync(model, stop.Token).ConfigureAwait(false);
+            if (await lease.Model.Generator.BringPopularExpertsAsync(stop.Token).ConfigureAwait(false) is > 0 and var brought) PerfLog?.Invoke($"[AiChatEngine] brought the {brought:N0} experts that most texts use in {clock.Elapsed.TotalSeconds:F1}s");
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { PerfLog?.Invoke($"[AiChatEngine] a message came while {model} was made ready, and goes first"); }
         finally { lock (_warming) _warming.Remove(stop); }

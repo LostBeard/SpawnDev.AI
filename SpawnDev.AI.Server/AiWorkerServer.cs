@@ -912,7 +912,7 @@ public static class ManagedBenchmark
     public static async Task<double> ReadsAsync(int rounds)
     {
         const int Files = 4, Size = 16 << 20, Range = 471040, Ranges = 40;
-        using var root = await SpawnJSRuntime.Instance!.CallAsync<FileSystemDirectoryHandle>("navigator.storage.getDirectory");
+        using var root = await SpawnDev.SpawnJS.SpawnJSRuntime.Instance!.CallAsync<FileSystemDirectoryHandle>("navigator.storage.getDirectory");
         string name = $"read-benchmark-{Guid.NewGuid():N}";
         using var folder = await root.GetDirectoryHandle(name, true);
         var files = new List<FileSystemFileHandle>();
