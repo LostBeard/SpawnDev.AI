@@ -17,11 +17,11 @@ Collected on 2026-12-28 from `todo.md`, from TJ's messages to Data since 2026-10
 | | What | State |
 |---|---|---|
 | 1 | Stable 1.8.0 with ILGPU 5.4.102 and ML 5.8.88 | ILGPU 5.4.102 is out (12-28) and referenced; waits for ML 5.8.88 |
-| 2 | The worker in the browser: budget, settings, `RunInfo`, for Qwen 4 in the page | Written with tests (`WorkerMemoryTests`), not run yet |
+| 2 | The worker in the browser: budget, settings, `RunInfo`, for Qwen 4 in the page | Works, tested in a browser (12-28). Qwen 4 Q2 in the page on an RTX 2060: writing went from about 2 to 4.1 to 7.0 tokens/s, a short follow-up from 9.6 to 13.1 s down to 3.5 to 5.4 s (Lore). Next: reading an expert takes 3.2 ms in the shared worker and 0.66 ms in a dedicated one. If a comparison confirms that this costs speed, a tab's dedicated worker reads for the shared one |
 | 3 | Pictures in a chat: a message that carries them, the mmproj file downloaded and deleted with its model, the Ollama and OpenAI routes | **Works, in 1.8.0** (12-28: Gemma 4, Qwen3.5, Inkling 2 on CUDA, Qwen3.5 0.8B in a browser; [what is open](Plans/pictures-in-a-chat.md)) |
 | 4 | Chat memory that grows with the chat, for 256K on a 12 GB card | Waits for ML |
 | 5 | Which files are no chat models | `LocalModels.IsHelper` is public in 1.8.0 |
-| 6 | Search with orders, and more about each repository. TJ, 12-28: "The model search page will also need filters and sorting options" | Written: `HubSort`, `HubRepo.Created` and others. Tests run after ILGPU's gate |
+| 6 | Search with orders, and more about each repository. TJ, 12-28: "The model search page will also need filters and sorting options" | Works (12-28): `HubSort` with five orders, `HubRepo.Created`, `TrendingScore`, `License`, `HasVisionPart` |
 
 ## Wishes
 
