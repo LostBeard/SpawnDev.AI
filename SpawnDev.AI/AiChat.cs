@@ -127,6 +127,13 @@ public sealed class AiPromptTooLongException(int tokens, int maximum) : NotSuppo
     public int Maximum { get; } = maximum;
 }
 
+/// <summary>What was read of a chat while its user still types (<c>POST /api/chat</c> with <c>"ahead": true</c>).</summary>
+/// <param name="Pictures">The pictures that the model knows now. The question can name them by their ids.</param>
+/// <param name="PromptTokens">The length of what was read, up to and including the last picture. 0: only the pictures, because the chat has to be shortened or gets a longer model with its question, or because a message came.</param>
+/// <param name="ReadTokens">How many of them were new to the model.</param>
+/// <param name="Stopped">A message came first, or the caller stopped it. It can be asked for again.</param>
+public sealed record AiReadAhead(int Pictures, int PromptTokens, int ReadTokens, bool Stopped);
+
 /// <summary>A completed (non-streamed or fully-buffered) chat result.</summary>
 /// <param name="Text">What the model says. Calls of tools stand behind it, each as JSON between &lt;tool_call&gt; and &lt;/tool_call&gt;, whatever form the model gave them.</param>
 /// <param name="PromptTokens">The prompt's length.</param>

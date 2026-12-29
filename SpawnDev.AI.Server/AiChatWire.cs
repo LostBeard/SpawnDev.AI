@@ -16,8 +16,9 @@ internal static class AiChatWire
     /// <param name="resumeFinalMessage">Sends <c>resume_final_message: true</c> (<see cref="AiChatRequest.ResumeFinalMessage"/>); false sends null (absent).</param>
     /// <param name="think"><see cref="AiChatRequest.Think"/>.</param>
     /// <param name="longPrompt"><see cref="AiChatRequest.LongPrompt"/>: Refuse sends Ollama's <c>truncate: false</c>.</param>
+    /// <param name="ahead">Nothing is answered: what stands up to the last picture is read (<see cref="AiChatEngine.ReadAheadAsync"/>).</param>
     public static object ChatRequest(string model, IReadOnlyList<AiChatMessage> messages, AiGenerationOptions options, IReadOnlyList<string>? toolsJson,
-        bool resumeFinalMessage = false, bool? think = null, AiLongPrompt longPrompt = AiLongPrompt.DropOldest) => new
+        bool resumeFinalMessage = false, bool? think = null, AiLongPrompt longPrompt = AiLongPrompt.DropOldest, bool ahead = false) => new
     {
         model,
         truncate = longPrompt == AiLongPrompt.Refuse ? false : (bool?)null,
@@ -27,7 +28,8 @@ internal static class AiChatWire
         // and would read an array of quoted strings as no tools at all - silently, since absent tools
         // is a legitimate state.
         tools = toolsJson?.Select(t => JsonSerializer.Deserialize<JsonElement>(t)).ToList(),
-        stream = true,
+        stream = !ahead,
+        ahead = ahead ? true : (bool?)null,
         resume_final_message = resumeFinalMessage ? true : (bool?)null,
         options = new
         {
@@ -42,6 +44,15 @@ internal static class AiChatWire
             seed = options.Seed,
         },
     };
+
+    /// <summary>The answer to a request with <c>ahead</c>.</summary>
+    public static AiReadAhead ReadAhead(string? body)
+    {
+        using var doc = JsonDocument.Parse(body is { Length: > 0 } ? body : "{}");
+        // A server that does not know the field has answered the chat instead
+        if (!doc.RootElement.TryGetProperty("ahead", out var a)) throw new NotSupportedException("this server cannot read a chat ahead: its SpawnDev.AI is older");
+        return new(a.GetProperty("pictures").GetInt32(), doc.RootElement.GetProperty("prompt_eval_count").GetInt32(), a.GetProperty("read").GetInt32(), a.GetProperty("stopped").GetBoolean());
+    }
 
     /// <summary>Ollama's final-frame usage: counts, and the *_duration fields (nanoseconds) when the server sent them.</summary>
     public static AiChatUsage ReadUsage(JsonElement root)

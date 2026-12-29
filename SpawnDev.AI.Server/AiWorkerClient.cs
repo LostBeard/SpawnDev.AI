@@ -630,6 +630,26 @@ public sealed class AiWorkerClient : IAiFrameChannel
     }
 
     /// <summary>
+    /// While the user still types: looks at the pictures of the chat and reads it up to and including the last of them, so that the question waits for its own words only. Call it when a picture is attached, and again with all of them
+    /// when another one is. Any message goes first, and one with the same pictures goes on from where this has come to.
+    /// </summary>
+    /// <param name="model">The model.</param>
+    /// <param name="messages">The chat as the question will send it. The last message has the picture, and its text can be empty.</param>
+    /// <param name="options">As the question will have them.</param>
+    /// <param name="toolsJson">As the question will have them: they stand in front of the picture.</param>
+    /// <param name="think">As the question will have it.</param>
+    /// <param name="ct">Stops it, for example when the picture is taken away again. It does not throw then.</param>
+    /// <exception cref="AiRequestException">The model cannot see, or a picture cannot be read.</exception>
+    public async Task<AiReadAhead> ReadAheadAsync(string model, IReadOnlyList<AiChatMessage> messages, AiGenerationOptions? options = null, IReadOnlyList<string>? toolsJson = null, bool? think = null, CancellationToken ct = default)
+    {
+        var body = JsonSerializer.Serialize(AiChatWire.ChatRequest(model, messages, options ?? new(), toolsJson, think: think, ahead: true), J);
+        string? result = null; int status = 0;
+        await SendAsync("POST", "/api/chat", body, ct: ct, onFrame: f => { if (f.T is "json" or "text" or "error") (result, status) = (f.Data, f.Status); });
+        if (status is not (>= 200 and < 300)) throw new AiRequestException("/api/chat", result, status);
+        return AiChatWire.ReadAhead(result);
+    }
+
+    /// <summary>
     /// What the server is busy with right now - downloading weights, loading them, or nothing.
     /// </summary>
     /// <remarks>

@@ -154,6 +154,13 @@ if (args.Length > 0 && args[0] == "thinking-test")
     return;
 }
 
+// Gate: `ahead-test [cuda|opencl|cpu] folder` - a picture is read while the user still types, with a model and its mmproj file in that folder (AheadChecks.cs).
+if (args.Length > 0 && args[0] == "ahead-test")
+{
+    Environment.ExitCode = await AheadChecks.RunAsync(args);
+    return;
+}
+
 // Gate: `vision-test [cuda|opencl|cpu] [folder]` - pictures in a chat, on every route, with a model and its mmproj file in that folder (VisionChecks.cs).
 if (args.Length > 0 && args[0] == "vision-test")
 {

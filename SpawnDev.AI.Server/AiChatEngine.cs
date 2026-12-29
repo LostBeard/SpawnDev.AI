@@ -14,7 +14,7 @@ namespace SpawnDev.AI.Server;
 /// browser-worker MessagePort) all drive this one class - extracted from the proven
 /// Examples/06.OllamaServer.Console generation bridge.
 /// </summary>
-public sealed class AiChatEngine : IAiChatService
+public sealed partial class AiChatEngine : IAiChatService
 {
     private readonly ModelRegistry _registry;
 
@@ -78,7 +78,12 @@ public sealed class AiChatEngine : IAiChatService
     private long _warmedGeneration = -1; // ModelRegistry.LoadGeneration when _warmedModel was warmed
     private long _broughtGeneration = -1;     // the load for which the popular experts were brought, or which has answered already
     private readonly HashSet<Warming> _warming = []; // under its own lock: a message stops them all
-    private sealed record Warming(string Model, CancellationTokenSource Stop, CancellationTokenSource Load);
+    private sealed record Warming(string Model, CancellationTokenSource Stop, CancellationTokenSource Load)
+    {
+        // Of ReadAheadAsync: a message that has these pictures, too, needs what is being looked at.
+        public CancellationTokenSource? Look { get; init; }
+        public IReadOnlySet<string>? Pictures { get; init; }
+    }
 
     /// <summary>
     /// Make <paramref name="model"/> resident AND compiled, by running a real short generation.
@@ -207,15 +212,18 @@ public sealed class AiChatEngine : IAiChatService
     }
 
     // A message goes before making ready: it does the same work, for an answer that somebody waits for.
-    private void StopWarming(string model)
+    private void StopWarming(AiChatRequest request)
     {
+        string model = request.Model;
         lock (_warming)
         {
             _answering.Add(model);
             foreach (var warming in _warming)
             {
                 warming.Stop.Cancel();
-                if (!SameModel(warming.Model, model)) warming.Load.Cancel();
+                bool same = SameModel(warming.Model, model);
+                if (!same) warming.Load.Cancel();
+                if (!same || warming.Pictures is { } seen && !request.Messages.Any(m => m.Pictures?.Any(p => seen.Contains(p.Id)) == true)) warming.Look?.Cancel();
             }
         }
     }
@@ -238,7 +246,7 @@ public sealed class AiChatEngine : IAiChatService
 
     private async Task<AiChatResult> AnswerAsync(AiChatRequest request, Func<string, Task>? onDelta, Func<Task>? onStart, CancellationToken ct)
     {
-        StopWarming(request.Model);
+        StopWarming(request);
         try
         {
             var result = await GenerateAsync(request, onDelta, onStart, ct).ConfigureAwait(false);
@@ -381,13 +389,14 @@ public sealed class AiChatEngine : IAiChatService
     /// <summary>The GitHub lookup tool consulted for SpawnDev grounding (see <see cref="GroundGitHubOnIntent"/>).</summary>
     public string GitHubToolName { get; set; } = "github_lookup";
 
-    private async Task<AiChatResult> GenerateAsync(AiChatRequest request, Func<string, Task>? onDelta, Func<Task>? onStart, CancellationToken ct)
+    /// <summary>The tools that the model is told of: the request's, or the server's own.</summary>
+    private IReadOnlyList<string>? CallableTools(AiChatRequest request, out IReadOnlyList<IAiTool>? serverTools)
     {
         // Server-tool injection (client tools take precedence). Tools that ground (IAiGroundingProvider) are
         // NOT advertised as callable: grounding already injects their answer as context, and dangling the tool
         // in front of a small model just makes it emit malformed calls (or try to "look up" the capital of
         // France) instead of answering. They still ground below; only NON-grounding tools stay model-callable.
-        var serverTools = request.ToolsJson == null ? Tools?.List() : null;
+        serverTools = request.ToolsJson == null ? Tools?.List() : null;
         IReadOnlyList<string>? toolsJson = request.ToolsJson;
         if (serverTools is { Count: > 0 })
         {
@@ -406,6 +415,12 @@ public sealed class AiChatEngine : IAiChatService
             ).ToList();
             toolsJson = callable.Count > 0 ? callable.Select(ToolDefinitionJson).ToList() : null;
         }
+        return toolsJson;
+    }
+
+    private async Task<AiChatResult> GenerateAsync(AiChatRequest request, Func<string, Task>? onDelta, Func<Task>? onStart, CancellationToken ct)
+    {
+        var toolsJson = CallableTools(request, out var serverTools);
 
         // Pre-emptive image-tool forcing: when the latest user turn clearly asks to CREATE a visual and the
         // generate_image tool is available, force it rather than gamble on the model choosing to call it. This

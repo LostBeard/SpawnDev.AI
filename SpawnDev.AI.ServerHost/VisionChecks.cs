@@ -270,7 +270,7 @@ static class VisionChecks
         return SpawnDev.AI.Server.PngEncoder.EncodeRgba(rgba, Side, Side);
     }
 
-    sealed class Recorder : IAiServerTransport
+    internal sealed class Recorder : IAiServerTransport
     {
         public int Status; public string Body = "";
         public CancellationToken Aborted => default;

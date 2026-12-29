@@ -1071,6 +1071,14 @@ public sealed partial class AiApiRouter
         bool refuse = GetBool(req, "truncate") == false;   // Ollama's field: an error instead of a shortened conversation
         var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req), LongPrompt = refuse ? AiLongPrompt.Refuse : AiLongPrompt.DropOldest, Think = ReadThink(req) };
 
+        // Ours: the question is still being typed. Its pictures are looked at and read, and nothing is answered.
+        if (GetBool(req, "ahead") == true)
+        {
+            var read = await _engine.ReadAheadAsync(request, t.Aborted);
+            await t.WriteJsonAsync(200, new { model, created_at = created, message = OllamaMessage("", null), done = true, done_reason = "ahead", prompt_eval_count = read.PromptTokens, ahead = new { pictures = read.Pictures, read = read.ReadTokens, stopped = read.Stopped } });
+            return;
+        }
+
         static string DoneReason(AiChatResult r) => r.ToolCalls.Count > 0 ? "stop" : OllamaDone(r);
         static object[] Calls(AiChatResult r) => r.ToolCalls.Select(tc => (object)new { function = new { name = tc.Name, arguments = ParseJsonOrEmpty(tc.ArgumentsJson) } }).ToArray();
 
