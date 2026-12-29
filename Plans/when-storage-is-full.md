@@ -1,6 +1,6 @@
 # When the storage for models is full
 
-**PROPOSAL, 2026-12-29. Nothing is built, and nothing is decided until everyone it touches has agreed:** ML (Tuvok), SpawnGen (Lore), BrainSpawn (Worf), hive (Seven), engine and demos (Data), and TJ.
+**AGREED, 2026-12-29,** by TJ, ML (Tuvok), SpawnGen (Lore), BrainSpawn (Worf), hive (Seven), engine and demos (Data). Nothing is built yet; the order is at the end.
 
 ## What TJ wants (2026-12-29)
 
@@ -17,7 +17,7 @@
 - **It goes by files, not by models.** Of a model in several files, one can be removed and the rest stays, of use to nobody.
 - **Desktop:** nothing is ever removed. The download fails when the disk is full.
 
-## Proposal
+## The plan
 
 ### 1. ML offers, the app decides
 
@@ -52,11 +52,19 @@ What is loaded or being read, in this tab or another; what is being downloaded; 
 
 **What was used since the page was opened** (TJ's decision of 2026-12-15) also stays, **for apps that don't say what they need.** Without it, a page with three models of which two fit would push out the first for the third, and download all of them again at every visit (Tuvok).
 
-**For apps that do say it, only what is needed stays,** if TJ agrees. SpawnGen's page stays open for days: after ten workflows everything would be protected, nothing could go, and each new model would be streamed without a word (Lore).
+**For apps that do say it, only what is needed stays** (TJ, 2026-12-29). SpawnGen's page stays open for days: after ten workflows everything would be protected, nothing could go, and each new model would be streamed without a word (Lore).
 
 "I need this" is something the app holds, not a list it hands over: a browser lock on the group, as ML has for single entries. Every tab and worker of the site sees it, and it goes by itself when a page closes or crashes. Where a browser has no page locks it counts within the page only.
 
-Among the rest, the app can give an order; without one the longest unused goes first. SpawnGen's: unfinished downloads that nobody waits for, files of no open and no saved workflow, files of saved workflows, files of the other open tabs.
+Among the rest, the app can give an order; without one the longest unused goes first. SpawnGen's, first to last:
+
+1. unfinished downloads that nobody waits for
+2. files of no open and no saved workflow
+3. files of saved workflows
+4. files of the other open tabs
+5. files of queued runs from the third on, the last in the queue first
+
+The running run and the next one are needed and stay: if only the running one did, two workflows that take turns would push each other out every time. A file that belongs to several steps counts in the most protected one. The queue changes while it runs, so locks are taken and given back at any time, by the worker when the engine is there.
 
 ### 4. The user hears of it
 
@@ -79,19 +87,11 @@ Where the size is known before the first byte, the question comes then and not a
 1. The device without room looks at its own setting. With "remove the longest unused" it does that and tells the asking device what it did.
 2. With "always ask", it depends on what was asked for. **Where any device will do** (a chat, a load), the hive tries the others first, and only when none has room does the user see the question. **Where the user chose the device** (a pull), it comes at once. The request ends with "no room on <device>" and what could go there. The asking device shows it. The user chooses: let another device do it, delete something there, or neither. "Another device" comes first for a chat, as people don't like to delete where they can't see. A download stays with the device that was chosen.
 3. **No answer: nothing is deleted.** Nothing is open anywhere either.
-4. **Who may answer?** The full device checks it itself and trusts no page. Whoever may not gets "no room on <device>" without a list. Models that are marked private there are never named, to nobody. Today there is no way at all to delete a model on another device, and "others may download models to it" (`Takes`) is a switch on each device. **For TJ to decide:**
-   - **A (Worf):** `Takes` is on, and the asking device is an owner of the hive. In BrainSpawn that is only the device that began the hive, so a phone that joined cannot answer.
-   - **B (Data):** `Takes` is on; every device of the hive may answer. The user in TJ's example sits at such a phone.
+4. **Who may answer?** The full device checks it itself and trusts no page. Whoever may not gets "no room on <device>" without a list. Models that are marked private there are never named, to nobody. Today there is no way at all to delete a model on another device, and "others may download models to it" (`Takes`) is a switch on each device. **Every device of the hive may answer when the full device has `Takes` on** (TJ, 2026-12-29); each device can restrict that for itself. Only an owner was the other proposal: in BrainSpawn that is the device that began the hive, so a phone that joined could not have answered.
 5. **A permission is for one device** (Seven found this hole). The router sends a request to the next device when a session closes, and that one may have a model with the same name. So the permission names the device by its key, every other device ignores it, and a request with one is never sent on: when the device is gone, it ends with "<device> is not there any more".
 6. **Loads that nobody asked for directly:** the hive's planner sends some by itself. There is never a question there; the device follows its own setting, and with "always ask" it refuses. Answered with `Failed`, not `Refused` (which means "in use right now" from Hive 0.3.18 on). So that a full disk isn't tried every 30 s, the device's advert says that it has no room to store the model (Hive's part, Seven).
 7. **What was removed leaves the device's advert at once**, or the router sends work to a model that is gone.
 8. **Older devices** don't know the list: they get the text "no room on <device>".
-
-## Questions
-
-- **TJ:** for apps that say what they need, that stays and not everything that was used since the page was opened (section 3). For now that is SpawnGen.
-- **Lore:** ten queued runs that need more than fits: is all of it protected and the rest streamed, or only the running run and the next one? The app decides that itself.
-- **TJ:** who may delete models on another device: A or B (section 7, point 4).
 
 ## Answers
 
@@ -126,9 +126,9 @@ Where the size is known before the first byte, the question comes then and not a
 
 - A download goes to the device that the user chose. It ends with "no room on <device>" and does not turn up on another one.
 
-## Order, once agreed
+## Order
 
-1. ML: the setting, "no room" with its list, the permission in the next request, groups of files, the report of what went. Default as today.
+1. ML: `FileModelStore` too, with last use and groups ("ask" and "never remove" only); the setting, "no room" with its list, the permission in the next request, groups of files, the report of what went. Default as today.
 2. SpawnDev.AI: groups by model, "no room" with its list as the end of a pull, a load and an update, and the permission as a field of the next one.
 3. BrainSpawn: the question, the setting. SpawnGen and the demos: the quiet line.
 4. Hive: the same through the hive, the setting for who may delete, the sign in the advert.
