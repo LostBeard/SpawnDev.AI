@@ -172,9 +172,12 @@ public sealed class AiChatEngine : IAiChatService
             clock.Restart();
             await using var lease = await _registry.AcquireAsync(model, stop.Token).ConfigureAwait(false);
             double share = ShareOfExperts(lease.Model);
-            if (share < PopularExpertsFrom) PerfLog?.Invoke($"[AiChatEngine] {share:P0} of the experts have room on the device: the ones that most texts use are not brought, from {PopularExpertsFrom:P0} on they are");
-            else if (await lease.Model.Generator.BringPopularExpertsAsync(stop.Token).ConfigureAwait(false) is > 0 and var brought)
-                PerfLog?.Invoke($"[AiChatEngine] brought the {brought:N0} experts that most texts use in {clock.Elapsed.TotalSeconds:F1}s, {share:P0} of all have room on the device");
+            if (share < 1 && share < PopularExpertsFrom) PerfLog?.Invoke($"[AiChatEngine] {share:P0} of the experts have room on the device: the ones that most texts use are not brought, from {PopularExpertsFrom:P0} on they are");
+            else
+            {
+                int brought = await lease.Model.Generator.BringPopularExpertsAsync(stop.Token).ConfigureAwait(false);
+                if (share < 1) PerfLog?.Invoke($"[AiChatEngine] brought the {brought:N0} experts that most texts use in {clock.Elapsed.TotalSeconds:F1}s, {share:P0} of all have room on the device");
+            }
             return !stop.IsCancellationRequested;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { PerfLog?.Invoke($"[AiChatEngine] a message came while {model} was made ready, and goes first"); return false; }
@@ -188,11 +191,12 @@ public sealed class AiChatEngine : IAiChatService
     public double PopularExpertsFrom { get; set; } = 0.45;
 
     // 1 for a model whose experts are all there, and for one without experts (there is nothing to bring then)
-    private static double ShareOfExperts(LoadedModel model)
+    internal static double ShareOfExperts(LoadedModel model)
     {
         if (model.Generator.ExpertMemoryBytes is not long there) return 1;
-        long all = SpawnDev.ILGPU.ML.ModelNeeds.Of(model.Gguf, 0, model.ContextLength).ExpertBytes;
-        return all > 0 ? (double)there / all : 1;
+        // From the header alone: ModelNeeds would need the size of the file, and builds the graph with a stream in place of the one that this loaded model reads its experts from
+        long all = model.Gguf.Tensors.Where(t => t.Name.EndsWith("_exps.weight", StringComparison.Ordinal) && t.Type is not (GGMLType.F32 or GGMLType.F16 or GGMLType.BF16)).Sum(t => GGMLTypes.TypeSize(t.Type, model.Gguf.GetTensorElementCount(t)));
+        return all > 0 ? Math.Min(1, (double)there / all) : 1;
     }
 
     // A message goes before making ready: it does the same work, for an answer that somebody waits for.

@@ -122,7 +122,7 @@ if (args.Length > 0 && args[0] == "speech-merged-test")
 
 if (args.Length > 0 && args[0] == "warm-test")
 {
-    Environment.ExitCode = await WarmChecks.RunAsync(args);
+    Environment.ExitCode = args.ElementAtOrDefault(1) == "experts" ? await WarmChecks.RunExpertsAsync(args) : await WarmChecks.RunAsync(args);
     return;
 }
 

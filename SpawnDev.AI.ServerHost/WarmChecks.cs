@@ -109,6 +109,38 @@ internal static class WarmChecks
         return failures;
     }
 
+    /// <summary>
+    /// `warm-test experts [cuda|opencl] [folder]`: a mixture of experts with room for only a part of them. Making it ready ended in an exception there (Lore and Worf, 2026-12-29), and no model of the other checks has experts.
+    /// </summary>
+    public static async Task<int> RunExpertsAsync(string[] args)
+    {
+        int failures = 0;
+        void Check(bool ok, string what) { Console.WriteLine($"TEST: {what}|{(ok ? "PASS" : "FAIL")}"); if (!ok) failures++; }
+        using var context = MLContext.Create().ToContext();
+        using var acc = context.Devices.First(d => d.AcceleratorType == (args.ElementAtOrDefault(2) == "opencl" ? AcceleratorType.OpenCL : AcceleratorType.Cuda)).CreateAccelerator(context);
+        var found = LocalModels.FindFolder(args[3]);
+        string name = found[0].Name;
+        long all;
+        await using (var file = File.OpenRead(found[0].Path)) all = ModelNeeds.Of(await SpawnDev.ILGPU.ML.GGUF.GGUFParser.ParseHeaderAsync(file), file.Length).ExpertBytes;
+        Check(all > 0, $"{name} has {all >> 20} MB of experts");
+        foreach (var part in new[] { 0.6, 0.3 })
+        {
+            await using var registry = new ModelRegistry(new LocalModelProvider(() => found), acc, 2048) { SettingsFor = _ => new() { ContextLength = 2048, ExpertCacheBytes = (long)(all * part), Pictures = false } };
+            var log = new List<string>();
+            var chat = new AiChatEngine(registry) { PerfLog = line => { lock (log) log.Add(line); Console.WriteLine(line); }, SuppressThinking = true };
+            string wrong = "";
+            try { await chat.EnsureReadyAsync(name); } catch (Exception ex) { wrong = $"{ex.GetType().Name}: {ex.Message}"; }
+            double share;
+            await using (var lease = await registry.AcquireAsync(name)) share = AiChatEngine.ShareOfExperts(lease.Model);
+            Check(wrong == "" && Math.Abs(share - part) < 0.05, $"made ready with room for {part:P0} of the experts: {share:P1} {wrong}");
+            Check(log.Exists(l => l.Contains(part > 0.45 ? "experts that most texts use in" : "are not brought")), part > 0.45 ? "what most texts use is brought" : "below 45 % it is not");
+            var answer = await chat.ChatAsync(new AiChatRequest { Model = name, Messages = [new("user", "What is the capital of France? Answer with one word.")], Options = new() { MaxOutputTokens = 300, Temperature = 0 } });
+            Check(answer.Text.Contains("Paris"), $"and it answers: {answer.Text.Trim().ReplaceLineEndings(" ")}");
+        }
+        Console.WriteLine($"RESULTS: Failed: {failures}");
+        return failures;
+    }
+
     private sealed class Recorder : IAiServerTransport
     {
         public string Body = "";
