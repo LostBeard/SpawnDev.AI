@@ -126,6 +126,17 @@ Where the size is known before the first byte, the question comes then and not a
 
 - A download goes to the device that the user chose. It ends with "no room on <device>" and does not turn up on another one.
 
+## ML's shapes, settled on 2026-12-29 with Tuvok and Lore
+
+The draft is in ML (`Plans/storage-full-shapes-2026-12-29.md`, not built). What this engine has to do with it:
+
+- Load and pull with one `ModelRequest`: all files of the model, the small ones too, and the part that sees as `Optional`.
+- Names only from `ModelGroups` (`Of`, `OfRepo` for SD-Turbo, the one for Ollama).
+- Models from Ollama are written by `OllamaRegistry`: `AddToGroupAsync`, `MakeRoomAsync` and `NeedAsync` by key.
+- "No room" asks for `MissingBytes` + `OthersNeedBytes`. Before the first byte the page says "up to", as Chrome doesn't tell how much is free.
+- "Remove the longest unused" in BrainSpawn is "ask" too: the app picks and sends the request again, so a model with a star never goes.
+- The desktop folder is shared by all programs that use ML: the question says that a model may be another program's. What is stored today has no last use yet.
+
 ## Order
 
 1. ML: `FileModelStore` too, with last use and groups ("ask" and "never remove" only); the setting, "no room" with its list, the permission in the next request, groups of files, the report of what went. Default as today.
