@@ -66,6 +66,9 @@ public sealed class CombinedModelProvider(params IReadOnlyList<IAiModelProvider>
     public async Task<LoadedModel> LoadAsync(string name, Accelerator accelerator, int maxSeqLen, bool enableWebGPUDecodeCapture, SpawnDev.ILGPU.ML.Training.LoraAdapterSet? lora, ModelSettings? settings, CancellationToken ct = default)
         => await (await NeedAsync(name, ct).ConfigureAwait(false)).LoadAsync(name, accelerator, maxSeqLen, enableWebGPUDecodeCapture, lora, settings, ct).ConfigureAwait(false);
 
+    public async Task<AiModelUpdate?> CheckUpdateAsync(string name, CancellationToken ct = default)
+        => await OfAsync(name, ct).ConfigureAwait(false) is { CanChangeModels: true } p ? await p.CheckUpdateAsync(name, ct).ConfigureAwait(false) : null;    // another program's models are updated there
+
     public bool CanChangeModels => providers.Any(p => p.CanChangeModels);
 
     /// <summary>A model that is here already, whoever has it, is not downloaded again. Otherwise the first provider that downloads is asked, which also says what it does not know.</summary>

@@ -89,6 +89,12 @@ public interface IAiModelProvider
     Task PullAsync(string name, Func<AiPullProgress, Task> report, CancellationToken ct = default)
         => throw new NotSupportedException($"{GetType().Name} does not download models.");
 
+    /// <summary>
+    /// Whether a download of <paramref name="name"/> would bring something else than what is on this device. Asks the place that the download would use, so call it when the user wants to know. Nothing is downloaded.
+    /// Null when the model is not here complete, or this provider cannot tell for any model. Without a connection it throws (<see cref="HttpRequestException"/>, <see cref="TimeoutException"/>).
+    /// </summary>
+    Task<AiModelUpdate?> CheckUpdateAsync(string name, CancellationToken ct = default) => Task.FromResult<AiModelUpdate?>(null);
+
     /// <summary>Remove <paramref name="name"/>, or the part of it that is there, from this device's disk (DELETE /api/delete). False when nothing was there. Unload it first.</summary>
     Task<bool> DeleteAsync(string name, CancellationToken ct = default)
         => throw new NotSupportedException($"{GetType().Name} does not delete models.");
@@ -99,6 +105,40 @@ public interface IAiModelProvider
 /// <param name="SizeBytes">Its size on disk.</param>
 /// <param name="ModifiedUtc">When it was last written, or null when the store does not say.</param>
 public sealed record AiInstalledModel(string? Digest, long SizeBytes, DateTime? ModifiedUtc);
+
+/// <summary>Whether a stored model, or one file of it, is what its publisher offers under that name now.</summary>
+public enum AiUpdateState
+{
+    /// <summary>The same bytes.</summary>
+    Same,
+    /// <summary>Other bytes. What is published last counts as the newer one.</summary>
+    Newer,
+    /// <summary>Nobody can say, for the reason in <see cref="AiModelUpdate.Why"/>.</summary>
+    Unknown,
+}
+
+/// <summary>One file of a model in <see cref="AiModelUpdate"/>.</summary>
+/// <param name="Name">Its name where it is published.</param>
+/// <param name="State">Of this file.</param>
+/// <param name="Bytes">Of the published file, 0 when that is not known.</param>
+/// <param name="PublishedAt">When the published file was last changed, null when the publisher does not say.</param>
+public sealed record AiFileUpdate(string Name, AiUpdateState State, long Bytes, DateTimeOffset? PublishedAt);
+
+/// <summary>Whether there is a newer version of a model that is on this device.</summary>
+/// <param name="Name">The model, by the name that <see cref="IAiModelProvider.ResolveAsync"/> gives.</param>
+/// <param name="Why">For people: why the state is not known. Null otherwise.</param>
+/// <param name="Files">All files of the model that are here.</param>
+public sealed record AiModelUpdate(string Name, string? Why, IReadOnlyList<AiFileUpdate> Files)
+{
+    /// <summary>Newer when one file is; else unknown when one is; else the same.</summary>
+    public AiUpdateState State => Files.Any(f => f.State == AiUpdateState.Newer) ? AiUpdateState.Newer : Files.Any(f => f.State == AiUpdateState.Unknown) ? AiUpdateState.Unknown : AiUpdateState.Same;
+
+    /// <summary>What an update downloads: the newer files.</summary>
+    public long Bytes => Files.Where(f => f.State == AiUpdateState.Newer).Sum(f => f.Bytes);
+
+    /// <summary>The latest date of the newer files.</summary>
+    public DateTimeOffset? PublishedAt => Files.Where(f => f.State == AiUpdateState.Newer).Max(f => f.PublishedAt);
+}
 
 /// <summary>How far a pull is.</summary>
 /// <param name="Digest">"sha256:" + 64 hex digits of the file being fetched, or its name when nobody publishes a hash of it.</param>

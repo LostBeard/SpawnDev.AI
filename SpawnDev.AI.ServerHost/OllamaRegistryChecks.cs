@@ -76,6 +76,24 @@ static class OllamaRegistryChecks
             host.Asked.Clear();
             Check(await PullAsync("toy:1b") == "" && host.Asked.Count == 0, "another pull asks nobody");
 
+            // Whether there is a newer version: the manifest alone says it
+            var same = await provider.CheckUpdateAsync("toy:1b");
+            Check(same is { Name: "toy:1b", State: AiUpdateState.Same, Bytes: 0, Why: null } && await provider.CheckUpdateAsync("ours") == null && await provider.CheckUpdateAsync("toy:9b") == null, $"what is here is what the registry has: {same}");
+            host.Files["library/toy:1b"] = [.. toy, 0];
+            var changed = await provider.CheckUpdateAsync("toy:1b");
+            Check(changed is { State: AiUpdateState.Newer, Bytes: 1_185_377, PublishedAt: null, Files: [{ Name: "toy:1b" }] } && File.ReadAllBytes(Entry("1b")).SequenceEqual(toy), $"the tag means another file now, and what is here stays: {changed}");
+            host.Files["library/toy:1b"] = null;
+            var form = await provider.CheckUpdateAsync("toy:1b");
+            host.Files.Remove("library/toy:1b");
+            var gone = await provider.CheckUpdateAsync("toy:1b");
+            Check(form is { State: AiUpdateState.Unknown, Why: { } w1 } && w1.Contains("another form") && gone is { State: AiUpdateState.Unknown, Bytes: 0, Why: { } w2 } && w2.Contains("does not offer"), $"no file for this engine: {form?.Why} No model at all: {gone?.Why}");
+            host.Files["library/toy:1b"] = toy;
+            host.Down = true;
+            try { await provider.CheckUpdateAsync("toy:1b"); Check(false, "no connection is no answer"); } catch (HttpRequestException) { Check(true, "no connection is no answer"); }
+            host.Down = false;
+            Check(!host.Asked.Any(a => a.Contains("/blobs")), $"none of that downloads anything: {string.Join(", ", host.Asked)}");
+            host.Asked.Clear();
+
             // It answers, also when the registry cannot be reached
             using (var context = MLContext.Create().ToContext())
             using (var accelerator = MLContext.CreateCpuAccelerator(context))

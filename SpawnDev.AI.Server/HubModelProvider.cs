@@ -396,6 +396,22 @@ public sealed class HubModelProvider : IAiModelProvider
         }
     }
 
+    /// <inheritdoc />
+    /// <remarks>So far for the models from Ollama's registry: each has its sha256 recorded with the download. Null for the others.</remarks>
+    public async Task<AiModelUpdate?> CheckUpdateAsync(string name, CancellationToken ct = default)
+    {
+        if (Find(name) is not { IsOllama: true } opt || Ollama == null || await InstalledAsync(name, ct).ConfigureAwait(false) is not { } here) return null;
+        var tag = $"{opt.OllamaModel}:{opt.OllamaTag}";
+        AiModelUpdate Unknown(string why) => new(opt.Name, why, [new(tag, AiUpdateState.Unknown, 0, null)]);
+        if (here.Digest is not { } sha) return Unknown("It was not recorded which version was downloaded.");
+        OllamaFile? now;
+        try { now = await Ollama.FindAsync(tag, ct).ConfigureAwait(false); }
+        catch (InvalidDataException) { return Unknown("Ollama offers this model in another form now, which this engine cannot read."); }
+        if (now == null) return Unknown("Ollama does not offer this model any more.");
+        // The manifest has no date of the file
+        return new(opt.Name, null, [new(tag, now.Digest == "sha256:" + sha ? AiUpdateState.Same : AiUpdateState.Newer, now.SizeBytes, null)]);
+    }
+
     private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Repo, string File), bool> _noVision = [];     // looked for on Hugging Face, and there is none
 
     /// <summary>
