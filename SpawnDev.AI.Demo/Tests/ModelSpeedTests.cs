@@ -3,6 +3,7 @@ using SpawnDev.AI.Server;
 using SpawnDev.ILGPU.ML.Hub;
 using SpawnDev.ILGPU.ML.Pipelines;
 using SpawnDev.SpawnJS;
+using SpawnDev.SpawnJS.JSObjects;
 
 namespace SpawnDev.AI.Demo.Tests;
 
@@ -10,7 +11,7 @@ namespace SpawnDev.AI.Demo.Tests;
 /// One line of the table that says whether the engines are fast enough (SpawnDev.ILGPU.ML, Plans/fast-enough-2026-12-29.md), for a model that the address names, in a browser.
 /// </summary>
 /// <remarks>
-/// <para><c>speed=owner/repo/file.gguf</c>, and optional <c>read=256,4000</c> (tokens of the prompts), <c>write=128</c>, <c>context=32768</c>, <c>rounds=3</c>, <c>drafts=0</c>. Without <c>speed</c> there is nothing to measure and
+/// <para><c>speed=owner/repo/file.gguf</c>, and optional <c>read=256,4000</c> (tokens of the prompts), <c>write=128</c>, <c>context=32768</c>, <c>rounds=3</c>, <c>drafts=0</c>, <c>packed=0</c> (rows of Q4_K without 16-bit inputs), <c>ahead=0</c> (wait for each token before the next step is queued). Without <c>speed</c> there is nothing to measure and
 /// the test is skipped.</para>
 /// <para>Every prompt begins with another number: a prompt that begins like the last one is not read again, and its reading speed would be a fairy tale.</para>
 /// <para>With <c>TestRunner --probe tools/browser-probes/token_times.js</c> it also prints where a written token's time goes, kernel by kernel, and the same for the reading of each prompt.</para>
@@ -42,6 +43,9 @@ public sealed class ModelSpeedTests
         int Number(string key, int otherwise) => AiTestSuiteRunner.QueryValue(key) is { } v ? int.Parse(v) : otherwise;
         int write = Number("write", 128), context = Number("context", 32768), rounds = Number("rounds", 3);
         var lengths = (AiTestSuiteRunner.QueryValue("read") ?? "256,4000").Split(',').Select(int.Parse).ToArray();
+
+        // Which kernel the rows of a written token get is chosen when they first run: before the model loads.
+        if (AiTestSuiteRunner.QueryValue("packed") is { } packed) SpawnDev.ILGPU.ML.Kernels.FusedDequantMatMul.PackedRows = packed is "1" or "true";
 
         var options = new AiWorkerServerOptions
         {
@@ -90,12 +94,16 @@ public sealed class ModelSpeedTests
 
         // The warm-up: the download, the kernels, the recording. Two lengths say how many tokens a word has and how many the rest of the prompt.
         int number = 100;
-        bool probed = SpawnJSRuntime.Instance!.Get<string?>("ilgpuTokenTimesText.name") is not null;
         var load = System.Diagnostics.Stopwatch.StartNew();
         var a = await Ask(User(Text(40, number++)));
         Console.WriteLine($"[ModelSpeedTests] {speed}: first answer {load.Elapsed.TotalSeconds:F1} s after the start");
         var b = await Ask(User(Text(140, number++)));
-        if (probed) { await using var lease = await server.Inside!.Value.Models.AcquireAsync(Model); generator = lease.Model.Generator; }      // stays where it is: this server has one model
+        // The page has the probe from the first recorded step on, when ILGPU loads the script that it is appended to.
+        bool probed;
+        using (var probe = SpawnJSRuntime.Instance!.Get<Function?>("ilgpuTokenTimesText")) probed = probe is not null;
+        bool ahead = AiTestSuiteRunner.QueryValue("ahead") is not ("0" or "false");
+        await using (var lease = await server.Inside!.Value.Models.AcquireAsync(Model)) generator = lease.Model.Generator;      // stays where it is: this server has one model
+        generator.StepsAhead = ahead;
         double each = (b.Prompt - a.Prompt) / 100.0, rest = a.Prompt - 40 * each;
         if (each <= 0) throw new Exception($"140 words are {b.Prompt} tokens and 40 are {a.Prompt}");
 

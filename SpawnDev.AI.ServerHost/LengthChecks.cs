@@ -70,11 +70,12 @@ internal static class LengthChecks
         foreach (bool chosen in new[] { true, false })
         {
             var provider = new Watched(ollama);
-            await using var registry = new ModelRegistry(provider, acc, First) { GrowsWithTheChat = chosen, SettingsFor = chosen ? _ => new ModelSettings { ContextLength = First } : null };
+            int asked = 0;      // every measurement drops the idle models, this one too
+            await using var registry = new ModelRegistry(provider, acc, First) { GrowsWithTheChat = chosen, BeforeLoad = (_, _, _) => { asked++; return Task.CompletedTask; }, SettingsFor = chosen ? _ => new ModelSettings { ContextLength = First } : null };
             string what = chosen ? "a length the user chose" : "a host without growth";
             Check(await registry.LengthAsync(model) == new ChatLength(!chosen, First, First, false), $"{what}: {await registry.LengthAsync(model)}");
             try { await new AiChatEngine(registry).ChatAsync(Chat(2500)); Check(false, $"{what} stays, and the chat is refused"); }
-            catch (AiPromptTooLongException) { Check(provider.Loads.SequenceEqual([First]), $"{what} stays, and the chat is refused: {string.Join(", ", provider.Loads)}"); }
+            catch (AiPromptTooLongException) { Check(provider.Loads.SequenceEqual([First]) && asked == 1, $"{what} stays, and the chat is refused: {string.Join(", ", provider.Loads)}, measured {asked} times"); }
         }
 
         // ── Room for a part of it only ──
