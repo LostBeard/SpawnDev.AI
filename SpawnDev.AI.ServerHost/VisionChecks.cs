@@ -83,13 +83,24 @@ static class VisionChecks
         var run = registry.RunInfo(name);
         Check(run is { Pictures: true, NoPicturesBecause: null } && (await registry.Provider.ShowAsync(name))!.Capabilities.Contains("vision"), $"the model says that it sees, engine {run?.Engine}");
 
-        // The part that sees is loaded with the first picture, not before.
-        long without = accelerator.AllocatedDeviceBytes, eye = new FileInfo(found[0].VisionFiles[0]).Length;
+        // The part that sees is loaded with the first picture, not before. Its file can hold one that hears, too (Gemma 4: 583 of 941 MB), which is not loaded.
+        static async Task<long> SeeingBytes(string path)
+        {
+            await using var file = File.OpenRead(path);
+            var header = await SpawnDev.ILGPU.ML.GGUF.GGUFParser.ParseHeaderAsync(file);
+            var parts = header.Tensors.OrderBy(t => t.DataOffset).ToArray();   // each one ends where the next one begins
+            long all = file.Length - header.GetTensorDataOffset(parts[0]), sum = 0;
+            for (int i = 0; i < parts.Length; i++)
+                if (!parts[i].Name.StartsWith("a.") && !parts[i].Name.StartsWith("mm.a."))
+                    sum += (i + 1 < parts.Length ? (long)parts[i + 1].DataOffset : (long)parts[0].DataOffset + all) - (long)parts[i].DataOffset;
+            return sum;
+        }
+        long without = accelerator.AllocatedDeviceBytes, eye = await SeeingBytes(found[0].VisionFiles[0]);
         foreach (var (picture, colour) in new[] { (red, "red"), (blue, "blue"), (green, "green") })
         {
             var answer = await Say(Show(picture, Which));
             Check(Is(answer, colour) && Seen().Contains("1 of them new"), $"a {colour} circle: {answer} ({Seen()})");
-            if (picture == red) Check(accelerator.AllocatedDeviceBytes - without > eye / 2, $"the first picture brought the part that sees: {(accelerator.AllocatedDeviceBytes - without) >> 20} MB more on the device, its file has {eye >> 20}");
+            if (picture == red) Check(accelerator.AllocatedDeviceBytes - without >= eye, $"the first picture brought the part that sees: {(accelerator.AllocatedDeviceBytes - without) >> 20} MB more on the device, its tensors have {eye >> 20}");
         }
 
         // An answer is stopped while a question with a picture waits for its turn (Worf's chat, 2026-12-29), and then the question itself is stopped while it waits
