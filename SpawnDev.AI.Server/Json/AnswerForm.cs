@@ -12,7 +12,7 @@ namespace SpawnDev.AI.Server.Json;
 /// <param name="inAnswer">Gets each new piece of text outside of the form and says whether the reply is in its answer after it. Null: the answer begins at once.</param>
 /// <param name="answering">Whether the reply begins in its answer.</param>
 /// <param name="leaves">Which of the marks may take the reply out of its answer, when <paramref name="marks"/> allows it at all. Null: each.</param>
-/// <param name="needed">Whether there has to be an answer when the reply was elsewhere before: no tools were offered, whose call would be all of it.</param>
+/// <param name="needed">Whether the reply cannot end without an answer, in its reasoning or behind it: no tools were offered, whose call would be all of it.</param>
 internal sealed class AnswerForm(TextWalker walker, TextVocabulary vocabulary, IReadOnlyCollection<int> ends, Func<int, bool> isMark, bool marks,
     Func<int, bool>? inAnswer = null, bool answering = true, Func<int, bool>? leaves = null, bool needed = false)
 {
@@ -61,7 +61,7 @@ internal sealed class AnswerForm(TextWalker walker, TextVocabulary vocabulary, I
     private bool Allows(int token)
     {
         // An answer that never came is an answer too when the reply went elsewhere: a call of a tool, or reasoning that ends with the reply
-        if (_ends.Contains(token)) return !_answering || (_begun ? _place.CanEnd : _left && !needed || _place.CanEnd);
+        if (_ends.Contains(token)) return !_answering ? !needed : _begun ? _place.CanEnd : _left && !needed || _place.CanEnd;
         // no text: it brings the reply no further, and a model could write such tokens for ever
         var bytes = vocabulary.BytesOf(token);
         if (bytes.Length == 0) return false;

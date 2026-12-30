@@ -218,8 +218,8 @@ static class JsonFormChecks
             var noTools = new AnswerForm(new TextWalker(rule), small, [Id("<end>")], id => id < 4, true, Reads, leaves: id => id != Id("<call>"));
             var idle = new AnswerForm(new TextWalker(rule), small, [Id("<end>")], id => id < 4, true, Reads); idle.Add(Id("</think>"));
             Check(!idle.Fits(Id("<end>")) && idle.Fits(Id("{")), "a mark that leads nowhere is no answer");
-            var thought = new AnswerForm(new TextWalker(rule), small, [Id("<end>")], id => id < 4, true, Reads, needed: true); thought.Add(Id("<think>")); thought.Add(Id("well")); thought.Add(Id("</think>"));
-            Check(!thought.Fits(Id("<end>")) && thought.Fits(Id("{")), "without tools an answer has to follow the reasoning");
+            var thought = new AnswerForm(new TextWalker(rule), small, [Id("<end>")], id => id < 4, true, Reads, needed: true); thought.Add(Id("<think>")); thought.Add(Id("well")); bool ends = thought.Fits(Id("<end>")); thought.Add(Id("</think>"));
+            Check(!ends && !thought.Fits(Id("<end>")) && thought.Fits(Id("{")), "without tools an answer has to follow the reasoning");
             Check(!noTools.Fits(Id("<call>")) && noTools.Fits(Id("<think>")) && noTools.Fits(Id("{")), "without tools a reply can think, and not call one");
             var none = Form(false); none.Add(Id("{")); none.Add(Id("\"a\"")); none.Add(Id(":"));
             bool threw = false; try { new AnswerForm(new TextWalker(rule), new TextVocabulary(2, _ => "x"u8.ToArray()), [], _ => false, false).LeaveOut(new float[2]); } catch (InvalidOperationException) { threw = true; }

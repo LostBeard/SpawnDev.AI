@@ -99,7 +99,7 @@ internal static class FormatChecks
             string person = Questions[0].Schema;
             var goesOn = await Ask(Questions[0].Ask, Greedy(300, person), goesOnWith: "{\"name\": \"Ada");
             Check(Wrong("{\"name\": \"Ada" + goesOn.Answer.Text, person) == null && goesOn.Streamed == goesOn.Answer.Text, $"{name}: goes on inside of a string: {{\"name\": \"Ada|{Short(goesOn.Answer.Text)}");
-            bool refused = false; try { await Ask("Hello", Greedy(20, person), goesOnWith: "Hello, "); } catch (ArgumentException) { refused = true; }
+            bool refused = false; try { await Ask("Hello", Greedy(20, person), goesOnWith: "Hello, "); } catch (NotSupportedException) { refused = true; }
             Check(refused, $"{name}: a text that is not in the form cannot go on");
 
             var stop = Greedy(300, person); stop.Stops = ["\"born\""];

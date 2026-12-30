@@ -1069,7 +1069,7 @@ public sealed partial class AiChatEngine : IAiChatService
             return !OfCalls.Any(part => mark.Contains(part, StringComparison.OrdinalIgnoreCase));
         }
         var form = new Json.AnswerForm(new Json.TextWalker(rule), lm.Vocabulary, [.. stopIds ?? [], lm.Tokenizer.EosId], lm.Tokenizer.IsReplyMark, marks: true, InAnswer, reader.InAnswer, Leaves, needed: !tools);
-        if (resumedText != null && !form.Resume(resumedText)) throw new ArgumentException("the text to go on with is not in the form that was asked for");
+        if (resumedText != null && !form.Resume(resumedText)) throw new NotSupportedException("the text to go on with is not in the form that was asked for");
         return form;
     }
 
