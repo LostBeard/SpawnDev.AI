@@ -721,6 +721,7 @@ public sealed partial class AiChatEngine : IAiChatService
 
         // ⚠️ A model that reasons about calling a tool writes the call inside its reasoning ("maybe I should <tool_call>…"). The reader leaves it there: executing it would run a call the model was only considering.
         if (onDelta == null) await (formed != null ? formed.PushAsync(res.Text) : replying.PushAsync(res.Text)).ConfigureAwait(false);
+        if (formed != null) await formed.FinishAsync().ConfigureAwait(false);
         var reply = await replying.FinishAsync().ConfigureAwait(false);
         if (formed is { Begun: true }) reply = reply with { Answer = formed.Answer, StillReasoning = false };
         var calls = reply.Calls.Select(c => new AiToolCall(c.Name, c.ArgumentsJson)).ToList();
@@ -1040,6 +1041,9 @@ public sealed partial class AiChatEngine : IAiChatService
         return any;
     }
 
+    // What the names of the marks have in them that belong to a call (ChatReplyReader.Shown)
+    private static readonly string[] OfCalls = ["tool", "call", "arg", "python", "DSML", "invoke", "function"];
+
     /// <summary>The form that the answer of one pass is held to (<see cref="AiGenerationOptions.Format"/>).</summary>
     private static Json.AnswerForm FormOf(LoadedModel lm, string format, int[] promptIds, IReadOnlyCollection<int>? stopIds, IReadOnlyList<string>? toolsJson, string? resumedText)
     {
@@ -1054,8 +1058,15 @@ public sealed partial class AiChatEngine : IAiChatService
             reader.Push(new string(chars, 0, decoder.GetChars(bytes, chars, false)));
             return reader.InAnswer;
         }
-        // Marks may open a reasoning or a call before the answer. A model that was told not to think got its closed reasoning with the prompt.
-        var form = new Json.AnswerForm(new Json.TextWalker(rule), lm.Vocabulary, [.. stopIds ?? [], lm.Tokenizer.EosId], lm.Tokenizer.IsReplyMark, marks: true, InAnswer, reader.InAnswer);
+        // Marks may open a reasoning before the answer, and a call of a tool if there are any: Llama 3.2 drew <|python_tag|> without one, and all behind it was free text.
+        // A model that was told not to think got its closed reasoning with the prompt.
+        bool Leaves(int token)
+        {
+            if (toolsJson is { Count: > 0 }) return true;
+            var mark = System.Text.Encoding.UTF8.GetString(lm.Tokenizer.TokenToBytes(token));
+            return !OfCalls.Any(part => mark.Contains(part, StringComparison.OrdinalIgnoreCase));
+        }
+        var form = new Json.AnswerForm(new Json.TextWalker(rule), lm.Vocabulary, [.. stopIds ?? [], lm.Tokenizer.EosId], lm.Tokenizer.IsReplyMark, marks: true, InAnswer, reader.InAnswer, Leaves);
         if (resumedText != null && !form.Resume(resumedText)) throw new ArgumentException("the text to go on with is not in the form that was asked for");
         return form;
     }

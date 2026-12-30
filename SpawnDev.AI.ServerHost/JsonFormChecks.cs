@@ -44,7 +44,7 @@ static class JsonFormChecks
         new("a code", """{"type":"string","pattern":"^[A-Z]{2}-\\d{3,4}(x|yy)?$"}""", ["\"AB-123\"", "\"AB-1234yy\""], ["\"AB-12\"", "\"ab-123\"", "\"AB-123xx\"", "\"AB-123 \""]),
         new("a pattern somewhere", """{"type":"string","pattern":"a[^b\"\\s]+c|^\u00e4{2,}|\\\\$"}""", ["\"xxaddcxx\"", "\"ääh\"", "\"ab\\\\\"", "\"a€c\""], ["\"abc\"", "\"ä\"", "\"a\\\"c\"", "\"\""]),
         new("letters of some languages", """{"type":"string","pattern":"^[à-ÿЀ-ӿ一-龥😀-😎]+$"}""", ["\"éжш漢😃\""], ["\"a\"", "\"😐\"", "\"߿\""]),
-        new("a date", """{"type":"string","format":"date"}""", ["\"2026-12-31\"", "\"2026-02-28\""], ["\"2026-13-01\"", "\"2026-02-30\"", "\"2026-04-31\"", "\"26-01-01\""]),
+        new("a date", """{"type":"string","format":"date"}""", ["\"2026-12-31\"", "\"2026-02-28\"", "\"1815-12-10\""], ["\"2026-13-01\"", "\"2026-02-30\"", "\"2026-04-31\"", "\"26-01-01\""]),
         new("a moment", """{"type":"string","format":"date-time"}""", ["\"2026-12-30T23:59:59Z\"", "\"2026-12-30T08:00:00.25+01:00\""], ["\"2026-12-30\"", "\"2026-12-30T24:00:00Z\"", "\"2026-12-30 08:00:00Z\""]),
         new("addresses", """{"type":"array","items":{"anyOf":[{"type":"string","format":"email"},{"type":"string","format":"ipv4"},{"type":"string","format":"ipv6"},{"type":"string","format":"uuid"}]}}""",
             ["""["a.b+c@example.co.uk","127.0.0.1","255.249.199.9","::1","fe80::1:2","1:2:3:4:5:6:7:8","123e4567-e89b-12d3-a456-426614174000"]"""], ["""["a@b"]""", """["256.1.1.1"]""", """["1.2.3"]""", """[".a@b.com"]""", """["1:2:3"]"""]),
@@ -188,7 +188,7 @@ static class JsonFormChecks
                                 if (now.Length > text.Length) { formed.PushAsync(now[text.Length..]).Wait(); text = now; }
                             }
                             runs++;
-                            if (answer != Json || formed.Answer != Json || before.TrimEnd() != ahead.TrimEnd() || !form.Complete) fault ??= $"cut every {cut}: before '{before}', answer '{answer}'";
+                            if (answer != Json || formed.Answer != Json || before != ahead.TrimEnd() || !form.Complete) fault ??= $"cut every {cut}: before '{before}', answer '{answer}'";
                         }
                 Check(fault == null, $"{runs} replies: the answer is all of the form, with the marks in its strings{(fault != null ? ": " + fault : "")}");
 
@@ -198,7 +198,12 @@ static class JsonFormChecks
                 var shorter = new FormedReply(spaced, s => { first += s; return Task.CompletedTask; }, s => { got += s; return Task.CompletedTask; });
                 foreach (char c in "\n {\"say\":\"\"}") spaced.Add(c);
                 foreach (char c in " {\"say\":\"\"}") shorter.PushAsync(c.ToString()).Wait();      // the first character is gone
-                Check(got == "{\"say\":\"\"}" && first == " ", $"a space that the decoder drops takes nothing from the answer: {got}");
+                Check(got == "{\"say\":\"\"}" && first == "", $"a space that the decoder drops takes nothing from the answer: {got}");
+
+                // no answer: a call of a tool, and all of the text arrives
+                first = ""; var other = new FormedReply(new AnswerForm(new TextWalker(new JsonRules(chat).Rule), vocabularyOfTokens, [], _ => false, true, _ => false, false), s => { first += s; return Task.CompletedTask; }, null);
+                foreach (char c in " a \n b \n") other.PushAsync(c.ToString()).Wait(); other.FinishAsync().Wait();
+                Check(first == " a \n b \n" && !other.Begun, "a reply without an answer arrives whole");
 
                 // an answer that goes on
                 var on = new AnswerForm(new TextWalker(new JsonRules(chat).Rule), vocabularyOfTokens, [], _ => false, true);
@@ -210,6 +215,8 @@ static class JsonFormChecks
             }
             var calls = Form(true); foreach (var w in new[] { "<call>", "well", "</call>" }) calls.Add(Id(w));
             Check(calls.Fits(Id("<end>")), "a call of a tool instead of the answer may be all");
+            var noTools = new AnswerForm(new TextWalker(rule), small, [Id("<end>")], id => id < 4, true, Reads, leaves: id => id != Id("<call>"));
+            Check(!noTools.Fits(Id("<call>")) && noTools.Fits(Id("<think>")) && noTools.Fits(Id("{")), "without tools a reply can think, and not call one");
             var none = Form(false); none.Add(Id("{")); none.Add(Id("\"a\"")); none.Add(Id(":"));
             bool threw = false; try { new AnswerForm(new TextWalker(rule), new TextVocabulary(2, _ => "x"u8.ToArray()), [], _ => false, false).LeaveOut(new float[2]); } catch (InvalidOperationException) { threw = true; }
             Check(threw, "a vocabulary without a token that fits is an error, not a choice from nothing");

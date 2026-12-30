@@ -11,8 +11,9 @@ namespace SpawnDev.AI.Server.Json;
 /// <param name="marks">Whether the reply may leave its answer for another part before the text begins: a model that thinks, or that was offered tools.</param>
 /// <param name="inAnswer">Gets each new piece of text outside of the form and says whether the reply is in its answer after it. Null: the answer begins at once.</param>
 /// <param name="answering">Whether the reply begins in its answer.</param>
+/// <param name="leaves">Which of the marks may take the reply out of its answer, when <paramref name="marks"/> allows it at all. Null: each.</param>
 internal sealed class AnswerForm(TextWalker walker, TextVocabulary vocabulary, IReadOnlyCollection<int> ends, Func<int, bool> isMark, bool marks,
-    Func<int, bool>? inAnswer = null, bool answering = true)
+    Func<int, bool>? inAnswer = null, bool answering = true, Func<int, bool>? leaves = null)
 {
     private readonly HashSet<int> _ends = [.. ends];
     private TextWalker.Place _place = walker.Start;
@@ -64,7 +65,7 @@ internal sealed class AnswerForm(TextWalker walker, TextVocabulary vocabulary, I
         var bytes = vocabulary.BytesOf(token);
         if (bytes.Length == 0) return false;
         if (!_answering) return true;
-        if (isMark(token)) return marks && !_begun;
+        if (isMark(token)) return marks && !_begun && leaves?.Invoke(token) != false;
         return walker.After(_place, bytes) != null;
     }
 

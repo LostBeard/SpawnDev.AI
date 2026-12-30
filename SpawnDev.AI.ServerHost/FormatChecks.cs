@@ -15,7 +15,7 @@ internal static class FormatChecks
 {
     private static readonly (string Name, string Ask, string Schema)[] Questions =
     [
-        ("a person", "Ada Lovelace was born on 10 December 1815 in London. She wrote about the Analytical Engine. Give me the facts as JSON.",
+        ("a person", "Ada Lovelace was born on 10 December 1815 in London. She wrote about the Analytical Engine. Give me the facts as JSON, the date as YYYY-MM-DD.",
             """{"type":"object","properties":{"name":{"type":"string"},"born":{"type":"string","format":"date"},"city":{"type":"string"},"alive":{"type":"boolean"}},"required":["name","born","city","alive"]}"""),
         ("a choice", "Is this review good or bad? \"The soup was cold and the waiter was rude.\" Answer as JSON.",
             """{"type":"object","properties":{"mood":{"enum":["good","bad","mixed"]},"stars":{"type":"integer","minimum":1,"maximum":5}},"required":["mood","stars"],"additionalProperties":false}"""),

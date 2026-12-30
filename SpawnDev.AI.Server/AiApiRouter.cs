@@ -1070,7 +1070,8 @@ public sealed partial class AiApiRouter
         string created = GoTime(DateTime.UtcNow);
         var tools = GetTools(req);
         var adapter = ReadChatAdapter(req);
-        bool refuse = GetBool(req, "truncate") == false;   // Ollama's field: an error instead of a shortened conversation
+        bool refuse = GetBool(req, "truncate") == false   // Ollama's field: an error instead of a shortened conversation
+            || options.Format != null && GetBool(req, "resume_final_message") == true;   // the model has to be loaded to know whether the text can go on in the form
         var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req), LongPrompt = refuse ? AiLongPrompt.Refuse : AiLongPrompt.DropOldest, Think = ReadThink(req) };
 
         // Ours: the question is still being typed. The chat before it and its pictures are read, and nothing is answered.

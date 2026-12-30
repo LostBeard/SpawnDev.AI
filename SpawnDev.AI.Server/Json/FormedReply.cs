@@ -5,7 +5,7 @@ namespace SpawnDev.AI.Server.Json;
 /// on as it is: a reader would find the marks that a string of the JSON contains, and split it there.
 /// </summary>
 /// <param name="form">The form. It has to know a token before the text of that token comes here.</param>
-/// <param name="before">Gets the text before the answer.</param>
+/// <param name="before">Gets the text before the answer, without the white space between the two: its reader would keep that until the end, and it would come behind the answer.</param>
 /// <param name="answer">Gets the answer, without white space before it.</param>
 internal sealed class FormedReply(AnswerForm form, Func<string, Task> before, Func<string, Task>? answer)
 {
@@ -31,8 +31,10 @@ internal sealed class FormedReply(AnswerForm form, Func<string, Task> before, Fu
         if (_begins < 0 || _passed < _begins)
         {
             int to = _begins < 0 ? _reply.Length : _begins;
-            if (to > _passed) await before(_reply.ToString(_passed, to - _passed)).ConfigureAwait(false);
-            _passed = to;
+            int said = to;
+            while (said > _passed && char.IsWhiteSpace(_reply[said - 1])) said--;
+            if (said > _passed) await before(_reply.ToString(_passed, said - _passed)).ConfigureAwait(false);
+            _passed = _begins < 0 ? said : to;
         }
         if (_begins < 0 || _passed == _reply.Length) return;
         // An answer that goes on (AnswerForm.Resume) can do that inside of a string, where a space counts
@@ -42,5 +44,13 @@ internal sealed class FormedReply(AnswerForm form, Func<string, Task> before, Fu
         _passed = _reply.Length;
         _answer.Append(more);
         if (answer != null) await answer(more).ConfigureAwait(false);
+    }
+
+    /// <summary>The reply is complete: passes on the white space at the end of one without an answer.</summary>
+    public async Task FinishAsync()
+    {
+        if (_begins >= 0 || _passed == _reply.Length) return;
+        await before(_reply.ToString(_passed, _reply.Length - _passed)).ConfigureAwait(false);
+        _passed = _reply.Length;
     }
 }
