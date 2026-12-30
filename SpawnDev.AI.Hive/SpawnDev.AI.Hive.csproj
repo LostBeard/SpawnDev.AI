@@ -40,12 +40,12 @@
 
 	<ItemGroup>
 		<!-- PackageReference only (never a ProjectReference to the Swarm repo). -->
-		<PackageReference Include="SpawnDev.Swarm" Version="0.3.25" />
+		<PackageReference Include="SpawnDev.Swarm" Version="0.3.26-local.4" />
 		<!-- Pinned to the version Swarm was built against (its nuspec): its handshake needs RTC's verified DTLS fingerprint. -->
-		<PackageReference Include="SpawnDev.RTC" Version="2.5.28" />
+		<PackageReference Include="SpawnDev.RTC" Version="2.5.29-local.10" />
 		<!-- The hive planner, coordinator and router (SpawnDevAiHiveHost implements its IHiveSkillHost; HiveChatRouter's hive mode routes by its
 		     placement). Its nuspec asks for the Swarm above. -->
-		<PackageReference Include="SpawnDev.Hive" Version="0.3.17" />
+		<PackageReference Include="SpawnDev.Hive" Version="0.3.18-local.5" />
 	</ItemGroup>
 
 </Project>
