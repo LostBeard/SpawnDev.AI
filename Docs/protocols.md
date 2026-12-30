@@ -129,6 +129,22 @@ GET `/ai/models/settings?name=...` tells about it, also before the model is load
 
 While the model is loaded again, GET `/ai/progress` has the new length in `forTokens`.
 
+## How a model is loaded
+
+Where the host keeps settings for each model (`AiApiRouter.Settings`), POST `/ai/models/settings` changes them. `name` says which model. Whatever is missing or `null` is automatic, so `{ "name": "..." }` alone takes everything back.
+Nothing is loaded by this: the next request loads the model anew if its settings have changed. A setting that a model doesn't have changes nothing.
+
+| Field | Meaning | Automatic |
+|---|---|---|
+| `contextLength` | Prompt and answer together, in tokens. | the host's length, and see above |
+| `kvPrecision` | What the chat's memory holds: `"F16"`, `"BF16"`, or `"F32"` with twice the memory. | `"F16"` |
+| `expertCacheBytes` | For a mixture of experts: device memory for its experts. | as much as there is room for |
+| `drafts` | Whether the next tokens are guessed first and checked together: by the model itself (Qwen4), or by a small model beside it (Gemma 4). `true`: also on other devices than CUDA, and the small model is fetched if it isn't here. `false`: never. | on CUDA, where there is room |
+| `pictures` | The part of a model that sees. `true`: loaded with the model, and fetched if it isn't here. `false`: never, and pictures are refused. | loaded with the first picture |
+
+GET gives them back as `settings`, and in `running` what a loaded model really runs with (`null`: it isn't loaded): `engine`, `contextLength`, `kvPrecision`, `drafts`, `lastDrafts` (`steps`, `drafted`, `right` of the last answer),
+`expertMemoryBytes`, `expertMisses`, `expertsStayInFile`, `pictures`, `noPicturesBecause`, and `stepRecorded`: whether the work for one token is recorded and only played again for the next, which is faster (`null`: not known).
+
 ## A model that finds no memory
 
 A load for which the device or the computer has not enough memory is a 409 with the code `model_room` (`error.type` for Anthropic), or an error event with it when the stream has begun. Chrome on Windows often gives no such error:
