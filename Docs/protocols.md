@@ -209,3 +209,5 @@ When a request carries no client tools, the engine injects the registered server
 model's tool calls out of the generated text (ChatML `<tool_call>`, bare JSON, and ```` ```json ````
 fences are all handled), executes them server-side, and continues the conversation with the results
 (bounded by `MaxToolRounds`). See [tools.md](tools.md).
+
+`"tool_choice": "none"` (OpenAI) and `{ "type": "none" }` (Anthropic) rule out both kinds, the client's and the server's. Any other `tool_choice` counts as `auto`: no model is forced to call.

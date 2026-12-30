@@ -68,11 +68,11 @@ public sealed partial class AiApiRouter
         ApplySampling(options, GetFloat(req, "temperature"), GetFloat(req, "top_p"), null, null);
         if (FormatError(ReadFormat(req), options) is string formatError) { await OpenAiError(t, formatError, 400); return; }
         if (SamplingError(options) is string samplingError) { await OpenAiError(t, samplingError, 400); return; }
-        var given = GetString(req, "tool_choice") == "none" ? [] : ResponsesFunctions(req);
+        var given = RulesToolsOut(req) ? [] : ResponsesFunctions(req);
         var adapter = ReadChatAdapter(req);
         var request = new AiChatRequest
         {
-            Model = model, Messages = messages, Options = options, ToolsJson = given.Count == 0 ? null : given.Select(tool => ChatTool(tool, "parameters")).ToList(),
+            Model = model, Messages = messages, Options = options, ToolsJson = RulesToolsOut(req) ? [] : given.Count == 0 ? null : given.Select(tool => ChatTool(tool, "parameters")).ToList(),
             Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, LongPrompt = AiLongPrompt.Refuse, Think = ReadThink(req),
         };
         string thoughtId = "rs_" + Guid.NewGuid().ToString("N");

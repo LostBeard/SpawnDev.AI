@@ -400,6 +400,7 @@ public sealed partial class AiChatEngine : IAiChatService
         // in front of a small model just makes it emit malformed calls (or try to "look up" the capital of
         // France) instead of answering. They still ground below; only NON-grounding tools stay model-callable.
         serverTools = request.ToolsJson == null ? Tools?.List() : null;
+        if (request.ToolsJson is { Count: 0 }) return null;     // ruled out: not the server's either
         IReadOnlyList<string>? toolsJson = request.ToolsJson;
         if (serverTools is { Count: > 0 })
         {

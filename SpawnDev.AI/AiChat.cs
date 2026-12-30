@@ -70,7 +70,7 @@ public sealed class AiChatRequest
     public required IReadOnlyList<AiChatMessage> Messages { get; init; }
     public AiGenerationOptions Options { get; init; } = new();
     /// <summary>Tool definitions as raw JSON strings (forwarded verbatim into the chat template's tool
-    /// block; the model answers with &lt;tool_call&gt; markup the server parses back out).</summary>
+    /// block; the model answers with &lt;tool_call&gt; markup the server parses back out). Null: the server's own, if it has some. An empty list: none at all.</summary>
     public IReadOnlyList<string>? ToolsJson { get; init; }
 
     /// <summary>

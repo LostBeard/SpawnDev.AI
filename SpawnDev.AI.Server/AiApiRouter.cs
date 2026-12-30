@@ -1233,7 +1233,7 @@ public sealed partial class AiApiRouter
         string model = GetString(req, "model") ?? "";
         if (IsChoosy && await ServedAsync(model, t.Aborted) == null) { await AnthropicError(t, $"model '{model}' not found", 404); return; }
         var messages = AnthropicMessages(req);
-        int n = await _engine.CountTokensAsync(model, messages, AnthropicTools(req), t.Aborted);
+        int n = await _engine.CountTokensAsync(model, messages, AnthropicTools(req) is { Count: > 0 } tools ? tools : null, t.Aborted);
         await t.WriteJsonAsync(200, new { input_tokens = n });
     }
 
@@ -1347,13 +1347,17 @@ public sealed partial class AiApiRouter
         return null;
     }
 
+    // An empty list when the request rules tools out: "tool_choice": "none" (OpenAI), { "type": "none" } (Anthropic)
     private static List<string>? GetTools(JsonElement req)
     {
+        if (RulesToolsOut(req)) return [];
         if (!req.TryGetProperty("tools", out var tl) || tl.ValueKind != JsonValueKind.Array || tl.GetArrayLength() == 0) return null;
         var list = new List<string>();
         foreach (var tool in tl.EnumerateArray()) list.Add(tool.GetRawText());
         return list;
     }
+
+    private static bool RulesToolsOut(JsonElement req) => (GetString(req, "tool_choice") ?? (req.TryGetProperty("tool_choice", out var choice) && choice.ValueKind == JsonValueKind.Object ? GetString(choice, "type") : null)) == "none";
 
     /// <summary>
     /// The tools of an Anthropic request in the form that the models' templates read: <c>{ name, input_schema }</c> becomes <c>{ type: "function", function: { name, parameters } }</c>. As they came, a template

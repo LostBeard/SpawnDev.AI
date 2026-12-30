@@ -328,6 +328,20 @@ internal static class OllamaClientChecks
             refusal = TooLong(small, e => e.GetProperty("error").GetProperty("message").GetString());
             Check(Regex.IsMatch(refusal, Expected), $"{path}, too long because of the server's own tools, stream: {refusal}");
         }
+        // A client that rules tools out gets none: not the ones it sent along, and not the server's
+        var one = new { type = "object" };
+        foreach (var (path, body) in new (string, object)[]
+        {
+            ("/v1/chat/completions", new { model = Toy, max_tokens = 4, messages = question, tool_choice = "none", tools = new[] { new { type = "function", function = new { name = "look", description = "Looks.", parameters = one } } } }),
+            ("/v1/chat/completions", new { model = Toy, max_tokens = 4, messages = question, tool_choice = "none" }),
+            ("/v1/messages", new { model = Toy, max_tokens = 4, messages = question, tool_choice = new { type = "none" }, tools = new[] { new { name = "look", description = "Looks.", input_schema = one } } }),
+            ("/v1/responses", new { model = Toy, max_output_tokens = 16, input = "Where is the cat?", tool_choice = "none", tools = new[] { new { type = "function", name = "look", description = "Looks.", parameters = one } } }),
+        })
+        {
+            pass = null;
+            var free = await Ask("POST", path, body);
+            Check(free.Status == 200 && pass is { ToolsJson: null } && !pass.RenderedPrompt.Contains("look"), $"{path}, tool_choice none: {free.Status}, tools in the prompt: {string.Join("", pass?.ToolsJson ?? [])}");
+        }
         engine.Tools = null;
 
         var unload = await Ask("POST", "/api/chat", new { model = Toy, messages = Array.Empty<object>(), keep_alive = 0 });
