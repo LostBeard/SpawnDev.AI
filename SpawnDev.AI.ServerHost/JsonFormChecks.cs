@@ -124,6 +124,14 @@ static class JsonFormChecks
             Check(fault == null, $"{name}: the tokens that fit are found{(fault != null ? ": not " + fault : "")}");
         }
 
+        // that search passes over tokens that begin like one that does not fit, so their order has to be that of their bytes: also behind the eighth byte, and with zeros at the end
+        {
+            var alike = new List<byte[]>(tokens); alike.AddRange(["abcdefgh"u8.ToArray(), "abcdefghi"u8.ToArray(), "abcdefgh\0"u8.ToArray(), "abcdefgh\0\0z"u8.ToArray(), "abcdefg"u8.ToArray(), "abcdefg\0"u8.ToArray(), "a\0"u8.ToArray(), "a"u8.ToArray(), "abcdefghz"u8.ToArray(), "abcdefgha"u8.ToArray(), [0], [0, 0], [0xFF, 0xFF]]);
+            var order = new TextVocabulary(alike.Count, id => alike[id]).Order.ToArray();
+            bool rises = true; for (int i = 1; i < order.Length; i++) rises &= alike[order[i - 1]].AsSpan().SequenceCompareTo(alike[order[i]]) <= 0;
+            Check(rises && order.Length == alike.Count(t => t.Length > 0) && order.Distinct().Count() == order.Length, $"{order.Length} tokens in the order of their bytes");
+        }
+
         // a whole answer: reasoning, marks, the end
         {
             string[] words = ["<think>", "</think>", "<call>", "</call>", "<end>", "{", "}", "\"a\"", ":", "1", "\n", "{\"", "well", "", "<unk>"];
