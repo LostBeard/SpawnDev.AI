@@ -10,6 +10,9 @@ Notable changes per release. Stable from 1.1.0.
 - **A mixture of experts gets the memory of its part that sees back when the chat goes on in words,** and loads it again with the next picture. Inkling 2 Mini with room for a third of its experts: 2,292 MB for them instead of 1,686.
 - **In the browser a chat can outgrow the length its model was loaded with.** A model that nobody chose a length for is loaded again with twice the length, or more, up to its own limit and to what the device has room for. Until now the beginning of the chat was forgotten at 4,096 tokens. A length the user chose never changes.
   `ModelRegistry.GrowsWithTheChat`, off for other hosts; [Conversations longer than the context](Docs/protocols.md#conversations-longer-than-the-context).
+- **Gemma 4 writes faster on CUDA with the small model that Google made to draft for it** (`mtp-*.gguf`). A pull brings it, and it is found beside a model that is already here. The answers stay the same.
+  [A small model that drafts for a large one](Docs/engines.md#a-small-model-that-drafts-for-a-large-one). Gated by `draft-test` and `split-model-test`.
+- `SpawnDev.AI.ServerHost tool-count <device> <folder>` counts how the tool calls of each model in a folder go wrong.
 - GET `/ai/models/settings` tells how long a chat can get (`length`) and what the models may hold on the device together (`budget`). `/ai/progress` has `forTokens` while a model is loaded again for a longer chat.
 - **A load that finds no memory says so with a code of its own:** `model_room`, status 409, in all three protocols. `/api/chat` gives `context_length_exceeded` with the length of the chat and the longest that fits.
 - `AiWorkerClient.ChatStreamAsync` throws an `AiRequestException` with that code, and takes `longPrompt: AiLongPrompt.Refuse` for a caller that shortens a chat itself.

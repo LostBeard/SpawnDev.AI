@@ -33,7 +33,7 @@ when the router has that engine: *(tools)* `Tools` (`AiToolRegistry`), *(images)
 | `GET /ai/artifacts/{id}` *(tools)* | SpawnDev | Base64 fetch of a tool's binary output (generated image). |
 | `GET /ai/image-models` *(images)* | SpawnDev | Default + available image models. |
 | `GET /ai/models` *(hub models)* | SpawnDev | The hub catalogue: name, size, description, and how much of each is already cached. |
-| `POST /ai/models` *(hub models, in a browser's worker)* | SpawnDev | Adds a model of Hugging Face: `{ name, repo, file, sizeBytes, description, passes, visionFile, visionBytes }`, the first three are required. `visionFile` is the file of the repository that sees (`mmproj`), for pictures in a chat. |
+| `POST /ai/models` *(hub models, in a browser's worker)* | SpawnDev | Adds a model of Hugging Face: `{ name, repo, file, sizeBytes, description, passes, visionFile, visionBytes, draftFile, draftBytes }`, the first three are required. `visionFile` is the file of the repository that sees (`mmproj`), for pictures in a chat. `draftFile` is the small model that drafts for this one (`mtp-*.gguf`). |
 | `GET /ai/progress` *(progress)* | SpawnDev | A snapshot of model downloads and loads in progress. |
 | `POST /api/transcribe` *(speech)* | SpawnDev | Speech to text. `{ samples, sample_rate }` (mono PCM in [-1, 1]) -> `{ text, model, inference_ms }`. |
 | `POST /api/vad` *(VAD)* | SpawnDev | Where an utterance starts and stops. `{ samples, reset?, flush? }` (16 kHz, continuing the stream) -> `{ speech_active, probability, spans: [{ start, length }], ... }`. Spans are offsets into the caller's own stream, counted from the last `reset`. |

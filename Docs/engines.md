@@ -53,6 +53,14 @@ var answer = await engine.ChatAsync(new AiChatRequest
 - PNG, BMP, TIFF and PNM are read everywhere, and in a browser all that it can show. For JPEG and WebP on a desktop the host sets `PictureDecoder.Other`, for example with SpawnDev.Codecs:
   [PhotoDecoder.cs](../SpawnDev.AI.ServerHost/PhotoDecoder.cs) is all it takes.
 
+### A small model that drafts for a large one
+
+Google has a second, small model for each Gemma 4 (`mtp-*.gguf`). It guesses the next tokens, and the large model checks several guesses in one step. Only its own tokens are taken, so an answer stays the same and comes sooner.
+
+- A pull brings the file, on a desktop. It is also found beside the model, in a folder `MTP` there, or one folder up.
+- `ModelSettings.Drafts` decides: null (the default) uses it on CUDA when the device has room for all of the model beside it, true also elsewhere, false never. `ModelRunInfo.Drafts` tells whether it is in use, and `LastDrafts` how many guesses were right.
+- With a LoRA adapter the model writes without it.
+
 ### LoRA adapters
 
 ```csharp
