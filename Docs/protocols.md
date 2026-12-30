@@ -72,7 +72,8 @@ temperature.
 
 In C#: `AiGenerationOptions.Format`.
 
-- **Say in the prompt what you want.** The model does not see the schema, only its effect. The form is certain, the values are the model's.
+- **Say in the prompt what you want.** The model does not see the schema, only its effect. The form is certain, the values are the model's. Name the notation too: asked for a `date` without a word about `YYYY-MM-DD`, small models began
+  with the day ("10 December 1815"), and the form made `1018-12-01` of it.
 - **An answer that reaches the token limit is cut off** and is no whole JSON: `done_reason` and `finish_reason` are `length`. Give a text a `maxLength`, a list `maxItems`.
 - A model that thinks does that first, freely. When the request has tools, the model can call one instead of answering.
 - Held to: `type`, `properties`, `required`, `additionalProperties`, `items`, `prefixItems`, `minItems`, `maxItems`, `enum`, `const`, `pattern`, `minLength`, `maxLength`, `minimum` and `maximum` of an integer, `anyOf`, `oneOf` (as `anyOf`), `allOf`,
