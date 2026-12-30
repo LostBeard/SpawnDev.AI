@@ -129,7 +129,8 @@ internal static class FormatChecks
     private static async Task SpeedAsync(AiChatEngine engine, ModelRegistry registry, string name)
     {
         var rates = new Dictionary<string, List<double>> { ["free"] = [], ["in a form"] = [] }; var again = new List<int>();
-        for (int round = 0; round < 5; round++)
+        int rounds = int.TryParse(Environment.GetEnvironmentVariable("FORMAT_ROUNDS"), out var asked) ? asked : 5;     // with FORMAT_ROUNDS each answer has its own line
+        for (int round = 0; round < rounds; round++)
             foreach (var how in rates.Keys)
             {
                 var answer = await engine.ChatAsync(new AiChatRequest
@@ -138,7 +139,11 @@ internal static class FormatChecks
                     Options = new() { MaxOutputTokens = 200, Temperature = 0, Strategy = "greedy", Format = how == "free" ? null : """{"type":"object","properties":{"story":{"type":"string","minLength":700}},"required":["story"]}""" },
                 });
                 if (round > 0 && answer.Timings?.EvalMs is > 0 and var ms) rates[how].Add((answer.GeneratedTokens - 1) / (ms / 1000));
-                if (how != "free") await using (var lease = await registry.AcquireAsync(name)) again.Add(lease.Model.Generator.TokensDrawnAgain);
+                await using var lease = await registry.AcquireAsync(name);
+                var writer = lease.Model.Generator;
+                if (how != "free") again.Add(writer.TokensDrawnAgain);
+                if (asked > 0) Console.WriteLine($"ROUND {DateTime.Now:HH:mm:ss.f} {round} {how}: {(answer.GeneratedTokens - 1) / ((answer.Timings?.EvalMs ?? 0) / 1000):F1} tokens/s, {answer.GeneratedTokens} tokens, "
+                    + $"steps ahead {writer.StepsRunAhead}, recorded {writer.DecodeCaptureInfo}, ms of a step {writer.LastDecodeCaptureStepMs}, drawn on the host {writer.DeviceSamplerFallbacks}");
             }
         Console.WriteLine($"BENCH: {name}: " + string.Join("; ", rates.Select(r => $"{r.Key} {r.Value.Order().ElementAt(r.Value.Count / 2):F1} ({r.Value.Min():F1} to {r.Value.Max():F1})")) + $" tokens/s; drawn again {string.Join(", ", again)}");
     }
