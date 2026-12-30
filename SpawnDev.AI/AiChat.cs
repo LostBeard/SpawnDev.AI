@@ -51,6 +51,12 @@ public sealed class AiGenerationOptions
     public bool IgnoreEos { get; set; }
     /// <summary>Extra stop strings (protocol "stop" / "stop_sequences").</summary>
     public string[]? Stops { get; set; }
+    /// <summary>
+    /// The form of the answer: null for any text, <c>"json"</c> for a JSON object, or a JSON schema as text, which the answer then fits. The model is held to it while it
+    /// writes: tokens that do not fit are left out. Its reasoning is free, and so is a call of a tool. Say in the prompt what the JSON is for: the model does not see the schema.
+    /// An answer that reaches <see cref="MaxOutputTokens"/> is cut off and is no whole JSON.
+    /// </summary>
+    public string? Format { get; set; }
 }
 
 /// <summary>A parsed tool call the model emitted. <see cref="ArgumentsJson"/> is the raw JSON argument

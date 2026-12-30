@@ -21,6 +21,7 @@ internal static class AiChatWire
         bool resumeFinalMessage = false, bool? think = null, AiLongPrompt longPrompt = AiLongPrompt.DropOldest, bool ahead = false) => new
     {
         model,
+        format = options.Format is null or "json" ? (object?)options.Format : JsonSerializer.Deserialize<JsonElement>(options.Format),
         truncate = longPrompt == AiLongPrompt.Refuse ? false : (bool?)null,
         think,
         messages = messages.Select(m => new { role = m.Role, content = m.Content, images = m.Pictures?.Select(p => p.File is { } file ? Convert.ToBase64String(file) : p.Id) }),

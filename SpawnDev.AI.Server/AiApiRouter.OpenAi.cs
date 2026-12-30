@@ -61,14 +61,12 @@ public sealed partial class AiApiRouter
         if (Has("previous_response_id") || Has("conversation"))
         { await OpenAiError(t, "this server keeps no conversations: send all of it in 'input'", 400); return; }
         if (GetBool(req, "background") == true) { await OpenAiError(t, "'background' is not supported", 400); return; }
-        if (req.TryGetProperty("text", out var textOptions) && textOptions.ValueKind == JsonValueKind.Object && textOptions.TryGetProperty("format", out var format)
-            && format.ValueKind == JsonValueKind.Object && GetString(format, "type") is { } kind && kind != "text")
-        { await OpenAiError(t, $"text.format '{kind}' is not supported", 400); return; }
 
         var messages = ResponsesMessages(req);
         if (messages.Count == 0) { await OpenAiError(t, "'input' is required", 400); return; }
         var options = new AiGenerationOptions { MaxOutputTokens = GetInt(req, "max_output_tokens") ?? _engine.DefaultOutputTokens };
         ApplySampling(options, GetFloat(req, "temperature"), GetFloat(req, "top_p"), null, null);
+        if (FormatError(ReadFormat(req), options) is string formatError) { await OpenAiError(t, formatError, 400); return; }
         if (SamplingError(options) is string samplingError) { await OpenAiError(t, samplingError, 400); return; }
         var given = GetString(req, "tool_choice") == "none" ? [] : ResponsesFunctions(req);
         var adapter = ReadChatAdapter(req);

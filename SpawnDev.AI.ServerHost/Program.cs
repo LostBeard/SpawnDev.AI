@@ -9,10 +9,24 @@ using SpawnDev.AI.Server;
 
 int port = int.TryParse(Environment.GetEnvironmentVariable("SPAWNDEV_AI_PORT"), out var p) && p > 0 ? p : 11434;
 
+// Diagnostic: keeps the PTX of every CUDA kernel a command uses in this folder (one file each), to look at them or to compare two versions.
+if (Environment.GetEnvironmentVariable("SPAWNDEV_AI_CUDA_KERNELS") is { Length: > 0 } kernelFolder)
+{
+    SpawnDev.ILGPU.CudaKernelStore.Directory = kernelFolder;
+    SpawnDev.ILGPU.CudaKernelStore.Enabled = true;
+}
+
 // Diagnostic: `probe-intent` runs the model-free image-intent detector battery (false pos/neg). No GPU.
 if (args.Length > 0 && args[0] == "probe-intent")
 {
     Environment.ExitCode = ProbeHub.CheckIntent();
+    return;
+}
+
+// Test: `json-test` - answers held to a JSON schema (JsonFormChecks.cs). No model, no GPU.
+if (args.Length > 0 && args[0] == "json-test")
+{
+    Environment.ExitCode = JsonFormChecks.Run();
     return;
 }
 

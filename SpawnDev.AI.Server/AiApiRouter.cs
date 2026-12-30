@@ -991,6 +991,7 @@ public sealed partial class AiApiRouter
         var options = ReadOpenAiOptions(req);
         if (SamplingError(options) is string samplingError) { await OpenAiError(t, samplingError, 400); return; }
         options.Stops = GetStringArray(req, "stop");
+        if (FormatError(ReadFormat(req), options) is string formatError) { await OpenAiError(t, formatError, 400); return; }
         var tools = GetTools(req);
         string id = "chatcmpl-" + Guid.NewGuid().ToString("N")[..24];
         long created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -1065,6 +1066,7 @@ public sealed partial class AiApiRouter
         bool stream = GetBool(req, "stream") ?? true; // Ollama defaults to streaming
         var options = ReadOllamaOptions(req, modelInfo.DefaultOptionsJson);
         if (SamplingError(options) is string samplingError) { await OllamaError(t, samplingError, 400); return; }
+        if (FormatError(ReadFormat(req), options) is string formatError) { await OllamaError(t, formatError, 400); return; }
         string created = GoTime(DateTime.UtcNow);
         var tools = GetTools(req);
         var adapter = ReadChatAdapter(req);
@@ -1133,6 +1135,46 @@ public sealed partial class AiApiRouter
         return Level(GetString(req, "reasoning_effort") ?? (req.TryGetProperty("reasoning", out var r) && r.ValueKind == JsonValueKind.Object ? GetString(r, "effort") : null));
     }
 
+    /// <summary>
+    /// The form of the answer that a request asks for: Ollama's <c>format</c> ("json" or a schema), OpenAI's <c>response_format</c> and, in /v1/responses, <c>text.format</c>
+    /// (<c>json_object</c>, <c>json_schema</c>), Anthropic's <c>output_config.format</c>. Undefined when the request does not say.
+    /// </summary>
+    private static JsonElement ReadFormat(JsonElement req)
+    {
+        static JsonElement In(JsonElement of, string name) => of.ValueKind == JsonValueKind.Object && of.TryGetProperty(name, out var value) ? value : default;
+        foreach (var given in new[] { In(req, "format"), In(req, "response_format"), In(In(req, "text"), "format"), In(In(req, "output_config"), "format"), In(req, "output_format") })
+            if (given.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null)) return given;
+        return default;
+    }
+
+    /// <summary>Null when the form can be held to (<see cref="AiGenerationOptions.Format"/>), else what is wrong with it.</summary>
+    private static string? FormatError(JsonElement given, AiGenerationOptions options)
+    {
+        if (given.ValueKind == JsonValueKind.Undefined) return null;
+        if (given.ValueKind == JsonValueKind.String)
+        {
+            if (given.GetString() is "" or "text") return null;
+            if (given.GetString() != "json") return $"format '{given.GetString()}' is not supported: \"json\" or a JSON schema";
+            options.Format = "json";
+            return null;
+        }
+        var schema = given;
+        if (given.ValueKind == JsonValueKind.Object && given.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String)
+            switch (type.GetString())
+            {
+                case "text": return null;
+                case "json_object": options.Format = "json"; return null;
+                case "json_schema":
+                    if (given.TryGetProperty("json_schema", out var named)) schema = named;     // /v1/chat/completions has one more level
+                    if (schema.ValueKind != JsonValueKind.Object || !schema.TryGetProperty("schema", out schema)) return "the format 'json_schema' has no 'schema'";
+                    break;
+            }
+        try { _ = new Json.JsonRules(schema); }
+        catch (Json.JsonSchemaException e) { return e.Message; }
+        options.Format = schema.GetRawText();
+        return null;
+    }
+
     private async Task ApiGenerate(JsonElement req, IAiServerTransport t)
     {
         string model = GetString(req, "model") ?? "";
@@ -1144,6 +1186,7 @@ public sealed partial class AiApiRouter
         bool stream = GetBool(req, "stream") ?? true;
         var options = ReadOllamaOptions(req, modelInfo.DefaultOptionsJson);
         if (SamplingError(options) is string samplingError) { await OllamaError(t, samplingError, 400); return; }
+        if (FormatError(ReadFormat(req), options) is string formatError) { await OllamaError(t, formatError, 400); return; }
         string created = GoTime(DateTime.UtcNow);
         var adapter = ReadChatAdapter(req);
         var request = new AiChatRequest
@@ -1202,6 +1245,7 @@ public sealed partial class AiApiRouter
         bool stream = GetBool(req, "stream") ?? false;
         var options = ReadAnthropicOptions(req);
         options.Stops = GetStringArray(req, "stop_sequences");
+        if (FormatError(ReadFormat(req), options) is string formatError) { await AnthropicError(t, formatError, 400); return; }
         var tools = AnthropicTools(req);
         string id = "msg_" + Guid.NewGuid().ToString("N")[..24];
         var adapter = ReadChatAdapter(req);
