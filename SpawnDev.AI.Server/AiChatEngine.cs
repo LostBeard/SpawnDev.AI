@@ -1060,13 +1060,15 @@ public sealed partial class AiChatEngine : IAiChatService
         }
         // Marks may open a reasoning before the answer, and a call of a tool if there are any: Llama 3.2 drew <|python_tag|> without one, and all behind it was free text.
         // A model that was told not to think got its closed reasoning with the prompt.
+        bool tools = toolsJson is { Count: > 0 };
         bool Leaves(int token)
         {
-            if (toolsJson is { Count: > 0 }) return true;
             var mark = System.Text.Encoding.UTF8.GetString(lm.Tokenizer.TokenToBytes(token));
+            if (mark == "<|\"|>") return false;     // the quotation mark in a call of Gemma 4: it opens nothing
+            if (tools) return true;
             return !OfCalls.Any(part => mark.Contains(part, StringComparison.OrdinalIgnoreCase));
         }
-        var form = new Json.AnswerForm(new Json.TextWalker(rule), lm.Vocabulary, [.. stopIds ?? [], lm.Tokenizer.EosId], lm.Tokenizer.IsReplyMark, marks: true, InAnswer, reader.InAnswer, Leaves);
+        var form = new Json.AnswerForm(new Json.TextWalker(rule), lm.Vocabulary, [.. stopIds ?? [], lm.Tokenizer.EosId], lm.Tokenizer.IsReplyMark, marks: true, InAnswer, reader.InAnswer, Leaves, needed: !tools);
         if (resumedText != null && !form.Resume(resumedText)) throw new ArgumentException("the text to go on with is not in the form that was asked for");
         return form;
     }

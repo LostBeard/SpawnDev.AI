@@ -47,6 +47,7 @@ internal static class FormatChecks
         foreach (var model in found)
         {
             string name = model.Name;
+            if (Environment.GetEnvironmentVariable("FORMAT_SPEED") == "1") { await SpeedAsync(engine, registry, name); continue; }
             async Task<(AiChatResult Answer, string Streamed, string Thought)> Ask(string ask, AiGenerationOptions options, bool? think = false, string? goesOnWith = null, IReadOnlyList<string>? tools = null)
             {
                 var streamed = new StringBuilder(); var thought = new StringBuilder();
@@ -119,9 +120,27 @@ internal static class FormatChecks
             Console.WriteLine($"BENCH: {name} on {accelerator.AcceleratorType}, tokens/s: {string.Join(", ", speeds)}");
         }
 
-        if (found.Count > 0) await OverHttp(engine, found[0].Name, Check, Short);
+        if (found.Count > 0 && Environment.GetEnvironmentVariable("FORMAT_SPEED") != "1") await OverHttp(engine, found[0].Name, Check, Short);
         Console.WriteLine($"RESULTS: {failures} failed");
         return failures;
+    }
+
+    /// <summary><c>FORMAT_SPEED=1</c>: only what a form costs, free and in a form by turns, for a card that nothing else uses.</summary>
+    private static async Task SpeedAsync(AiChatEngine engine, ModelRegistry registry, string name)
+    {
+        var rates = new Dictionary<string, List<double>> { ["free"] = [], ["in a form"] = [] }; var again = new List<int>();
+        for (int round = 0; round < 5; round++)
+            foreach (var how in rates.Keys)
+            {
+                var answer = await engine.ChatAsync(new AiChatRequest
+                {
+                    Model = name, Messages = [new("user", "Write a story about a lighthouse, 200 words long. Answer with JSON: {\"story\": \"...\"}")], Think = false,
+                    Options = new() { MaxOutputTokens = 200, Temperature = 0, Strategy = "greedy", Format = how == "free" ? null : """{"type":"object","properties":{"story":{"type":"string","minLength":700}},"required":["story"]}""" },
+                });
+                if (round > 0 && answer.Timings?.EvalMs is > 0 and var ms) rates[how].Add((answer.GeneratedTokens - 1) / (ms / 1000));
+                if (how != "free") await using (var lease = await registry.AcquireAsync(name)) again.Add(lease.Model.Generator.TokensDrawnAgain);
+            }
+        Console.WriteLine($"BENCH: {name}: " + string.Join("; ", rates.Select(r => $"{r.Key} {r.Value.Order().ElementAt(r.Value.Count / 2):F1} ({r.Value.Min():F1} to {r.Value.Max():F1})")) + $" tokens/s; drawn again {string.Join(", ", again)}");
     }
 
     private static async Task OverHttp(AiChatEngine engine, string model, Action<bool, string> check, Func<string?, string> brief)
