@@ -175,6 +175,13 @@ if (args.Length > 2 && args[0] == "draft-test")
     return;
 }
 
+// Gate: `beside-test [cuda|opencl] folder [name part]` - a chat, a voice and a transcription at the same time on one accelerator (BesideChecks.cs).
+if (args.Length > 2 && args[0] == "beside-test")
+{
+    Environment.ExitCode = await BesideChecks.RunAsync(args);
+    return;
+}
+
 // `tool-count [cuda|opencl] folder [name part]` - counts how the calls of tools go wrong with every model of a folder (ToolCallCount.cs). No gate.
 if (args.Length > 2 && args[0] == "tool-count")
 {
