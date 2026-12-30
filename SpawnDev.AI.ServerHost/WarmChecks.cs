@@ -161,6 +161,41 @@ internal static class WarmChecks
             var answer = await chat.ChatAsync(new AiChatRequest { Model = name, Messages = [new("user", "What is the capital of France? Answer with one word.")], Options = new() { MaxOutputTokens = 300, Temperature = 0 } });
             Check(answer.Text.Contains("Paris"), $"and it answers: {answer.Text.Trim().ReplaceLineEndings(" ")}");
         }
+        if (found[0].VisionFiles.Count > 0) await SeeAndGoOnInWords();
+
+        // The part that sees takes room from the experts. A chat that goes on in words gives it back, and still knows what was seen (Qwen4 35B-A3B on an RTX 2060, Lore, 2026-12-29).
+        async Task SeeAndGoOnInWords()
+        {
+            // A card on which the model fits keeps both, so fill this one until it has as much as is missing for a third of the experts
+            using var filled = acc.Allocate1D<long>(Math.Max(1, acc.MemorySize - (long)(new FileInfo(found[0].Path).Length * 0.8)) / 8);
+            await using var registry = new ModelRegistry(new LocalModelProvider(() => found), acc, 2048) { SettingsFor = _ => new() { ContextLength = 2048 } };
+            var chat = new AiChatEngine(registry) { PerfLog = Console.WriteLine, SuppressThinking = true };
+            List<AiChatMessage> said = [];
+            async Task<(string Text, long Experts, bool Sees, double Share)> Say(AiChatMessage message)
+            {
+                said.Add(message);
+                var answer = await chat.ChatAsync(new AiChatRequest { Model = name, Messages = [.. said], Options = new() { MaxOutputTokens = 300, Temperature = 0 } });
+                said.Add(new("assistant", answer.Text));
+                await using var lease = await registry.AcquireAsync(name);
+                var made = lease.Model.Generator;
+                return (answer.Text.Trim().ReplaceLineEndings(" "), made.ExpertMemoryBytes ?? 0, made.Vision != null, AiChatEngine.ShareOfExperts(lease.Model));
+            }
+            AiChatMessage Show(byte[] picture) => new("user", "Which colour is the circle in this picture? Answer with one word.") { Pictures = [AiChatPicture.FromFile(picture)] };
+            var before = await Say(new("user", "What is the capital of France? Answer with one word."));
+            var red = await Say(Show(VisionChecks.Circle(220, 20, 20)));
+            Check(red.Sees && red.Text.Contains("red", StringComparison.OrdinalIgnoreCase), $"a picture: {red}, before it {before}");
+            var words = await Say(new("user", "Which colour did the circle have? Answer with one word."));
+            Check(!words.Sees && words.Text.Contains("red", StringComparison.OrdinalIgnoreCase), $"then words: {words}");
+            Check(before.Share is > 0.1 and < 0.95 && words.Experts > red.Experts, $"the experts have {red.Experts >> 20} MB with the part that sees, {words.Experts >> 20} without");
+            // With every picture and the words after it the experts get as much back as the first time, or a long chat would become slower and slower
+            for (int round = 0; round < 3; round++)
+            {
+                var blue = await Say(Show(VisionChecks.Circle(20, (byte)(40 + round), 220)));
+                var again = await Say(new("user", "And which colour did this one have? Answer with one word."));
+                Check(blue.Sees && !again.Sees && blue.Text.Contains("blue", StringComparison.OrdinalIgnoreCase) && again.Text.Contains("blue", StringComparison.OrdinalIgnoreCase) && again.Experts >= words.Experts * 0.98,
+                    $"another picture: {blue}, then words: {again} ({blue.Experts >> 20} and {again.Experts >> 20} MB)");
+            }
+        }
         Console.WriteLine($"RESULTS: Failed: {failures}");
         return failures;
     }

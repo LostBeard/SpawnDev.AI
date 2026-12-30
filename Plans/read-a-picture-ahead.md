@@ -1,6 +1,6 @@
-# Read a picture while the user still types (row 12 of PLANS.md)
+# Read a chat and its pictures while the user still types (row 12 of PLANS.md)
 
-Status: built on 2026-12-29 (`AiChatEngine.ReadAheadAsync`, `ahead-test`). Open: a picture that is being looked at can only be stopped with the next SpawnDev.ILGPU.ML (`EncodeAsync` with a token).
+Status: built on 2026-12-29 (`AiChatEngine.ReadAheadAsync`, `ahead-test`). The same day, for old chats: see the last section. A picture that is being looked at can be stopped since SpawnDev.ILGPU.ML 5.8.89-local.4.
 
 ## Why
 Worf, 12-29, Qwen3.5 0.8B on a GeForce 940MX, a picture of 1,002 tokens: 20 s to the answer on the desktop. Loading the part that sees takes 0.6 to 1 s of it, the picture itself 11, its tokens in the prompt 8. In a browser about 70 s, on the Intel HD 620 of the same laptop, which Chromium takes there:
@@ -18,7 +18,7 @@ front of the picture (system prompt, tools, thinking) is the same as in the ques
 ## Rules
 - **Nobody waits longer than without it.** A request that does not have these pictures ends the reading. One that has them lets it finish and goes on behind it: it needs the same work, and a part of a prompt that is stopped is lost
   (up to 1,024 tokens, half a minute on a small chip; seen in the first test runs on 12-29).
-- It never makes a model longer and never drops messages: when the chat does not fit, only the pictures are read.
+- When the chat does not fit, what its question would do is done now: the model gets a longer length, or the oldest messages go, or (with `truncate: false`) only the pictures are read.
 - It must not push out another chat's kept text without need: there is one kept text per model today.
 - A model that cannot see: the usual 400 with the reason. The app goes on as before.
 - Only for the user's own device (Worf): the hive answers it, and BrainSpawn does not ask another device for it.
@@ -28,3 +28,12 @@ front of the picture (system prompt, tools, thinking) is the same as in the ques
 - `prompt_eval_count` of the question: only its words are read.
 - Another chat's request while it reads; a cancel; the picture taken away again; two pictures.
 - The time from "send" to the first word, with and without, on a small device (Worf offered to measure).
+
+## A chat that is opened again
+Lore, 12-29, Qwen3 0.6B in Chrome on an RTX 2060: the first question of an old chat waited 11.5 s for its first word, in a new chat 0.8 s. BrainSpawn made the model ready only for new chats, so the question had the load and the compiling before
+it, and after that it reads all of the old messages: many thousand tokens, since the app no longer shortens a chat itself.
+- **The app** calls `/api/warm` once for a loaded model, without a system text (it compiles what writing needs), and then `ahead` with the messages of the old chat: with the first letter typed, not when the chat is opened, since somebody who
+  only reads it needs no model (Worf).
+- **Where it ends:** the prompt is built with two questions that begin differently, and what both have in common is read. So the templates decide themselves where the words of a question begin, and the exact place is right for a model
+  with a state of its own.
+- **Its question** is one whose messages begin with the ones that are read. It lets the reading finish. Any other stops it.

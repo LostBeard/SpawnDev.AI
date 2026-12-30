@@ -630,19 +630,19 @@ public sealed class AiWorkerClient : IAiFrameChannel
     }
 
     /// <summary>
-    /// While the user still types: looks at the pictures of the chat and reads it up to and including the last of them, so that the question waits for its own words only. Call it when a picture is attached, and again with all of them
-    /// when another one is. The question itself can be sent at any time: it goes on behind what is being read. Another message goes first and stops this.
+    /// While the user still types: reads the chat, so that its question waits for its own words only. Call it when the user goes on with an old chat, and when a picture is attached (again with all of them when another one is): it is looked
+    /// at, too. A model that has too little room for the chat gets more now, not with the question. The question itself can be sent at any time: it goes on behind what is being read. Another message goes first and stops this.
     /// </summary>
     /// <param name="model">The model.</param>
-    /// <param name="messages">The chat as the question will send it. The last message has the picture, and its text can be empty.</param>
+    /// <param name="messages">The chat as the question will send it. A picture is in the last message, whose text can be empty. A chat that is opened again: its messages.</param>
     /// <param name="options">As the question will have them.</param>
-    /// <param name="toolsJson">As the question will have them: they stand in front of the picture.</param>
+    /// <param name="toolsJson">As the question will have them: they stand in front of the chat.</param>
     /// <param name="think">As the question will have it.</param>
     /// <param name="ct">Stops it, for example when the picture is taken away again. It does not throw then.</param>
     /// <exception cref="AiRequestException">The model cannot see, or a picture cannot be read.</exception>
-    public async Task<AiReadAhead> ReadAheadAsync(string model, IReadOnlyList<AiChatMessage> messages, AiGenerationOptions? options = null, IReadOnlyList<string>? toolsJson = null, bool? think = null, CancellationToken ct = default)
+    public async Task<AiReadAhead> ReadAheadAsync(string model, IReadOnlyList<AiChatMessage> messages, AiGenerationOptions? options = null, IReadOnlyList<string>? toolsJson = null, bool? think = null, AiLongPrompt longPrompt = AiLongPrompt.DropOldest, CancellationToken ct = default)
     {
-        var body = JsonSerializer.Serialize(AiChatWire.ChatRequest(model, messages, options ?? new(), toolsJson, think: think, ahead: true), J);
+        var body = JsonSerializer.Serialize(AiChatWire.ChatRequest(model, messages, options ?? new(), toolsJson, think: think, longPrompt: longPrompt, ahead: true), J);
         string? result = null; int status = 0;
         await SendAsync("POST", "/api/chat", body, ct: ct, onFrame: f => { if (f.T is "json" or "text" or "error") (result, status) = (f.Data, f.Status); });
         if (status is not (>= 200 and < 300)) throw new AiRequestException("/api/chat", result, status);

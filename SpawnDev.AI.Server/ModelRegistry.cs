@@ -45,6 +45,11 @@ public sealed class LoadedModel : IDisposable, IDeviceSized
         catch (Exception ex) when (ex is not (OperationCanceledException or AiPictureException)) { throw new AiPictureException($"the part of the model that sees could not be loaded: {ex.Message}"); }     // the model goes on without it
         return Generator.Vision!;
     }
+    /// <summary>
+    /// Takes the part that sees off the device where the experts of a mixture of experts need its room: with fewer of them there, every token waits for more (Qwen4 35B-A3B on an RTX 2060 in Chrome, Lore, 2026-12-29). Pictures that were
+    /// looked at stay, and a new one loads the part again. Only for the holder of the lease, between two answers.
+    /// </summary>
+    internal Task MakeRoomForExpertsAsync(CancellationToken ct) => Generator.Vision != null && SeeingPart != null && Generator.ExpertMemoryBytes != null ? Generator.RemoveVisionAsync(ct) : Task.CompletedTask;
     /// <summary>An owned backing resource disposed with the model (a hub model stream in the browser).</summary>
     public IDisposable? OwnedStream { get; init; }
 

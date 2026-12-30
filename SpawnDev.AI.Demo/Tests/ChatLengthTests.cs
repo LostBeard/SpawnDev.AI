@@ -86,6 +86,45 @@ public sealed class ChatLengthTests
         if (await Length(server) is not { Tokens: 8192 } kept) throw new Exception("a short chat afterwards made it shorter again");
     }
 
+    /// <summary>
+    /// An old chat of some 10,000 tokens, as an app sends it since it no longer shortens it itself (BrainSpawn, 2026-12-29). It is read while the user types the first words: the model gets its longer length then, and the question waits for
+    /// its own words only. Says, too, what it costs to make the tokens of such a chat, which the browser's interpreter does for every question.
+    /// </summary>
+    [AiTest(Heavy = true, Timeout = 1_800_000)]
+    public async Task AnOldChatIsReadWhileTheUserTypes()
+    {
+        await using var server = Server(null);
+        string[] words = ["morning", "the", "ferry", "crossed", "a", "quiet", "harbour", "while", "gulls", "followed", "its", "wake", "and", "someone", "sang", "about", "distant", "mountains"];
+        object[] Old(string secret, int start) => [new { role = "user", content = $"The password is {secret}. Remember it." }, new { role = "assistant", content = "I will remember the password." },
+            .. Enumerable.Range(start, 20).SelectMany(n => new object[] { new { role = "user", content = $"Tell me more, part {n}." },
+                new { role = "assistant", content = string.Join(' ', Enumerable.Range(0, 430).Select(i => words[(i * 7 + n * 5 + i / 11) % words.Length])) + "." } })];
+        async Task<(string Text, double Ms, int Tokens)> Ask(object[] old)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var answer = await Send(server, "POST", "/api/chat", new { model = Model, stream = false, think = false, truncate = false, options = new { num_predict = 24, temperature = 0 }, messages = old.Append(new { role = "user", content = "What is the password? Answer with the password only." }) });
+            return (Said(answer), clock.Elapsed.TotalMilliseconds, answer.Body.GetProperty("prompt_eval_count").GetInt32());
+        }
+        await Send(server, "POST", "/api/chat", Chat(20));
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var first = await Ask(Old("silver-lantern-42", 0));          // it grows, and compiles what long prompts need
+        var length = await Length(server);
+        var without = await Ask(Old("amber-compass-58", 100));
+        var chat = Old(Secret, 200);
+        clock.Restart();
+        var (status, body) = await Send(server, "POST", "/api/chat", new { model = Model, ahead = true, think = false, truncate = false, options = new { num_predict = 24, temperature = 0 }, messages = chat });
+        double reading = clock.Elapsed.TotalMilliseconds;
+        var with = await Ask(chat);
+        clock.Restart();
+        var (_, counted) = await Send(server, "POST", "/v1/messages/count_tokens", new { model = Model, messages = chat });
+        double tokens = clock.Elapsed.TotalMilliseconds;
+        Console.WriteLine($"[ChatLengthTests] an old chat of {with.Tokens} tokens, {length.Tokens} have room: its question takes {first.Ms:F0} ms the first time, {without.Ms:F0} without and {with.Ms:F0} with reading ahead ({reading:F0} ms: {body.GetProperty("ahead")}); "
+            + $"making its {counted.GetProperty("input_tokens").GetInt32()} tokens alone {tokens:F0} ms");
+        if (length.Tokens < 16384 || with.Tokens < 8192) throw new Exception($"the chat has {with.Tokens} tokens, and the model room for {length.Tokens}: this test is about a longer one");
+        if (status != 200 || body.GetProperty("ahead").GetProperty("stopped").GetBoolean() || with.Tokens - body.GetProperty("prompt_eval_count").GetInt32() is < 1 or > 40) throw new Exception($"read ahead: {status} {body}, the question has {with.Tokens} tokens");
+        if (!without.Text.Contains("amber-compass-58", StringComparison.OrdinalIgnoreCase) || !with.Text.Contains(Secret, StringComparison.OrdinalIgnoreCase)) throw new Exception($"answers: '{without.Text}', '{with.Text}'");
+        if (with.Ms > without.Ms / 2) throw new Exception($"the question took {with.Ms:F0} ms, and {without.Ms:F0} without reading ahead");
+    }
+
     /// <summary>The user chose a length: nothing loads again, and an app that wants to know gets an error with the numbers instead of a chat without its beginning.</summary>
     [AiTest(Heavy = true, Timeout = 1_800_000)]
     public async Task AChosenLengthStaysAndTheAppIsTold()

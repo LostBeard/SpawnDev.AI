@@ -31,7 +31,8 @@ static class AheadChecks
         byte[] red = VisionChecks.Circle(220, 20, 20), blue = VisionChecks.Circle(20, 40, 220), green = VisionChecks.Circle(20, 160, 40);
 
         AiChatMessage Show(byte[] picture, string text) => new("user", text) { Pictures = [AiChatPicture.FromFile(picture)] };
-        AiChatRequest Request(int tokens, params AiChatMessage[] messages) => new() { Model = name, Messages = messages, Options = new() { Strategy = "greedy", Temperature = 0, MaxOutputTokens = tokens } };
+        AiChatRequest Request(int tokens, params AiChatMessage[] messages) => Of(tokens, messages, AiLongPrompt.DropOldest);
+        AiChatRequest Of(int tokens, AiChatMessage[] messages, AiLongPrompt longPrompt) => new() { Model = name, Messages = messages, LongPrompt = longPrompt, Options = new() { Strategy = "greedy", Temperature = 0, MaxOutputTokens = tokens } };
         async Task<(string Text, int Prompt, int Reused, int New)> Ask(params AiChatMessage[] messages)
         {
             lock (log) log.Clear();
@@ -110,6 +111,33 @@ static class AheadChecks
         }
         Check(inPrompt > 0, $"stopped behind the picture, in the prompt: {inPrompt} times");
 
+        // While the model looks at the picture: five of them, so that the third is what it looks at
+        {
+            AiChatMessage Five() => new("user", "") { Pictures = [.. Enumerable.Range(0, 5).Select(_ => AiChatPicture.FromFile(VisionChecks.Circle(20, (byte)(150 + ++amount), 40)))] };
+            await engine.ReadAheadAsync(Request(60, Five()));
+            lock (log) log.Clear();
+            var whole = Stopwatch.StartNew();
+            var all = await engine.ReadAheadAsync(Request(60, Five()));
+            long took = whole.ElapsedMilliseconds;
+            int within = 0;
+            foreach (int part in new[] { 8, 6, 4, 3 })
+            {
+                using var stop = new CancellationTokenSource();
+                var mine = Five();
+                var clock = Stopwatch.StartNew();
+                var reading = engine.ReadAheadAsync(Request(60, mine), stop.Token);
+                long back = clock.ElapsedMilliseconds;
+                await Task.Delay((int)Math.Max(1, took / part));
+                stop.Cancel();
+                long stopped = clock.ElapsedMilliseconds;
+                var ended = await reading.WaitAsync(TimeSpan.FromSeconds(30));
+                long after = clock.ElapsedMilliseconds;
+                if (ended is { Stopped: true, Pictures: 0 }) within++;
+                var then = await Ask(mine with { Content = Colour });
+                Check(then.Text.Contains("green", StringComparison.OrdinalIgnoreCase) && after - stopped < took / 20, $"the call came back after {back} ms, stopped after {stopped} of {took}, ended after {after}: {ended}, then {then.New} pictures left: {then.Text}");
+            }
+            Check(all.Pictures == 5 && within > 0, $"stopped while it looks: {within} times");
+        }
         // Taken away again
         using (var stop = new CancellationTokenSource())
         {
@@ -132,14 +160,57 @@ static class AheadChecks
             try { await story; } catch (OperationCanceledException) { }
         }
 
-        // A chat that is too long will begin differently: only the picture is looked at
+        // A chat that is opened again: everything up to the words of its next question
+        AiChatMessage[] old = [new("system", "You answer briefly."), new("user", "My cat is called Minka and my dog is called Bruno."), new("assistant", "Nice names! How old are they?"), new("user", "Minka is four, Bruno is nine."), new("assistant", "Then Bruno is the older one.")];
+        AiChatMessage[] shown = [Show(red, Colour), new("assistant", "Red.")];
+        foreach (var (what, chat, question, word) in new[] { ("an old chat", old, "What is my cat called? Answer with one word.", "Minka"), ("a question that begins with empty lines", old, "\n\n(What is my dog called? Answer with one word.)", "Bruno"),
+            ("an old chat with a picture", shown, "Which colour was it? Answer with one word.", "red") })
+        {
+            await registry.EvictAsync();
+            var without = await Ask([.. chat, new("user", question)]);
+            await registry.EvictAsync();
+            var ahead = await engine.ReadAheadAsync(Request(60, chat));
+            var with = await Ask([.. chat, new("user", question)]);
+            Check(!ahead.Stopped && ahead.PromptTokens > 16 && with.New == 0 && with.Reused == ahead.PromptTokens && with.Prompt == without.Prompt && with.Prompt - with.Reused < 40, $"{what}: {ahead}, its question reads {with.Prompt - with.Reused} of {with.Prompt} tokens, {with.Reused} known");
+            Check(with.Text == without.Text && with.Text.Contains(word, StringComparison.OrdinalIgnoreCase), $"with the same answer: {with.Text}");
+        }
+        foreach (int wait in new[] { 0, 100, 1000 })
+        {
+            await registry.EvictAsync();
+            var reading = engine.ReadAheadAsync(Request(60, old));
+            await Task.Delay(wait);
+            var own = await Ask([.. old, new("user", "What is my dog called? Answer with one word.")]);
+            var ended = await reading.WaitAsync(TimeSpan.FromSeconds(30));
+            Check(!ended.Stopped && own.Reused == ended.PromptTokens && own.Text.Contains("Bruno", StringComparison.OrdinalIgnoreCase), $"its question after {wait} ms: {own.Text} ({ended}, {own.Reused} known)");
+            await registry.EvictAsync();
+            reading = engine.ReadAheadAsync(Request(60, old));
+            await Task.Delay(wait);
+            var other = await Ask([.. old.Take(3), new("user", "Name the capital of Spain. Answer with one word.")]);
+            ended = await reading.WaitAsync(TimeSpan.FromSeconds(30));
+            Check(other.Text.Contains("Madrid", StringComparison.OrdinalIgnoreCase) && (wait > 0 || ended.Stopped), $"a question from an earlier place of the chat after {wait} ms: {other.Text} ({ended})");
+        }
+
+        // Another old chat with as many messages, and only one of them different: it does not go on from what is read, so it does not wait for it
+        {
+            AiChatMessage[] alike = [.. old]; alike[1] = new("user", "My cat is called Tiger and my dog is called Bruno.");
+            await registry.EvictAsync();
+            var reading = engine.ReadAheadAsync(Request(60, old));
+            var other = await Ask([.. alike, new("user", "What is my cat called? Answer with one word.")]);
+            var ended = await reading.WaitAsync(TimeSpan.FromSeconds(30));
+            Check(ended.Stopped && other.Text.Contains("Tiger", StringComparison.OrdinalIgnoreCase), $"a question of another old chat of the same form: {other.Text} ({ended})");
+        }
+
+        // A chat that is too long is read as its question will have it: shortened, or not at all where that would be refused
         AiChatMessage[] much = [new("user", string.Join(' ', Enumerable.Repeat("tree house river stone bird cloud road", 700))), new("assistant", "I see many words.")];
         await Ask(Show(red, Colour));
-        var full = await engine.ReadAheadAsync(Request(60, [.. much, Show(blue, "")]));
+        var full = await engine.ReadAheadAsync(Of(60, [.. much, Show(blue, "")], AiLongPrompt.Refuse));
         var kept = await Ask(Show(red, Colour));
-        Check(full is { Pictures: 1, PromptTokens: 0, Stopped: false } && kept.Reused > kept.Prompt / 2, $"a chat that is too long: {full}, and the chat before it is still known ({kept.Reused} of {kept.Prompt})");
+        Check(full is { Pictures: 1, PromptTokens: 0, Stopped: false } && kept.Reused > kept.Prompt / 2, $"a chat that is too long and would be refused: {full}, and the chat before it is still known ({kept.Reused} of {kept.Prompt})");
+        full = await engine.ReadAheadAsync(Request(60, [.. much, Show(blue, "")]));
+        kept = await Ask([.. much, Show(blue, Colour)]);
+        Check(full is { Pictures: 1, Stopped: false } && full.PromptTokens is > 16 and < 4096 && kept.Reused == full.PromptTokens && kept.Text.Contains("blue", StringComparison.OrdinalIgnoreCase), $"one that is shortened: {full}, {kept.Reused} of {kept.Prompt} known: {kept.Text}");
         var none = await engine.ReadAheadAsync(Request(60, new AiChatMessage("user", "Hello")));
-        Check(none == new AiReadAhead(0, 0, 0, false), $"without a picture there is nothing to do: {none}");
+        Check(none == new AiReadAhead(0, 0, 0, false), $"a new chat without a picture has nothing to read: {none}");
 
         // The route, and a model that does not see
         async Task<(int Status, string Body)> Post(object body)

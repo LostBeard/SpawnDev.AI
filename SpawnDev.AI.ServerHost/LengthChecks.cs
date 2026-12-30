@@ -39,6 +39,21 @@ internal static class LengthChecks
         };
 
         long perToken;
+        // ── A chat that is opened again makes the model longer before its question comes ──
+        {
+            var provider = new Watched(ollama);
+            List<string> log = [];
+            await using var registry = new ModelRegistry(provider, acc, First) { GrowsWithTheChat = true };
+            var engine = new AiChatEngine(registry) { PerfLog = l => { lock (log) log.Add(l); } };
+            AiChatRequest On(AiChatMessage[] messages) => new() { Model = name, LongPrompt = AiLongPrompt.Refuse, Messages = messages, Options = Chat(1).Options };
+            AiChatMessage[] old = [.. Chat(2500).Messages, new("assistant", "It is a tree.")];
+            var read = await engine.ReadAheadAsync(On(old));
+            Check(read is { Stopped: false, PromptTokens: > 2500 } && provider.Loads.SequenceEqual([First, First * 4]), $"read ahead {read}, loads {string.Join(", ", provider.Loads)}");
+            await engine.ChatAsync(On([.. old, new("user", "Are you sure?")]));
+            string? line; lock (log) line = log.LastOrDefault(l => l.Contains(" reused="));
+            Check(provider.Loads.Count == 2 && line?.Replace(" ", "").Contains($"reused={read.PromptTokens}tok") == true, $"its question loads nothing and goes on from there: {line}");
+        }
+
         // ── It grows ──
         {
             var provider = new Watched(ollama);

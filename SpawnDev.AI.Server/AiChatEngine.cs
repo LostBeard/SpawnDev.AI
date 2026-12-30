@@ -80,8 +80,8 @@ public sealed partial class AiChatEngine : IAiChatService
     private readonly HashSet<Warming> _warming = []; // under its own lock: a message stops them all
     private sealed record Warming(string Model, CancellationTokenSource Stop, CancellationTokenSource Load)
     {
-        // Of ReadAheadAsync
-        public IReadOnlySet<string>? Pictures { get; init; }
+        // Of ReadAheadAsync: the chat that it reads
+        public IReadOnlyList<AiChatMessage>? Reads { get; init; }
     }
 
     /// <summary>
@@ -220,8 +220,8 @@ public sealed partial class AiChatEngine : IAiChatService
             foreach (var warming in _warming)
             {
                 bool same = SameModel(warming.Model, model);
-                // The question whose pictures are being read needs all of this work, and a part of a prompt that is stopped is lost: half a minute on a small chip
-                if (same && warming.Pictures?.IsSubsetOf(request.Messages.SelectMany(m => m.Pictures ?? []).Select(p => p.Id)) == true) continue;
+                // The question of the chat that is being read needs all of this work, and a part of a prompt that is stopped is lost: half a minute on a small chip
+                if (same && warming.Reads is { } read && GoesOn(read, request.Messages)) continue;
                 warming.Stop.Cancel();
                 if (!same) warming.Load.Cancel();
             }
@@ -312,7 +312,7 @@ public sealed partial class AiChatEngine : IAiChatService
         if (!lm.CanSee) throw new AiPictureException($"\"{model}\" cannot see pictures{(lm.BlindBecause is { } why ? ": " + why : "")}");
         List<AiChatPicture> asked = [.. messages.SelectMany(m => m.Pictures ?? [])];
         lm.Pictures.Check(asked);
-        return await lm.Pictures.GetAsync(asked, await lm.SeeingAsync(ct).ConfigureAwait(false), ct).ConfigureAwait(false);
+        return await lm.Pictures.GetAsync(asked, lm.SeeingAsync, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -568,6 +568,29 @@ public sealed partial class AiChatEngine : IAiChatService
         }
     }
 
+    /// <summary>A longer model in place of the held one where the chat outgrew it (<see cref="ModelRegistry.GrowsWithTheChat"/>), with the prompt that was built to find out. The caller holds the lease that comes back.</summary>
+    private async Task<(ModelRegistry.Lease Lease, IReadOnlyDictionary<string, EncodedPicture>? Seen, Prompt? Whole, double Ms)> GrowForAsync(ModelRegistry.Lease lease, AiChatRequest request, IReadOnlyList<AiChatMessage> messages,
+        IReadOnlyList<string>? toolsJson, bool think, IReadOnlyDictionary<string, EncodedPicture>? seen, CancellationToken ct)
+    {
+        var lm = lease.Model;
+        if (!_registry.GrowsWithTheChat || lm.ContextLength <= 0) return (lease, seen, null, 0);
+        var whole = Build(lm, messages, toolsJson, think, seen);
+        int answer = AnswerTokens(request.Options);
+        // Before the chat has to be shortened, and before an answer would be cut to less than half of the length
+        if (whole.Length + ThinkBlock + Math.Min(answer, lm.ContextLength / 2) <= lm.ContextLength - 1) return (lease, seen, whole, 0);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var longer = await _registry.GrowAsync(lease, request.Model, RequestAdapter(request), (int)Math.Min((long)whole.Length + ThinkBlock + answer + 1, int.MaxValue), ct).ConfigureAwait(false);
+        double ms = clock.Elapsed.TotalMilliseconds;
+        if (longer == lease || seen == null) return (longer, seen, whole, ms);
+        try
+        {
+            // What the old model saw went with it
+            seen = await SeeAsync(longer.Model, request.Model, messages, ct).ConfigureAwait(false);
+            return (longer, seen, Build(longer.Model, messages, toolsJson, think, seen), ms);
+        }
+        catch { await longer.DisposeAsync().ConfigureAwait(false); throw; }
+    }
+
     private async Task<AiChatResult> GenerateOnePassAsync(AiChatRequest request, IReadOnlyList<AiChatMessage> messages,
         IReadOnlyList<string>? toolsJson, Func<string, Task>? onDelta, CancellationToken ct, AiLongPrompt longPrompt = AiLongPrompt.DropOldest, Func<Task>? onStart = null)
     {
@@ -592,30 +615,13 @@ public sealed partial class AiChatEngine : IAiChatService
         int encoded = lm.Pictures.Encoded;
         long seeMs = sw.ElapsedMilliseconds;
         var seen = await SeeAsync(lm, request.Model, promptMessages, ct).ConfigureAwait(false);
+        bool looked = lm.Pictures.Encoded != encoded;
         if (seen != null) PerfLog?.Invoke($"pictures: {seen.Count}, {lm.Pictures.Encoded - encoded} of them new, read in {sw.ElapsedMilliseconds - seeMs}ms");
-        Prompt? whole = null;
-        if (_registry.GrowsWithTheChat && lm.ContextLength > 0)
-        {
-            whole = Build(lm, promptMessages, toolsJson, think, seen);
-            int answer = AnswerTokens(request.Options);
-            // Before the chat has to be shortened, and before an answer would be cut to less than half of the length
-            if (whole.Length + ThinkBlock + Math.Min(answer, lm.ContextLength / 2) > lm.ContextLength - 1)
-            {
-                double from = sw.Elapsed.TotalMilliseconds;
-                var longer = await _registry.GrowAsync(lease, request.Model, RequestAdapter(request), (int)Math.Min((long)whole.Length + ThinkBlock + answer + 1, int.MaxValue), ct).ConfigureAwait(false);
-                if (longer != lease)
-                {
-                    (lease, lm) = (longer, longer.Model);
-                    loadMs += sw.Elapsed.TotalMilliseconds - from;
-                    if (seen != null)
-                    {
-                        // What the old model saw went with it
-                        seen = await SeeAsync(lm, request.Model, promptMessages, ct).ConfigureAwait(false);
-                        whole = Build(lm, promptMessages, toolsJson, think, seen);
-                    }
-                }
-            }
-        }
+        (lease, seen, var whole, double grewMs) = await GrowForAsync(lease, request, promptMessages, toolsJson, think, seen, ct).ConfigureAwait(false);
+        if (lease.Model != lm) looked = seen != null;
+        lm = lease.Model;
+        loadMs += grewMs;
+        if (!looked) await lm.MakeRoomForExpertsAsync(ct).ConfigureAwait(false);
         var prompt = FitPrompt(lm, request.Options, promptMessages, toolsJson, longPrompt, think, seen, whole);
         var (promptIds, stopIds) = (prompt.Ids, prompt.Stops);
         if (onStart != null) await onStart().ConfigureAwait(false);

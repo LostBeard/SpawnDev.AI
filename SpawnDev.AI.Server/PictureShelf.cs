@@ -32,8 +32,8 @@ internal sealed class PictureShelf : IDisposable
                 throw new AiPictureException($"unknown picture {p.Id}: it was not sent to this model since it was loaded. Send the file.", p.Id);
     }
 
-    /// <summary>The pictures of a conversation, each read by the vision part unless it was before. <see cref="Check"/> comes first.</summary>
-    public async Task<IReadOnlyDictionary<string, EncodedPicture>> GetAsync(IEnumerable<AiChatPicture> pictures, GgufVisionEncoder eye, CancellationToken ct)
+    /// <summary>The pictures of a conversation, each read by the vision part unless it was before: only then is that part asked for. <see cref="Check"/> comes first.</summary>
+    public async Task<IReadOnlyDictionary<string, EncodedPicture>> GetAsync(IEnumerable<AiChatPicture> pictures, Func<CancellationToken, Task<GgufVisionEncoder>> eye, CancellationToken ct)
     {
         var wanted = new Dictionary<string, EncodedPicture>(StringComparer.Ordinal);
         long now = ++_clock;
@@ -44,7 +44,7 @@ internal sealed class PictureShelf : IDisposable
             ct.ThrowIfCancellationRequested();
             if (!_seen.TryGetValue(p.Id, out var kept))
             {
-                var made = await EncodeAsync(p.File!, eye).ConfigureAwait(false);
+                var made = await EncodeAsync(p.File!, await eye(ct).ConfigureAwait(false), ct).ConfigureAwait(false);
                 kept = (made, made.Rows.Length * sizeof(float), now);
                 Interlocked.Add(ref _bytes, kept.Bytes);
                 Encoded++;
@@ -64,22 +64,22 @@ internal sealed class PictureShelf : IDisposable
         return wanted;
     }
 
-    private static async Task<EncodedPicture> EncodeAsync(byte[] file, GgufVisionEncoder eye)
+    private static async Task<EncodedPicture> EncodeAsync(byte[] file, GgufVisionEncoder eye, CancellationToken ct)
     {
         var format = PictureDecoder.FormatOf(file) ?? throw new AiPictureException("a picture of the chat is no picture file");
         if (format == "PNG" && PngDecoder.GetDimensions(file) is var (wide, high) && (long)wide * high > MostPixels) throw new AiPictureException($"a picture of the chat is too large: {wide} x {high}");
-        if (OperatingSystem.IsBrowser() && PictureDecoder.Other == null && format is not ("TIFF" or "PNM")) return await EncodeInBrowserAsync(file, format, eye).ConfigureAwait(false);
+        if (OperatingSystem.IsBrowser() && PictureDecoder.Other == null && format is not ("TIFF" or "PNM")) return await EncodeInBrowserAsync(file, format, eye, ct).ConfigureAwait(false);
         DecodedPicture? picture;
         // The host's decoder is asked here: ML would say of a photo that it could not read that there is no decoder for its kind.
         var photo = format is "JPEG" or "WebP" ? PictureDecoder.Other : null;
         try { picture = await (photo != null ? photo(file) : PictureDecoder.DecodeAsync(file)).ConfigureAwait(false); }
         catch (NotSupportedException ex) { throw new AiPictureException($"this server cannot read a {format} file of the chat: {ex.Message}"); }
         if (picture == null) throw new AiPictureException($"a picture of the chat is a damaged {format} file{(photo != null ? ", or one that this server's decoder does not know" : "")}");
-        return await eye.EncodeAsync(MemoryMarshal.Cast<byte, int>(picture.Rgba).ToArray(), picture.Width, picture.Height).ConfigureAwait(false);     // (red is the low byte in both)
+        return await eye.EncodeAsync(MemoryMarshal.Cast<byte, int>(picture.Rgba).ToArray(), picture.Width, picture.Height, ct).ConfigureAwait(false);     // (red is the low byte in both)
     }
 
     /// <summary>The browser reads every kind it can show, turned as the camera held it, and its pixels go to the device without passing through .NET.</summary>
-    private static async Task<EncodedPicture> EncodeInBrowserAsync(byte[] file, string format, GgufVisionEncoder eye)
+    private static async Task<EncodedPicture> EncodeInBrowserAsync(byte[] file, string format, GgufVisionEncoder eye, CancellationToken ct)
     {
         var js = SpawnJSRuntime.Instance;
         using var blob = new Blob(new[] { file });
@@ -96,7 +96,7 @@ internal sealed class PictureShelf : IDisposable
             context.DrawImage(bitmap, 0, 0);
             using var image = context.GetImageData(0, 0, wide, high);
             using var pixels = image.Data;
-            return await eye.EncodeAsync(pixels, wide, high).ConfigureAwait(false);
+            return await eye.EncodeAsync(pixels, wide, high, ct).ConfigureAwait(false);
         }
         finally { bitmap?.Close(); bitmap?.Dispose(); }
     }

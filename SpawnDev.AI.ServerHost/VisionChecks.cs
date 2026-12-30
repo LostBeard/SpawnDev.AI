@@ -112,7 +112,7 @@ static class VisionChecks
                 $"an answer is stopped ({ended}) while a picture waits{(both ? ", which is stopped too" : "")}: {answered}, and the next one: {next}");
         }
 
-        // On this kind of device the generator gives up recording its step with the first try, which stands for a browser where a picture is the reason: switched on again without one, and only then
+        // CUDA records its step with pictures too (since SpawnDev.ILGPU.ML 5.8.89), so nothing changes there. On OpenCL the generator gives up recording its step with the first try, which stands for a browser where a picture is the reason: switched on again without one, and only then
         async Task<(bool On, bool Noted)> Recording(bool? set = null)
         {
             await using var lease = await registry.AcquireAsync(name);
@@ -131,7 +131,8 @@ static class VisionChecks
             var seen3 = await Recording();
             await Say(new AiChatMessage("user", "Name three rivers of Spain."));
             var seen4 = await Recording();
-            Check(seen1 == (false, true) && seen2 == (false, true) && seen3 == (false, false) && seen4 == (false, false), $"a picture ends the recording only until an answer without one: {seen1} {seen2} {seen3} {seen4}");
+            bool cuda = accelerator.AcceleratorType == AcceleratorType.Cuda;
+            Check(cuda ? seen1 == (true, false) && seen2 == seen1 && seen3 == seen1 && seen4 == seen1 : seen1 == (false, true) && seen2 == (false, true) && seen3 == (false, false) && seen4 == (false, false), $"a picture ends the recording only until an answer without one: {seen1} {seen2} {seen3} {seen4}");
         }
 
         // A conversation: each turn has all pictures again, and none is read twice.

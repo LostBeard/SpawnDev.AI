@@ -16,7 +16,7 @@ internal static class AiChatWire
     /// <param name="resumeFinalMessage">Sends <c>resume_final_message: true</c> (<see cref="AiChatRequest.ResumeFinalMessage"/>); false sends null (absent).</param>
     /// <param name="think"><see cref="AiChatRequest.Think"/>.</param>
     /// <param name="longPrompt"><see cref="AiChatRequest.LongPrompt"/>: Refuse sends Ollama's <c>truncate: false</c>.</param>
-    /// <param name="ahead">Nothing is answered: what stands up to the last picture is read (<see cref="AiChatEngine.ReadAheadAsync"/>).</param>
+    /// <param name="ahead">Nothing is answered: the chat is read up to the words of its next question (<see cref="AiChatEngine.ReadAheadAsync"/>).</param>
     public static object ChatRequest(string model, IReadOnlyList<AiChatMessage> messages, AiGenerationOptions options, IReadOnlyList<string>? toolsJson,
         bool resumeFinalMessage = false, bool? think = null, AiLongPrompt longPrompt = AiLongPrompt.DropOldest, bool ahead = false) => new
     {

@@ -30,16 +30,11 @@ internal static class VisionPart
     // The words with which chat templates say that a picture comes
     private static readonly string[] Marks = ["<start_of_image>", "<end_of_image>", "<|image|>", "<|vision_start|>", "<|image_pad|>", "<|vision_end|>"];
 
-    // What the templates write in a picture's place, one token each (SpawnDev.ILGPU.ML's GGUFGraphBuilder.PictureToken)
-    private static readonly string[] Places = ["<|image|>", "<start_of_image>", "<|image_pad|>", "[IMG]", "<|patch|>", "<|unused_200054|>"];
+    /// <summary>Where the last picture of a prompt stands, before the generator gives it its places; -1 when it has none.</summary>
+    public static int LastPicture(LoadedModel model, int[] ids) => model.Tokenizer.TryGetId(GGUFGraphBuilder.PictureToken(model.Gguf), out int id) ? Array.LastIndexOf(ids, id) : -1;
 
-    /// <summary>Where the last picture of a prompt stands, before the generator gives it its places; -1 when it has none, or one that is not known here.</summary>
-    public static int LastPicture(SpawnDev.ILGPU.ML.Preprocessing.SentencePieceTokenizer tokenizer, int[] ids)
-    {
-        List<int> places = [];
-        foreach (var place in Places) if (tokenizer.TryGetId(place, out int id)) places.Add(id);
-        return Array.FindLastIndex(ids, places.Contains);
-    }
+    /// <summary>How many pictures this part of a prompt has, before the generator gives them their places.</summary>
+    public static int PicturesIn(LoadedModel model, ReadOnlySpan<int> ids) => model.Tokenizer.TryGetId(GGUFGraphBuilder.PictureToken(model.Gguf), out int id) ? ids.Count(id) : 0;
 
     /// <summary>
     /// Puts right what a file says of these words, before its tokenizer is made. Ollama's Gemma 3 has them as ordinary text (token type 1), so that the one its own chat template writes was cut into letters, and the prompt had no place for the
