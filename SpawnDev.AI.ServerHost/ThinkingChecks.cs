@@ -65,6 +65,10 @@ internal static class ThinkingChecks
 
         // Ollama. At temperature 0 a model repeats itself, so a stream has to say what the whole answer said.
         object Chat(string model, object? think, bool stream, int most = 1500) => new { model, messages = user, think, stream, options = new { temperature = 0, num_predict = most } };
+        // Every answer that is compared goes on from a prompt that was read before. A prompt read whole gives scores up to 0.016 apart from one whose last token alone is read again (other kernels, another order of the sums), and in
+        // this answer two words are closer than that. MEASURED 2026-12-30, CUDA, step 15: 0.0018 apart on ML 5.8.89-local.6, 0.00006 on local.10, where a whole prompt and a reused one began to choose differently.
+        Task Read() => Ask("/api/chat", Chat(Qwen, true, false, 1));
+        await Read();
         var whole = (await Ask("/api/chat", Chat(Qwen, true, false)))[0];
         var (thought, said) = (Field(whole, "message", "thinking"), Field(whole, "message", "content"));
         Check(thought is { Length: > 50 } && said is { Length: > 0 } && !(thought + said).Contains("think>") && said == said.Trim() && thought == thought.Trim(), $"/api/chat: thought {thought?.Length} characters \"{Short(thought)}\", then \"{Short(said)}\"");
@@ -83,6 +87,7 @@ internal static class ThinkingChecks
         Check(Field(toy, "message", "thinking") == null && Field(toy, "message", "content") is { Length: > 0 }, "a model that cannot reason just answers");
         foreach (var (model, can) in new[] { (Qwen, true), (Toy, false) })
             Check((await Ask("/api/show", new { model }))[0].GetProperty("capabilities").EnumerateArray().Any(c => c.GetString() == "thinking") == can, $"/api/show: {model} {(can ? "can" : "cannot")} think");
+        await Read();       // the toy took its place
         var generated = await Ask("/api/generate", new { model = Qwen, prompt = Question, think = true, options = new { temperature = 0, num_predict = 1500 } });
         Check(Join(generated.Select(f => Field(f, "thinking"))) == thought && Join(generated.Select(f => Field(f, "response"))) == said, "/api/generate: the same thoughts and answer");
 
