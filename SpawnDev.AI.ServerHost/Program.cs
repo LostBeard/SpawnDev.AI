@@ -168,6 +168,13 @@ if (args.Length > 0 && args[0] == "vision-test")
     return;
 }
 
+// `tool-count [cuda|opencl] folder [name part]` - counts how the calls of tools go wrong with every model of a folder (ToolCallCount.cs). No gate.
+if (args.Length > 2 && args[0] == "tool-count")
+{
+    Environment.ExitCode = await ToolCallCount.RunAsync(args);
+    return;
+}
+
 // Gate: `split-model-test` - a model in several files is listed, pulled, continued and deleted as one (SplitModelChecks.cs). No network, no GPU. `split-model-test real [cuda|opencl|cpu] [folder]`: the same with a real one, 4.7 GB.
 if (args.Length > 0 && args[0] == "split-model-test")
 {
