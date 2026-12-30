@@ -489,14 +489,30 @@ public sealed class HubModelProvider : IAiModelProvider
     /// <inheritdoc />
     public Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, CancellationToken ct = default) => EstimateDeviceBytesAsync(name, maxSeqLen, null, ct);
 
-    /// <summary>The files' size: the header is not read for it, since the file may not be here. That of the part that sees counts when the load would take it.</summary>
+    /// <summary>
+    /// Of a model that is here, what its header says: the weights, the memory for a chat of <paramref name="maxSeqLen"/> tokens and what it works with. Of one that is not, its files' size alone, and nothing is
+    /// downloaded for more. The part that sees counts when the load would take it.
+    /// </summary>
     public async Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, ModelSettings? settings, CancellationToken ct = default)
     {
         if (Find(name) is not { } opt) return 0;
         bool sees = opt.VisionFile is { } eye && settings?.Pictures != false
             && (settings?.Pictures == true || _source is not ICachingModelSource caching || await IsHereAsync(caching.CacheKey(opt.Repo, eye), caching, ct).ConfigureAwait(false));
-        return opt.ApproxSizeBytes + (sees ? opt.VisionBytes : 0);
+        long eyes = sees ? opt.VisionBytes : 0;
+        // Asked again and again by an app that shows whether a model fits, so the header, with its whole vocabulary, is read once for the same question
+        var question = (opt.Repo, opt.File, maxSeqLen, settings, eyes);
+        if (_estimated is { } known && known.Question == question) return known.Bytes;
+        if (opt is { Chats: true, FilesOf: null } && await InstalledAsync(opt.Name, ct).ConfigureAwait(false) is { SizeBytes: > 0 } here && await HeaderAsync(opt, ct).ConfigureAwait(false) is { } header)
+        {
+            long bytes = ModelSize.Estimate(header, here.SizeBytes, maxSeqLen, settings, eyes);
+            _estimated = new(question, bytes);
+            return bytes;
+        }
+        return opt.ApproxSizeBytes + eyes;
     }
+
+    private sealed record Estimated((string Repo, string File, int Length, ModelSettings? Settings, long Eyes) Question, long Bytes);
+    private volatile Estimated? _estimated;
 
     private static List<string> KeysOf(HubModelOption opt, ICachingModelSource caching) => [.. opt.Others.Select(f => caching.CacheKey(f.Repo, f.File)), StoreKey(opt, caching)];
 

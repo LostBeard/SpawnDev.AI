@@ -17,6 +17,8 @@ Notable changes per release. Stable from 1.1.0.
 - **A load that finds no memory says so with a code of its own:** `model_room`, status 409, in all three protocols. `/api/chat` gives `context_length_exceeded` with the length of the chat and the longest that fits.
 - `AiWorkerClient.ChatStreamAsync` throws an `AiRequestException` with that code, and takes `longPrompt: AiLongPrompt.Refuse` for a caller that shortens a chat itself.
 - In Chrome on an RTX 4070 (context 8,192), with SpawnDev.ILGPU.ML 5.8.89: Gemma 3 4B writes 82 tokens a second (51 with 1.8.0), Gemma 4 E4B 54 (30), Qwen3 4B 95 (66).
+- Before a model from Hugging Face is loaded for the first time, its expected size counts the memory for the chat too, as for models of Ollama and local files. It was the size of its files alone, so
+  `ModelRegistry.CanFitAsync` could say that a model fits which does not, and the other way round for one that is not all on the device (Gemma 4 E2B: 1.9 GB instead of 3.3). Only for a model that is already here; nothing is downloaded for it.
 
 ## SpawnDev.AI.Server 1.8.0 + SpawnDev.AI 1.8.0 + SpawnDev.AI.Hive 1.8.0 - 2026-12-29
 

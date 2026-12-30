@@ -222,7 +222,13 @@ static class VisionChecks
             int loads = 0;
             late.AfterLoad = (_, _, _) => loads++;
             var asks = new AiChatEngine(late) { SuppressThinking = true };
+            // What an app is told before the load: with the memory for the chat, and without what stays off the device (two thirds of Gemma 4 E2B)
+            var fit = await late.CanFitAsync(new ModelRef("late"));
+            long longer = await hub.EstimateDeviceBytesAsync("late", 8192), missing = await hub.EstimateDeviceBytesAsync("nobody", 8192);
             await using (await late.AcquireAsync("late")) { }
+            long held = late.Loaded().Single().Bytes;
+            Check(fit.BytesSource == AiHiveFitBytesSource.Estimate && fit.Bytes >= held && fit.Bytes < 1.3 * held + (100 << 20) && longer > fit.Bytes && missing == 0,
+                $"before the load it is expected to hold {fit.Bytes:N0} bytes (its file has {blindOne.ApproxSizeBytes:N0}), and it holds {held:N0}; with twice the length {longer:N0} are expected");
             bool cameInTime = source.Came;
             string saw;
             try { saw = (await asks.ChatAsync(new AiChatRequest { Model = "late", Messages = [Show(red, Which)], Options = new() { Temperature = 0, MaxOutputTokens = Room } })).Text.Trim().ReplaceLineEndings(" "); }
