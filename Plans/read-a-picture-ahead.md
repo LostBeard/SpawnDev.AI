@@ -6,6 +6,9 @@ Status: built on 2026-12-29 (`AiChatEngine.ReadAheadAsync`, `ahead-test`). The s
 Worf, 12-29, Qwen3.5 0.8B on a GeForce 940MX, a picture of 1,002 tokens: 20 s to the answer on the desktop. Loading the part that sees takes 0.6 to 1 s of it, the picture itself 11, its tokens in the prompt 8. In a browser about 70 s, on the Intel HD 620 of the same laptop, which Chromium takes there:
 looking at the picture 34, reading the prompt with it 32, loading 3.5 (from the differences of whole questions, one run, ML 5.8.88's kernels). The user attaches the picture and then types for some seconds.
 
+**With it (Worf, 12-29, in BrainSpawn, Intel HD 620, Chromium, the same model and picture size, SpawnDev.AI 1.8.1-local.2, one run):** the first word about a new photo comes 2.5 to 2.7 s after sending, before 55.8. Reading it ahead takes 53 to 62 s in the
+background, and 22 s for a picture that is known already, in a new chat.
+
 ## What an app does
 `POST /api/chat` with the body that the question will have, without its words, and `"ahead": true`. `AiWorkerClient.ReadAheadAsync` and the same in `HiveAiClient` take what `ChatStreamAsync` takes. The same body means that everything in
 front of the picture (system prompt, tools, thinking) is the same as in the question later. The answer has no text: `done`, `prompt_eval_count`, and how much of it was read now.
