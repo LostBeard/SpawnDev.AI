@@ -627,7 +627,6 @@ public sealed partial class AiChatEngine : IAiChatService
         if (!looked) await lm.MakeRoomForExpertsAsync(ct).ConfigureAwait(false);
         var prompt = FitPrompt(lm, request.Options, promptMessages, toolsJson, longPrompt, think, seen, whole);
         var (promptIds, stopIds) = (prompt.Ids, prompt.Stops);
-        if (onStart != null) await onStart().ConfigureAwait(false);
         if (!think)
         {
             promptIds = WithThinkingSuppressed(promptIds, lm.Tokenizer, out var how);
@@ -657,6 +656,15 @@ public sealed partial class AiChatEngine : IAiChatService
             think ? request.OnThinking : null, tools: toolsJson != null);
 
         var cfg = ToConfig(request.Options, lm.Generator.Engine);
+        Json.FormedReply? formed = null;
+        if (request.Options.Format is { } format)
+        {
+            var form = FormOf(lm, format, promptIds, stopIds, toolsJson, resumedText);
+            formed = new(form, replying.PushAsync, onDelta == null ? null : text => { if (shownMs < 0) shownMs = sw.ElapsedMilliseconds; return onDelta(text); });
+            cfg.Constraint = new Json.FormConstraint(form);
+        }
+        // From here on nothing refuses the request
+        if (onStart != null) await onStart().ConfigureAwait(false);
         if (toolsJson != null && (cfg.RepetitionPenalty != 1f || cfg.PresencePenalty != 0f) && CallMarks(lm.Tokenizer, promptIds) is var (callOpens, callCloses))
         {
             cfg.PenaltyRestFrom = callOpens;
@@ -686,7 +694,7 @@ public sealed partial class AiChatEngine : IAiChatService
             {
                 if (firstMs < 0) { firstMs = sw.ElapsedMilliseconds; firstDeltaMs = sw.Elapsed.TotalMilliseconds; }
                 else if (secondMs < 0) secondMs = sw.ElapsedMilliseconds;
-                await replying.PushAsync(d).ConfigureAwait(false);
+                await (formed != null ? formed.PushAsync(d) : replying.PushAsync(d)).ConfigureAwait(false);
             };
 
         // Not streamed: a hook that only times the first text delta, so a non-streamed pass reports the same TimeToFirstDeltaMs.
@@ -712,8 +720,9 @@ public sealed partial class AiChatEngine : IAiChatService
             lease.RecordPass(res.Stats, firstDeltaMs >= 0 ? firstDeltaMs - loadMs : null);
 
         // ⚠️ A model that reasons about calling a tool writes the call inside its reasoning ("maybe I should <tool_call>…"). The reader leaves it there: executing it would run a call the model was only considering.
-        if (onDelta == null) await replying.PushAsync(res.Text).ConfigureAwait(false);
+        if (onDelta == null) await (formed != null ? formed.PushAsync(res.Text) : replying.PushAsync(res.Text)).ConfigureAwait(false);
         var reply = await replying.FinishAsync().ConfigureAwait(false);
+        if (formed is { Begun: true }) reply = reply with { Answer = formed.Answer, StillReasoning = false };
         var calls = reply.Calls.Select(c => new AiToolCall(c.Name, c.ArgumentsJson)).ToList();
         var visible = ReplyStreamer.WithCalls(reply.Answer, reply.Calls);
 
@@ -1029,6 +1038,26 @@ public sealed partial class AiChatEngine : IAiChatService
             any ??= (from, to);
         }
         return any;
+    }
+
+    /// <summary>The form that the answer of one pass is held to (<see cref="AiGenerationOptions.Format"/>).</summary>
+    private static Json.AnswerForm FormOf(LoadedModel lm, string format, int[] promptIds, IReadOnlyCollection<int>? stopIds, IReadOnlyList<string>? toolsJson, string? resumedText)
+    {
+        var rule = format == "json" ? Json.JsonRules.AnyText : new Json.JsonRules(JsonSerializer.Deserialize<JsonElement>(format)).Rule;
+        // A reader of its own: the one that takes the text apart gets it later, when the decoder has whole characters and no stop string can begin in them.
+        var reader = ChatTemplates.ReaderFor(lm.Gguf, lm.Tokenizer, resumedText != null ? [] : promptIds, toolsJson);
+        var decoder = System.Text.Encoding.UTF8.GetDecoder();
+        bool InAnswer(int token)
+        {
+            var bytes = lm.Tokenizer.TokenToBytes(token);
+            var chars = new char[bytes.Length + 2];
+            reader.Push(new string(chars, 0, decoder.GetChars(bytes, chars, false)));
+            return reader.InAnswer;
+        }
+        // Marks may open a reasoning or a call before the answer. A model that was told not to think got its closed reasoning with the prompt.
+        var form = new Json.AnswerForm(new Json.TextWalker(rule), lm.Vocabulary, [.. stopIds ?? [], lm.Tokenizer.EosId], lm.Tokenizer.IsReplyMark, marks: true, InAnswer, reader.InAnswer);
+        if (resumedText != null && !form.Resume(resumedText)) throw new ArgumentException("the text to go on with is not in the form that was asked for");
+        return form;
     }
 
     // ── Mapping helpers ──

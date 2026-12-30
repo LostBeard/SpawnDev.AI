@@ -24,7 +24,7 @@ when the router has that engine: *(tools)* `Tools` (`AiToolRegistry`), *(images)
 | `POST /v1/chat/completions` | OpenAI | SSE stream or buffered; `tool_calls` in the response, in a stream after the text. `stream_options.include_usage` adds a chunk with the token counts. |
 | `POST /v1/completions` | OpenAI | One prompt (put to the model as a question, as Ollama does it), SSE stream or buffered. No `suffix`. |
 | `POST /v1/embeddings` *(embeddings)* | OpenAI | The same, as lists of numbers or `encoding_format: "base64"`. |
-| `POST /v1/responses` | OpenAI Responses | SSE stream or buffered; functions as tools. Nothing is kept: `input` brings the whole conversation. 400 for `previous_response_id`, `conversation`, `background`, a `text.format` other than text, and files. OpenAI's own tools (`web_search`, ...) are left out, and the answer's `tools` name what the model had. |
+| `POST /v1/responses` | OpenAI Responses | SSE stream or buffered; functions as tools. Nothing is kept: `input` brings the whole conversation. 400 for `previous_response_id`, `conversation`, `background` and files. OpenAI's own tools (`web_search`, ...) are left out, and the answer's `tools` name what the model had. |
 | `POST /v1/messages` | Anthropic Messages | SSE stream (works with Claude CLI); `tool_use` blocks. |
 | `POST /v1/messages/count_tokens` | Anthropic | Prompt token count, with system prompt and tools. |
 | `POST /v1/images/generations` *(images)* | OpenAI Images | DALL-E-compatible: `prompt`, `model`, `size` (`512x512`, or `auto`), `n` (1 to 4) and `seed`. The answer is always `b64_json`, a PNG. A size the model cannot draw is a 400. |
@@ -57,6 +57,28 @@ stop, pull and rm. What a host decides for such clients (`AllowModelChanges`, `I
 
 A chat without messages, or a generate without a prompt, loads the model; with `keep_alive` 0 it unloads it. Other `keep_alive` values change nothing: a
 model stays in memory until another one needs the room.
+
+## Answers in JSON
+
+A program that reads the answer can ask for JSON, or for the JSON of a schema. The model is held to it while it writes: at each step the tokens that do not fit are left out, so the answer is what the schema says, with any model and at any
+temperature.
+
+| Route | JSON | A schema |
+|---|---|---|
+| `/api/chat`, `/api/generate` | `"format": "json"` | `"format": { ...the schema... }` |
+| `/v1/chat/completions` | `"response_format": { "type": "json_object" }` | `{ "type": "json_schema", "json_schema": { "name": "...", "schema": { ... } } }` |
+| `/v1/responses` | `"text": { "format": { "type": "json_object" } }` | `{ "type": "json_schema", "name": "...", "schema": { ... } }` |
+| `/v1/messages` | - | `"output_config": { "format": { "type": "json_schema", "schema": { ... } } }` |
+
+In C#: `AiGenerationOptions.Format`.
+
+- **Say in the prompt what you want.** The model does not see the schema, only its effect. The form is certain, the values are the model's.
+- **An answer that reaches the token limit is cut off** and is no whole JSON: `done_reason` and `finish_reason` are `length`. Give a text a `maxLength`, a list `maxItems`.
+- A model that thinks does that first, freely. When the request has tools, the model can call one instead of answering.
+- Held to: `type`, `properties`, `required`, `additionalProperties`, `items`, `prefixItems`, `minItems`, `maxItems`, `enum`, `const`, `pattern`, `minLength`, `maxLength`, `minimum` and `maximum` of an integer, `anyOf`, `oneOf` (as `anyOf`), `allOf`,
+  `$ref` inside of the schema, `nullable`, and as `format`: `date`, `time`, `date-time`, `duration`, `email`, `ipv4`, `ipv6`, `uuid`, `uri`. Properties come in the order of the schema. An object that names its properties has no others unless `additionalProperties` says so.
+- Not held to, and not an error: `multipleOf`, `uniqueItems`, the limits of a number that is no integer, other formats, and `format` or a length beside a `pattern`.
+- Any other word that changes the form (`not`, `if`, `patternProperties`, ...), and a pattern that looks around or back, is a 400 that names it.
 
 ## Pictures in a chat
 

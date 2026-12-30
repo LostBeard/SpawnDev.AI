@@ -148,12 +148,57 @@ static class JsonFormChecks
             steps.Add(Fitting(thinks));
             Check(steps[0].StartsWith("<think> </think> <call>") && steps[1].Contains("well") && steps[1].Contains("<end>") && steps[2] == steps[1] && !steps[1].Contains("  ") && steps[4].Contains("{") && !steps[4].Contains("well") && !steps[6].Contains("<call>") && steps[^1] == "<end>",
                 $"the form begins after the reasoning: {string.Join(" | ", steps)}");
-            Check(thinks.Text == "{\"a\":1}" && thinks.Take() == thinks.Text && thinks.Take() == "" && plain.Begun, $"the answer is the text of the form: {thinks.Text}");
+            Check(thinks.Before == "<think>well{</think>\n".Length && plain.Begun && plain.Before == 1, $"it knows where the answer begins: after {thinks.Before} characters, and after {plain.Before}");
+            // the reply with its text split at that place, whatever way the text comes in
             {
-                byte[][] parts = [[(byte)'"'], [0xF0, 0x9F], [0x98, 0x80], [(byte)'<'], "think"u8.ToArray(), [(byte)'>']];
-                var halves = new AnswerForm(new TextWalker(new JsonRules(JsonDocument.Parse("""{"type":"string"}""").RootElement).Rule), new TextVocabulary(parts.Length, id => parts[id]), [], _ => false, false);
-                var said = new List<string>(); foreach (int id in new[] { 0, 1, 2, 3, 4, 5, 0 }) { if (!halves.Fits(id)) said.Add("NO"); halves.Add(id); said.Add(halves.Take()); }
-                Check(string.Join("|", said) == "\"||\U0001F600|<|think|>|\"" && halves.Complete, $"a character in two tokens comes when it is whole, and a mark in a string is text: {string.Join("|", said)}");
+                var vocabularyOfTokens = new TextVocabulary(tokens.Length, id => tokens[id]);
+                var chat = JsonDocument.Parse("""{"type":"object","properties":{"say":{"type":"string"}},"required":["say"]}""").RootElement;
+                string? fault = null; int runs = 0;
+                foreach (var ahead in new[] { "", "\n", "\n\n ", "<think>\u00e4 {\"say\": \U0001F600</think>\n\n" })
+                    foreach (int further in new[] { 0, 1, 8, 1000 })      // so many tokens does the form know before the text of the first of them comes
+                        for (int cut = 1; cut < 12; cut++)
+                        {
+                            const string Json = "{\"say\": \"\u00e4 <think> \U0001F600</think> [x] \"}";
+                            string all = ahead + Json; bool thinking = false; int read = 0;
+                            // single bytes, so that a token ends inside of a character; a mark is one token
+                            var ids = new List<int>(); var given = new List<byte[]>(tokens) { "<think>"u8.ToArray(), "</think>"u8.ToArray() };
+                            int open = tokens.Length, close = open + 1;
+                            for (int at = 0; at < all.Length;)
+                                if (at < ahead.Length && all.AsSpan(at).StartsWith("<think>")) { ids.Add(open); at += 7; }
+                                else if (at < ahead.Length && all.AsSpan(at).StartsWith("</think>")) { ids.Add(close); at += 8; }
+                                else { int n = char.IsHighSurrogate(all[at]) ? 2 : 1; foreach (byte b in Encoding.UTF8.GetBytes(all.Substring(at, n))) ids.Add(b); at += n; }
+                            var form = new AnswerForm(new TextWalker(new JsonRules(chat).Rule), new TextVocabulary(given.Count, id => given[id]), [], id => id >= open, true, id => { if (id == open) thinking = true; if (id == close) thinking = false; return !thinking; });
+                            string before = "", answer = "", text = "";
+                            var formed = new FormedReply(form, s => { before += s; return Task.CompletedTask; }, s => { answer += s; return Task.CompletedTask; });
+                            var bytes = new List<byte>(); int known = 0;
+                            foreach (int id in ids)
+                            {
+                                for (; known < Math.Min(ids.Count, read + 1 + further); known++) { if (!form.Fits(ids[known])) fault ??= $"token {ids[known]} does not fit in {all}"; form.Add(ids[known]); }
+                                bytes.AddRange(given[id]);
+                                if (++read % cut != 0 && read != ids.Count) continue;
+                                string now = Encoding.UTF8.GetString(bytes.ToArray()).TrimEnd('\uFFFD');
+                                if (now.Length > text.Length) { formed.PushAsync(now[text.Length..]).Wait(); text = now; }
+                            }
+                            runs++;
+                            if (answer != Json || formed.Answer != Json || before.TrimEnd() != ahead.TrimEnd() || !form.Complete) fault ??= $"cut every {cut}: before '{before}', answer '{answer}'";
+                        }
+                Check(fault == null, $"{runs} replies: the answer is all of the form, with the marks in its strings{(fault != null ? ": " + fault : "")}");
+
+                // a vocabulary puts a space before a text, and its decoder takes it away again
+                var spaced = new AnswerForm(new TextWalker(new JsonRules(chat).Rule), vocabularyOfTokens, [], _ => false, true);
+                string got = "", first = "";
+                var shorter = new FormedReply(spaced, s => { first += s; return Task.CompletedTask; }, s => { got += s; return Task.CompletedTask; });
+                foreach (char c in "\n {\"say\":\"\"}") spaced.Add(c);
+                foreach (char c in " {\"say\":\"\"}") shorter.PushAsync(c.ToString()).Wait();      // the first character is gone
+                Check(got == "{\"say\":\"\"}" && first == " ", $"a space that the decoder drops takes nothing from the answer: {got}");
+
+                // an answer that goes on
+                var on = new AnswerForm(new TextWalker(new JsonRules(chat).Rule), vocabularyOfTokens, [], _ => false, true);
+                bool fits = on.Resume("{\"say\": \"a"); got = "";
+                var rest = new FormedReply(on, _ => Task.CompletedTask, s => { got += s; return Task.CompletedTask; });
+                foreach (char c in " b\"}") on.Add(c);
+                rest.PushAsync(" b").Wait(); rest.PushAsync("\"}").Wait();
+                Check(fits && got == " b\"}" && on.Complete && !new AnswerForm(new TextWalker(new JsonRules(chat).Rule), vocabularyOfTokens, [], _ => false, true).Resume("Red, "), $"an answer goes on inside of a string, and another text cannot: '{got}'");
             }
             var calls = Form(true); foreach (var w in new[] { "<call>", "well", "</call>" }) calls.Add(Id(w));
             Check(calls.Fits(Id("<end>")), "a call of a tool instead of the answer may be all");
@@ -205,7 +250,7 @@ static class JsonFormChecks
         }
     }
 
-    static string Why(byte[] text, JsonElement schema)
+    internal static string Why(byte[] text, JsonElement schema)
     {
         try { new UTF8Encoding(false, true).GetString(text); } catch (DecoderFallbackException e) { return $"no UTF-8 at {e.Index}: {Convert.ToHexString(text)}"; }
         try { using var parsed = JsonDocument.Parse(text, new() { MaxDepth = 1000 }); return Fits(parsed.RootElement, schema, schema) ? "fits" : "JSON, but not of this schema"; } catch (JsonException e) { return e.Message; }

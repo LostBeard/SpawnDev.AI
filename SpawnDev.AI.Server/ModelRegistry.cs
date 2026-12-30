@@ -24,6 +24,9 @@ public sealed class LoadedModel : IDisposable, IDeviceSized
     /// <summary>Why it cannot be shown pictures, when it could with another setting or file. Null: it can, or it is a model that never could.</summary>
     internal string? BlindBecause { get; init; }
     internal PictureShelf Pictures { get; } = new();
+    /// <summary>The model's tokens in the order of their bytes, for answers in a form (<see cref="AiGenerationOptions.Format"/>). Made for the first of them.</summary>
+    internal Json.TextVocabulary Vocabulary => _vocabulary ??= new(Tokenizer.VocabSize, Tokenizer.TokenToBytes);
+    private Json.TextVocabulary? _vocabulary;
     /// <summary>Opens the part that sees, for a model that was loaded without it. Null: it is there, or there is none.</summary>
     internal Func<CancellationToken, Task<Stream?>>? SeeingPart { get; init; }
     /// <summary>For a model that was loaded without its part that sees because the file was not there: whether it is there now. Null for every other model.</summary>

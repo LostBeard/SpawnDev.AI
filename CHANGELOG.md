@@ -4,6 +4,8 @@ Notable changes per release. Stable from 1.1.0.
 
 ## Next
 
+- **Answers in JSON, and in the JSON of a schema:** `format` in Ollama's routes, `response_format` and `text.format` in OpenAI's, `output_config.format` in Anthropic's, `AiGenerationOptions.Format` in C#. The model is held to it while it
+  writes, so the form is certain. Until now Ollama's and `/v1/chat/completions`' were ignored without a word. [Answers in JSON](Docs/protocols.md#answers-in-json). Gated by `json-test` and `format-test`.
 - **A picture can be read while the user still types:** `AiWorkerClient.ReadAheadAsync` (and `HiveAiClient`), `"ahead": true` in `/api/chat`. The question then has only its own words to wait for: 196 ms to the first word instead of 649 with Qwen 3.5 0.8B and a picture of 1152 x 864 in Chrome on an RTX 4070, with the same answer. Gated by `ahead-test`.
 - **The same for an old chat that somebody goes on with.** It is read, and its model made longer where it needs that, while the first words are typed. A chat of 9,550 tokens with Qwen3 0.6B in Chrome on an RTX 4070: 0.8 s to the answer
   instead of 5.0. Any other message goes first and stops the reading, also while the model looks at a picture.

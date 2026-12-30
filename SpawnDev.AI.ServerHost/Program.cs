@@ -168,6 +168,13 @@ if (args.Length > 0 && args[0] == "thinking-test")
     return;
 }
 
+// Gate: `format-test [cuda|opencl|cpu] folder [name part]` - answers in the form of a JSON schema, with every model of that folder and over HTTP (FormatChecks.cs).
+if (args.Length > 0 && args[0] == "format-test")
+{
+    Environment.ExitCode = await FormatChecks.RunAsync(args);
+    return;
+}
+
 // Gate: `ahead-test [cuda|opencl|cpu] folder` - a picture is read while the user still types, with a model and its mmproj file in that folder (AheadChecks.cs).
 if (args.Length > 0 && args[0] == "ahead-test")
 {

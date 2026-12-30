@@ -21,26 +21,29 @@ internal sealed class AnswerForm(TextWalker walker, TextVocabulary vocabulary, I
     /// <summary>The form is complete: nothing but the end can follow.</summary>
     public bool Complete => _answering && _place.MustEnd && _place.CanEnd;
 
-    /// <summary>
-    /// The text of the answer so far. This IS the answer: whoever looks for marks in it (a reasoning, a call of a tool) would find those that a string of the
-    /// JSON contains, and split it there.
-    /// </summary>
-    public string Text => _text.ToString();
-
-    /// <summary>The answer has begun: from here on the reply is <see cref="Text"/>.</summary>
+    /// <summary>The answer has begun: from here on the reply is the text of the form, whatever marks a string of the JSON contains.</summary>
     public bool Begun => _begun;
 
-    /// <summary>The text that came since the last call.</summary>
-    public string Take()
+    /// <summary>How many characters the reply had before its answer began (<see cref="Begun"/>): reasoning, calls of tools, empty lines.</summary>
+    public int Before { get; private set; }
+
+    /// <summary>The first character of the answer that is no white space.</summary>
+    public char First { get; private set; }
+
+    private readonly System.Text.Decoder _decoder = System.Text.Encoding.UTF8.GetDecoder();     // a token can end inside of a character
+    private char[] _chars = new char[64];
+
+    /// <summary>Goes on with an answer whose beginning was written before.</summary>
+    /// <returns>Whether that beginning fits the form.</returns>
+    public bool Resume(string text)
     {
-        var more = _text.ToString(_taken, _text.Length - _taken);
-        _taken = _text.Length;
-        return more;
+        if (walker.After(walker.Start, System.Text.Encoding.UTF8.GetBytes(text)) is not { } place) return false;
+        (_place, _answering, _begun, Resumed) = (place, true, true, true);
+        return true;
     }
 
-    private readonly System.Text.StringBuilder _text = new();
-    private readonly System.Text.Decoder _decoder = System.Text.Encoding.UTF8.GetDecoder();     // a token can end inside of a character
-    private int _taken;
+    /// <summary>The answer goes on with a text that was written before (<see cref="Resume"/>).</summary>
+    public bool Resumed { get; private set; }
 
     /// <summary>How many tokens did not fit (a measure for how much the form costs).</summary>
     public int Misfits { get; private set; }
@@ -71,15 +74,16 @@ internal sealed class AnswerForm(TextWalker walker, TextVocabulary vocabulary, I
         if (_ends.Contains(token)) return;
         if (_answering && !isMark(token))
         {
-            _place = walker.After(_place, vocabulary.BytesOf(token)) ?? throw new InvalidOperationException($"token {token} does not fit, and was written");
-            if (!_begun && !IsSpace(vocabulary.BytesOf(token))) _begun = true;
-            if (!_begun) { inAnswer?.Invoke(token); return; }
             var bytes = vocabulary.BytesOf(token);
-            var chars = new char[bytes.Length + 2];
-            _text.Append(chars, 0, _decoder.GetChars(bytes, chars, false));
+            _place = walker.After(_place, bytes) ?? throw new InvalidOperationException($"token {token} does not fit, and was written");
+            if (_begun) return;
+            int first = bytes.IndexOfAnyExcept(" \t\r\n"u8);
+            if (first < 0) { Count(token); inAnswer?.Invoke(token); return; }
+            (First, _begun) = ((char)bytes[first], true);       // JSON begins with an ASCII character
             return;
         }
         _left = true;
+        Count(token);
         _answering = inAnswer?.Invoke(token) ?? true;
         if (_answering) _place = walker.Start;
     }
@@ -105,5 +109,10 @@ internal sealed class AnswerForm(TextWalker walker, TextVocabulary vocabulary, I
         if (!any) throw new InvalidOperationException("no token of this model can continue the text in the form that was asked for");
     }
 
-    private static bool IsSpace(ReadOnlySpan<byte> text) { foreach (byte b in text) if (b is not (0x20 or 0x09 or 0x0A or 0x0D)) return false; return true; }
+    private void Count(int token)
+    {
+        var bytes = vocabulary.BytesOf(token);
+        if (_chars.Length < bytes.Length + 2) _chars = new char[bytes.Length + 2];
+        Before += _decoder.GetChars(bytes, _chars, false);
+    }
 }
