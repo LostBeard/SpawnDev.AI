@@ -13,7 +13,7 @@ internal static class ToolCallCount
 {
     private enum Kind { Right, NotReadable, NoSuchTool, BreaksTheSchema, WrongTool, WrongValues, NoCall, CutOff }
 
-    private static string Tool(string name, string description, string parameters) => $$"""{"type":"function","function":{"name":"{{name}}","description":"{{description}}","parameters":{{parameters}}}}""";
+    private static string Tool(string name, string description, string parameters) => $$$"""{"type":"function","function":{"name":"{{{name}}}","description":"{{{description}}}","parameters":{{{parameters}}}}}""";
 
     private static readonly (string Name, string Json)[] Tools =
     [

@@ -129,8 +129,8 @@ static class SplitModelChecks
             host.Broken = null;
             host.Asked.Clear();
             Check(await PullAsync(Name) == "" && !host.Asked.Contains(Second) && host.Asked.Contains(Third) && host.Asked.Contains(First), $"the next pull brings what is missing, and that alone: {string.Join(", ", host.Asked.Distinct())}");
-            // (with the 1,000 bytes of the file that sees: whether the model has a use for that is known when it is here)
-            Check(asked is [601_000, 401_000], $"the host of the server is asked about what is still missing: {string.Join(", ", asked)}");
+            // (with the 1,000 bytes of the file that sees and the 1,100 of the one that drafts: whether the model has a use for them is known when it is here)
+            Check(asked is [602_100, 402_100], $"the host of the server is asked about what is still missing: {string.Join(", ", asked)}");
             Check(told[^1] is { CompletedBytes: 600_000, TotalBytes: 600_000 } && told.Zip(told.Skip(1)).All(p => p.First.CompletedBytes <= p.Second.CompletedBytes), $"its progress counts all files and never goes back: {string.Join(", ", told.Select(p => p.CompletedBytes).Distinct())}");
             Check(found is { ApproxSizeBytes: 600_000, Parts.Count: 3 } && (await provider.InstalledAsync(Name))?.SizeBytes == 600_000 && await provider.CachedFractionAsync(Name) == 1 && (await provider.ListCachedAsync()).SequenceEqual([Name]), "it is installed, with the size of all of them");
 

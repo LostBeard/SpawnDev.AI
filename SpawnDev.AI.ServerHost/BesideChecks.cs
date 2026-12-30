@@ -13,7 +13,7 @@ internal static class BesideChecks
 {
     private const string Line = "The weather is nice today, and the children are playing in the garden.";
     private const string Question = "Explain in detail how a sailing ship is built, step by step.";
-    private const int Rounds = 4;
+    private const int Rounds = 3, MostAnswers = 20;
 
     public static async Task<int> RunAsync(string[] args)
     {
@@ -33,7 +33,7 @@ internal static class BesideChecks
 
         async Task<(string Text, double Speed, bool? Recorded)> Chat()
         {
-            var answer = await chat.ChatAsync(new AiChatRequest { Model = model.Name, Messages = [new("user", Question)], Options = new() { Strategy = "greedy", Temperature = 0, MaxOutputTokens = 600 } });
+            var answer = await chat.ChatAsync(new AiChatRequest { Model = model.Name, Messages = [new("user", Question)], Options = new() { Strategy = "greedy", Temperature = 0, MaxOutputTokens = 300 } });
             return (answer.Text, (answer.GeneratedTokens - 1) / (answer.Timings!.EvalMs!.Value / 1000), registry.RunInfo(model.Name)!.StepRecorded);
         }
         Task<AiSpeech> Speak() => voice.SpeakWithVoiceAsync(Line, AiVoiceEngine.DefaultKokoroVoiceId);
@@ -61,6 +61,7 @@ internal static class BesideChecks
                         var fault = await work();
                         if (fault != null) lock (wrong) wrong.Add($"{who}: {fault}");
                         if (!Volatile.Read(ref done)) count();
+                        await Task.Delay(300);      // a voice is faster than what it says, and waits
                     }
                 }
                 catch (Exception ex) { lock (wrong) wrong.Add($"{who}: {ex.GetType().Name} {ex.Message}"); }
@@ -72,16 +73,28 @@ internal static class BesideChecks
                     : now.Samples.Zip(said.Samples, (a, b) => Math.Abs(a - b)).Max() is var most && most > 0.02 ? $"other audio, by up to {most:F3}" : null;
             }, () => spoken++));
             var listening = Task.Run(() => Beside("the writing down", async () => await Hear() is var text && text != heard ? $"'{text}'" : null, () => written++));
-            (string Text, double Speed, bool? Recorded) beside = default;
-            string? broke = null;
-            try { beside = await Task.Run(Chat); }
-            catch (Exception ex) { broke = $"{ex.GetType().Name} {ex.Message}"; }
+            // Until both have been at it from the beginning to the end of an answer; the model is loaded for each, so that each records anew
+            int answers = 0;
+            double speed = 0;
+            List<string> chats = [];
+            try
+            {
+                while (answers < MostAnswers && (answers < 3 || Volatile.Read(ref spoken) < 2 || Volatile.Read(ref written) < 2))
+                {
+                    if (answers > 0) await registry.EvictAsync();
+                    var beside = await Task.Run(Chat);
+                    answers++;
+                    speed += beside.Speed;
+                    int same = beside.Text.Zip(alone.Text).TakeWhile(p => p.First == p.Second).Count();
+                    if (beside.Text != alone.Text) chats.Add($"answer {answers} is the same for {same} of {alone.Text.Length} characters, then '{beside.Text[same..Math.Min(beside.Text.Length, same + 60)]}'");
+                    if (beside.Recorded != alone.Recorded) chats.Add($"answer {answers}: step recorded: {beside.Recorded}");
+                }
+            }
+            catch (Exception ex) { chats.Add($"{ex.GetType().Name} {ex.Message}"); }
             finally { Volatile.Write(ref done, true); }
             await Task.WhenAll(speaking, listening);
-            int same = broke != null ? 0 : beside.Text.Zip(alone.Text).TakeWhile(p => p.First == p.Second).Count();
-            Check(broke == null && beside.Text == alone.Text, $"round {round + 1}: the chat says the same as alone, {beside.Speed:F1} tokens/s ({broke ?? $"the same for {same} of {alone.Text.Length} characters"})");
-            Check(beside.Recorded == alone.Recorded, $"round {round + 1}: its step is recorded as it is alone ({beside.Recorded}, alone {alone.Recorded})");
-            Check(wrong.Count == 0 && spoken > 0 && written > 0, $"round {round + 1}: meanwhile {spoken} times spoken and {written} times written down, as alone ({string.Join("; ", wrong.Take(3))})");
+            Check(chats.Count == 0 && answers > 0, $"round {round + 1}: {answers} answers with a voice beside them say the same as alone, recorded in the same way, {speed / Math.Max(1, answers):F0} tokens/s ({string.Join("; ", chats.Take(3))})");
+            Check(wrong.Count == 0 && spoken > 1 && written > 1, $"round {round + 1}: meanwhile {spoken} times spoken and {written} times written down, as alone ({string.Join("; ", wrong.Take(3))})");
         }
         Console.WriteLine($"RESULTS: Failed: {failures}");
         return failures;

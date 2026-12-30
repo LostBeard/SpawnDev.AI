@@ -143,7 +143,7 @@ Nothing is loaded by this: the next request loads the model anew if its settings
 | `pictures` | The part of a model that sees. `true`: loaded with the model, and fetched if it isn't here. `false`: never, and pictures are refused. | loaded with the first picture |
 
 GET gives them back as `settings`, and in `running` what a loaded model really runs with (`null`: it isn't loaded): `engine`, `contextLength`, `kvPrecision`, `drafts`, `lastDrafts` (`steps`, `drafted`, `right` of the last answer),
-`expertMemoryBytes`, `expertMisses`, `expertsStayInFile`, `pictures`, `noPicturesBecause`, and `stepRecorded`: whether the work for one token is recorded and only played again for the next, which is faster (`null`: not known).
+`expertMemoryBytes`, `expertMisses`, `expertsStayInFile`, `pictures`, `noPicturesBecause`, and `stepRecorded`: whether the work for one token is recorded and only played again for the next, which is faster (`null`: not known; with drafts whole rounds are recorded instead).
 
 ## A model that finds no memory
 
