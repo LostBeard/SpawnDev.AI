@@ -47,6 +47,8 @@ public sealed class AiGenerationOptions
     public int? RepeatLastN { get; set; }
     /// <summary>Seed for deterministic sampling, or null.</summary>
     public int? Seed { get; set; }
+    /// <summary>Write on until <see cref="MaxOutputTokens"/>, also when the model says that it is done. For measuring speed, and for making a model ready.</summary>
+    public bool IgnoreEos { get; set; }
     /// <summary>Extra stop strings (protocol "stop" / "stop_sequences").</summary>
     public string[]? Stops { get; set; }
 }

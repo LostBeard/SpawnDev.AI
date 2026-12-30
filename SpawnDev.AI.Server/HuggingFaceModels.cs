@@ -72,6 +72,10 @@ public sealed record HubFile(string Name, string Repo, string File, long SizeByt
     public string? VisionFile { get; init; }
     /// <summary>Its size. <see cref="SizeBytes"/> does not count it.</summary>
     public long VisionBytes { get; init; }
+    /// <summary>The file of the repository with the small model that drafts for this one (mtp-*.gguf). Null: none.</summary>
+    public string? DraftFile { get; init; }
+    /// <summary>Its size. <see cref="SizeBytes"/> does not count it.</summary>
+    public long DraftBytes { get; init; }
 
     /// <summary>How many files it is in: more than one after llama.cpp's gguf-split.</summary>
     public int Parts { get; init; } = 1;
@@ -195,9 +199,11 @@ public sealed class HuggingFaceModels(HttpClient http)
     {
         var all = await TreeAsync(repo, ct).ConfigureAwait(false);
         var eyes = all.Keys.Where(VisionPart.Is).ToList();
+        var drafts = all.Keys.Where(DraftPart.Is).ToList();
         List<HubFile> files = [.. WholeModels(all.Keys).Select(parts => new HubFile("", repo, parts[0], parts.Sum(p => all[p].Size), LocalModels.QuantizationOf(LocalModels.NameOf(parts[0])) ?? "",
             parts.Length == 1 ? all[parts[0]].Sha256 : null) { Parts = parts.Length })
-            .Select(f => VisionPart.InOrder(eyes, f.File).FirstOrDefault() is { } eye ? f with { VisionFile = eye, VisionBytes = all[eye].Size } : f)];
+            .Select(f => VisionPart.InOrder(eyes, f.File).FirstOrDefault() is { } eye ? f with { VisionFile = eye, VisionBytes = all[eye].Size } : f)
+            .Select(f => DraftPart.InOrder(drafts, f.File).FirstOrDefault() is { } small ? f with { DraftFile = small, DraftBytes = all[small].Size } : f)];
         return [.. Named(repo, files).OrderBy(f => f.SizeBytes)];
     }
 

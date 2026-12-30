@@ -79,6 +79,7 @@ static class SplitModelChecks
         void Check(bool ok, string what) { Console.WriteLine($"TEST: {what}|{(ok ? "PASS" : "FAIL")}"); if (!ok) failures++; }
         await NamesAsync(Check);
         await VisionAsync(Check);
+        await DraftsAsync(Check);
         await NotSavedAsync(Check);
         var host = new Host { [First] = Bytes(300_000, 1), [Second] = Bytes(200_000, 2), [Third] = Bytes(100_000, 3), ["toy-Q8_0.gguf"] = Bytes(50_000, 4), ["toy-F16-00001-of-00001.gguf"] = Bytes(60_000, 5),
             ["toy-Q5_K_M-00001-of-00002.gguf"] = Bytes(1000, 6), ["toy-Q6_K-00002-of-00002.gguf"] = Bytes(1000, 7), ["mmproj-toy-F16.gguf"] = Bytes(1000, 8), ["MTP/mtp-toy-Q8_0.gguf"] = Bytes(1100, 11), ["toy-dflash2-Q4_K_M.gguf"] = Bytes(1200, 12), ["draft-toy-F16.gguf"] = Bytes(1300, 13), ["imatrix.gguf"] = Bytes(1400, 14), ["other-Q8_0-00001-of-00002.gguf"] = Bytes(40_000, 9), ["other-Q8_0-00002-of-00002.gguf"] = Bytes(41_000, 10) };
@@ -347,6 +348,60 @@ static class SplitModelChecks
             check(await provider.DeleteAsync($"hf.co/{Repo}:Q8_0") && !await Here(Large) && await Here(Reader) && !await Here(Eye), "with the last one that uses it, it goes");
         }
         finally { Directory.Delete(folder, true); }
+    }
+
+    /// <summary>The small model that drafts for a large one: which file a model names, when it is fetched, and when it goes. As in Unsloth's repositories of Gemma 4.</summary>
+    static async Task DraftsAsync(Action<bool, string> check)
+    {
+        const string Small = "gem-Q4_K_M.gguf", Large = "gem-Q8_0.gguf", Other = "reader-Q6_K.gguf", Eye = "mmproj-F16.gguf", Draft = "MTP/mtp-gem-Q8_0.gguf";
+        var host = new Host { [Small] = Header("gemma4", 1), [Large] = Header("gemma4", 2), [Other] = Header("qwen2", 3), [Eye] = Bytes(9000, 21), [Draft] = Bytes(4000, 24), ["MTP/mtp-gem-BF16.gguf"] = Bytes(7000, 25), ["mtp-gem.gguf"] = Bytes(4000, 26) };
+        using var web = new HttpClient(host);
+        var hub = new HuggingFaceModels(web) { BaseUrl = "https://hub.test" };
+        var files = await hub.FilesAsync(Repo);
+        check(files.Count == 3 && files.All(f => f is { DraftFile: Draft, DraftBytes: 4000, VisionFile: Eye }), $"draft models are no models of the list, and the one in Q8_0 comes first: {string.Join(", ", files.Select(f => $"{f.File} {f.DraftFile}"))}");
+        var folder = Directory.CreateTempSubdirectory("split-model-test-drafts").FullName;
+        try
+        {
+            var store = new FileModelStore(folder);
+            var source = new HttpClientModelSource(web, store);
+            List<HubModelOption> told = [];
+            // As a host remembers a model from the time when a pull knew the part that sees, and not this file
+            var provider = new HubModelProvider(source, web, [new($"hf.co/{Repo}:Q8_0", Repo, Large, 100) { VisionFile = Eye, VisionBytes = 9000 }]) { HuggingFace = hub, OnFound = told.Add, BringsDraftModels = false };
+            async Task<bool> Here(string file) => await store.GetStateAsync(source.CacheKey(Repo, file)) is { Exists: true, Complete: true };
+            async Task<List<string>> Pull(string tag)
+            {
+                lock (host.Asked) host.Asked.Clear();
+                await provider.PullAsync($"hf.co/{Repo}:{tag}", _ => Task.CompletedTask);
+                lock (host.Asked) return [.. host.Asked.Distinct()];
+            }
+            var without = await Pull("Q8_0");
+            check(without.SequenceEqual([Large, Eye]), $"a host whose device has no use for drafts does not get the file: {string.Join(", ", without)}");
+            provider.BringsDraftModels = true;
+            var later = await Pull("Q8_0");
+            check(later.SequenceEqual([Draft]) && await Here(Draft) && told.Exists(o => o is { File: Large, DraftFile: Draft, DraftBytes: 4000, VisionFile: Eye }), $"for a model that is here, another pull brings that file alone, and the host is told: {string.Join(", ", later)}");
+            check((await Pull("Q8_0")).Count == 0, "and the next one nothing");
+            var all = await Pull("Q4_K_M");
+            check(all.SequenceEqual([Small]), $"another quantization shares it: {string.Join(", ", all)}");
+            var other = await Pull("Q6_K");
+            check(other.SequenceEqual([Other]), $"a model of another kind leaves it: {string.Join(", ", other)}");
+            check(await provider.DeleteAsync($"hf.co/{Repo}:Q4_K_M") && await Here(Draft), "deleting one model leaves it to the other");
+            check(await provider.DeleteAsync($"hf.co/{Repo}:Q8_0") && !await Here(Draft) && !await Here(Eye) && await Here(Other), "with the last one that uses it, it goes");
+            var whole = await Pull("Q4_K_M");
+            check(whole.SequenceEqual([Small, Eye, Draft]), $"a new model comes with both: {string.Join(", ", whole)}");
+        }
+        finally { Directory.Delete(folder, true); }
+
+        // The same choice on the local disk: beside the model, in the folder MTP under it, and in the folder above
+        var disk = Directory.CreateTempSubdirectory("split-model-test-beside").FullName;
+        try
+        {
+            void Put(string file) { var path = Path.Combine(disk, file); Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllBytes(path, Header("gemma4", 1)); }
+            foreach (var file in new[] { "a/one-Q4_K_M.gguf", "a/mtp-two-Q8_0.gguf", "a/mtp-one-BF16.gguf", "a/mtp-one-Q8_0.gguf", "b/three-Q4_K_M.gguf", "b/MTP/mtp-three-Q8_0.gguf", "c/Q4/four-Q4_K_M.gguf", "c/mtp-four.gguf", "d/five-Q4_K_M.gguf" }) Put(file);
+            var found = LocalModels.FindFolder(disk).ToDictionary(m => m.Name, m => string.Join(", ", m.DraftFiles.Select(Path.GetFileName)));
+            check(found.Count == 4 && found.Values.Order(StringComparer.Ordinal).SequenceEqual(["", "mtp-four.gguf", "mtp-one-Q8_0.gguf, mtp-one-BF16.gguf, mtp-two-Q8_0.gguf", "mtp-three-Q8_0.gguf"]),
+                $"files beside a model on the disk: {string.Join("; ", found.Select(f => $"{f.Key}: {f.Value}"))}");
+        }
+        finally { Directory.Delete(disk, true); }
     }
 
     /// <summary>A GGUF file without tensors.</summary>

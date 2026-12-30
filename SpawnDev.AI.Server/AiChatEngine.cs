@@ -149,13 +149,16 @@ public sealed partial class AiChatEngine : IAiChatService
             stop.Token.ThrowIfCancellationRequested();
             if (!warm)
             {
+                // Rounds with drafts have to be timed before the engine knows whether they pay (Gemma 4 E4B: 5.7 s; without it the first answer ran at half the speed, Tuvok, 2026-12-29). A short answer would end before that.
+                int rounds;
+                await using (var loaded = await _registry.AcquireAsync(model, stop.Token).ConfigureAwait(false)) rounds = loaded.Model.Generator.TokensToKnowRounds;
                 await GenerateAsync(new AiChatRequest
                 {
                     Model = model,
-                    Messages = [new("user", "Hi")],
+                    Messages = [new("user", rounds > 0 ? "Tell me in three sentences what you can do." : "Hi")],
                     // In the browser the generator records the step that writes a token, but only when at least 8 are still to come after the one from the prompt. With 8 in all it recorded nothing here,
                     // and the first answer had to, 3 seconds behind its first token with Qwen4 35B-A3B on an RTX 2060 (Lore, 2026-12-29).
-                    Options = new AiGenerationOptions { MaxOutputTokens = 10, Strategy = "greedy" },
+                    Options = new AiGenerationOptions { MaxOutputTokens = Math.Max(10, rounds), IgnoreEos = rounds > 0, Strategy = "greedy" },
                 }, null, null, stop.Token).ConfigureAwait(false);
                 stop.Token.ThrowIfCancellationRequested();
                 _warmedModel = model;
@@ -1057,6 +1060,7 @@ public sealed partial class AiChatEngine : IAiChatService
         // the session engine (which rejects min-p) instead of failing for a filter that would not apply
         MinP = o.Temperature > 0 && o.Strategy != "greedy" ? o.MinP : 0f,   // greedy is the STRATEGY (a temperature of 0 leaves Temperature at its default)
         PresencePenalty = o.PresencePenalty,
+        IgnoreEos = o.IgnoreEos,
     };
 
     private static AiStopKind ToStopKind(StopReason r) => r switch

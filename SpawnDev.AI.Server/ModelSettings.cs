@@ -19,7 +19,10 @@ public sealed record ModelSettings
     /// <summary>For a mixture of experts: device memory for its experts. The ones that are not there are read while the model answers. Null: as much as there is room for.</summary>
     public long? ExpertCacheBytes { get; init; }
 
-    /// <summary>Whether a model that can draft its own next tokens (Qwen4's MTP block) does so. Null: where that changes nothing but the speed.</summary>
+    /// <summary>
+    /// Whether a model has its next tokens drafted, by a block of its own (Qwen4) or by a small model in a file beside it (Gemma 4, mtp-*.gguf). Null: where that changes nothing but the speed, so far on CUDA, and where the device has room for it.
+    /// True: also elsewhere, and the file is fetched if it is not here.
+    /// </summary>
     public bool? Drafts { get; init; }
 
     /// <summary>
@@ -50,7 +53,7 @@ public sealed record ModelRunInfo(GgufEngine Engine, int ContextLength, KVCacheP
     public bool? StepRecorded { get; init; }
 
     internal static ModelRunInfo Of(LoadedModel model) => new(model.Generator.Engine, model.ContextLength, model.Generator.KvPrecision,
-        model.Session?.HasMtp == true && model.Generator.UseDrafts, model.Generator.LastDrafts,
+        model.Session?.HasDrafts == true && model.Generator.UseDrafts, model.Generator.LastDrafts,
         model.Generator.ExpertMemoryBytes, model.Generator.ExpertMisses, model.Generator.ExpertsStayInFile) { Pictures = model.CanSee, NoPicturesBecause = model.BlindBecause, StepRecorded = model.Generator.Engine == GgufEngine.Generator ? model.Generator.DecodeCaptureInfo != null : null };
 }
 

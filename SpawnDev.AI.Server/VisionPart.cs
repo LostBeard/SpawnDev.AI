@@ -13,17 +13,23 @@ internal static class VisionPart
     /// twice the memory for the same answers, and a quantized one is the last choice.
     /// </summary>
     public static IEnumerable<string> InOrder(IEnumerable<string> files, string model)
+        => InOrder(files.Where(Is), model, "mmproj", quantization => quantization switch { "F16" => 0, "BF16" => 1, "F32" => 2, null => 3, _ => 4 });
+
+    /// <summary>The same for another kind of file beside a model.</summary>
+    /// <param name="word">What its name has beside the model's.</param>
+    /// <param name="place">The place of a quantization, the best is the lowest. Null: the name says none.</param>
+    public static IEnumerable<string> InOrder(IEnumerable<string> files, string model, string word, Func<string?, int> place)
     {
         var name = Bare(model);
-        return files.Where(Is).OrderBy(f => Bare(f) is { Length: > 0 } its && (its.Contains(name, StringComparison.OrdinalIgnoreCase) || name.Contains(its, StringComparison.OrdinalIgnoreCase)) ? 0 : 1)
-            .ThenBy(f => LocalModels.QuantizationOf(LocalModels.NameOf(f)) switch { "F16" => 0, "BF16" => 1, "F32" => 2, null => 3, _ => 4 }).ThenBy(f => f, StringComparer.Ordinal);
+        return files.OrderBy(f => Bare(f) is { Length: > 0 } its && (its.Contains(name, StringComparison.OrdinalIgnoreCase) || name.Contains(its, StringComparison.OrdinalIgnoreCase)) ? 0 : 1)
+            .ThenBy(f => place(LocalModels.QuantizationOf(LocalModels.NameOf(f)))).ThenBy(f => f, StringComparer.Ordinal);
 
         // the name without the word, the quantization and what joined them
-        static string Bare(string file)
+        string Bare(string file)
         {
             var name = LocalModels.NameOf(file);
             if (LocalModels.QuantizationOf(name) is { } q) name = name.Replace(q, "", StringComparison.OrdinalIgnoreCase);
-            return name.Replace("mmproj", "", StringComparison.OrdinalIgnoreCase).Replace("model", "", StringComparison.OrdinalIgnoreCase).Trim('-', '_', '.');
+            return name.Replace(word, "", StringComparison.OrdinalIgnoreCase).Replace("model", "", StringComparison.OrdinalIgnoreCase).Trim('-', '_', '.');
         }
     }
 

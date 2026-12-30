@@ -168,6 +168,13 @@ if (args.Length > 0 && args[0] == "vision-test")
     return;
 }
 
+// Gate: `draft-test [cuda|opencl] folder [another model's draft file]` - a model with the small one beside it that drafts for it (DraftChecks.cs).
+if (args.Length > 2 && args[0] == "draft-test")
+{
+    Environment.ExitCode = await DraftChecks.RunAsync(args);
+    return;
+}
+
 // `tool-count [cuda|opencl] folder [name part]` - counts how the calls of tools go wrong with every model of a folder (ToolCallCount.cs). No gate.
 if (args.Length > 2 && args[0] == "tool-count")
 {

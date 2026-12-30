@@ -118,7 +118,7 @@ public sealed class OllamaCacheModelProvider : IAiModelProvider
         if (FastInt8Decode is bool int8)
             SpawnDev.ILGPU.ML.Kernels.FusedDequantMatMul.Int8ActGemv = int8;
         return await GgufFiles.LoadAsync([meta.GgufPath], new AiModelInfo(meta.Name, meta.GgufSize, "gguf", QuantOf(meta.Name), 0, Capabilities(meta)), accelerator, maxSeqLen,
-            enableWebGPUDecodeCapture, Engine, lora, settings, meta.MmprojPath is { } eye ? [eye] : [], ct).ConfigureAwait(false);
+            enableWebGPUDecodeCapture, Engine, lora, settings, meta.MmprojPath is { } eye ? [eye] : [], [], ct).ConfigureAwait(false);
     }
 
     private static IReadOnlyList<string> Capabilities(OllamaModel m)

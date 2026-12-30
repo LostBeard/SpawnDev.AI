@@ -22,6 +22,8 @@ public sealed record LocalModel(string Name, string Path, long SizeBytes, DateTi
     public IReadOnlyList<string> Parts { get => field ?? [Path]; init; }
     /// <summary>Files beside it that may hold the part of it that sees (mmproj), the likeliest first. Which one belongs to it, if any, is known when it is loaded.</summary>
     public IReadOnlyList<string> VisionFiles { get; init; } = [];
+    /// <summary>Files beside it that may be the small model that drafts for it (mtp-*.gguf), the likeliest first.</summary>
+    public IReadOnlyList<string> DraftFiles { get; init; } = [];
 
     /// <summary>Its bytes, all files as one stream. Others may delete them meanwhile, as Ollama does with a model it is told to remove: the name goes at once, the bytes when the stream is closed.</summary>
     public Stream OpenRead() => GgufFiles.Open(Parts);
@@ -66,6 +68,7 @@ public static partial class LocalModels
         var all = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = 0, MaxRecursionDepth = 8 };
         var paths = Directory.EnumerateFiles(root, "*.gguf", all).ToList();
         var eyes = paths.Where(VisionPart.Is).ToLookup(p => System.IO.Path.GetDirectoryName(p)!, StringComparer.OrdinalIgnoreCase);
+        var drafts = paths.Where(DraftPart.Is).ToLookup(p => System.IO.Path.GetDirectoryName(p)!, StringComparer.OrdinalIgnoreCase);
         foreach (var path in paths)
         {
             var file = System.IO.Path.GetFileNameWithoutExtension(path);
@@ -87,6 +90,9 @@ public static partial class LocalModels
             var folder = System.IO.Path.GetDirectoryName(path)!;
             var beside = eyes[folder].Any() ? eyes[folder] : folder.Length > root.Length && System.IO.Path.GetDirectoryName(folder) is { } above ? eyes[above] : [];
             if (beside.Any()) model = model with { VisionFiles = [.. VisionPart.InOrder(beside, path).Select(Real).OfType<FileInfo>().Select(f => f.FullName)] };
+            // beside it, in a folder of their own under it (as in Unsloth's repositories), or in the folder above
+            var small = new[] { folder, System.IO.Path.Combine(folder, "MTP"), folder.Length > root.Length ? System.IO.Path.GetDirectoryName(folder) : null }.OfType<string>().Select(f => drafts[f]).FirstOrDefault(f => f.Any());
+            if (small != null) model = model with { DraftFiles = [.. DraftPart.InOrder(small, path).Select(Real).OfType<FileInfo>().Select(f => f.FullName)] };
             if (!found.TryGetValue(name, out var other) || other.ModifiedUtc < model.ModifiedUtc) found[name] = model;
         }
         return [.. found.Values.OrderBy(m => m.Name, StringComparer.OrdinalIgnoreCase)];
@@ -204,7 +210,7 @@ public sealed class LocalModelProvider(Func<IReadOnlyList<LocalModel>> find) : I
     public Task<LoadedModel> LoadAsync(string name, Accelerator accelerator, int maxSeqLen, bool enableWebGPUDecodeCapture, SpawnDev.ILGPU.ML.Training.LoraAdapterSet? lora, ModelSettings? settings, CancellationToken ct = default)
         => Find(name) is { } m
             ? GgufFiles.LoadAsync(m.Parts, new AiModelInfo(m.Name, m.SizeBytes, "gguf", OllamaCacheModelProvider.QuantOf(m.Name), 0, GgufFiles.Capabilities) { DefaultOptionsJson = m.DefaultOptionsJson },
-                accelerator, maxSeqLen, enableWebGPUDecodeCapture, Engine, lora, settings, m.VisionFiles, ct)
+                accelerator, maxSeqLen, enableWebGPUDecodeCapture, Engine, lora, settings, m.VisionFiles, m.DraftFiles, ct)
             : throw new FileNotFoundException($"The model '{name}' is not on this computer any more.");
 }
 
@@ -254,7 +260,7 @@ internal static class GgufFiles
     /// <param name="info">What is known without the file; family and context length are filled in from its header.</param>
     /// <param name="parts">All files of the model, in order.</param>
     public static async Task<LoadedModel> LoadAsync(IReadOnlyList<string> parts, AiModelInfo info, Accelerator accelerator, int maxSeqLen, bool enableWebGPUDecodeCapture, GgufEngine engine,
-        SpawnDev.ILGPU.ML.Training.LoraAdapterSet? lora, ModelSettings? settings, IReadOnlyList<string> visionFiles, CancellationToken ct)
+        SpawnDev.ILGPU.ML.Training.LoraAdapterSet? lora, ModelSettings? settings, IReadOnlyList<string> visionFiles, IReadOnlyList<string> draftFiles, CancellationToken ct)
     {
         // The generator owns this stream on either engine (ownsStream): the session engine reads weights from it on demand.
         var fs = Open(parts);
@@ -267,7 +273,8 @@ internal static class GgufFiles
             int ctxCap = gguf.ContextLength > 0 ? Math.Min((int)gguf.ContextLength, maxSeqLen) : maxSeqLen;
             (var eye, again, blind) = await VisionPart.OpenAsync(gguf, [.. visionFiles.Select(path => (Func<CancellationToken, Task<Stream?>>)(_ => Task.FromResult<Stream?>(File.Exists(path) ? Open([path]) : null)))], engine, settings, ct).ConfigureAwait(false);
             await using var _ = eye;     // (read during the load only)
-            gen = await GgufGenerator.CreateAsync(accelerator, fs, ctxCap, model: gguf, engine: engine, ownsStream: true, ct: ct, lora: lora, mmproj: settings?.Pictures == true ? eye : null, pictures: eye != null,
+            await using var small = await DraftPart.OpenAsync(gguf, fs.Length, [.. draftFiles.Select(path => (Func<CancellationToken, Task<Stream?>>)(_ => Task.FromResult<Stream?>(File.Exists(path) ? Open([path]) : null)))], accelerator, ctxCap, settings, lora != null, ct).ConfigureAwait(false);
+            gen = await GgufGenerator.CreateAsync(accelerator, fs, ctxCap, model: gguf, engine: engine, ownsStream: true, ct: ct, lora: lora, mmproj: settings?.Pictures == true ? eye : null, pictures: eye != null, draftModel: small,
                 expertCacheBytes: settings?.ExpertCacheBytes, drafts: settings?.Drafts, kvPrecision: settings?.KvPrecision ?? SpawnDev.ILGPU.ML.Kernels.KVCachePrecision.F16).ConfigureAwait(false);
         }
         catch { fs.Dispose(); throw; }
