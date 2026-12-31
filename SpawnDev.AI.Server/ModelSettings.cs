@@ -21,7 +21,7 @@ public sealed record ModelSettings
 
     /// <summary>
     /// Whether a model has its next tokens drafted, by a block of its own (Qwen4) or by a small model in a file beside it (Gemma 4, mtp-*.gguf). Null: where drafts change no answer and make it faster (CUDA; for a file beside the model also a browser on an
-    /// RTX 40), and where the device has room for it.
+    /// NVIDIA card, GTX 16, RTX 20 and later), and where the device has room for it.
     /// True: also elsewhere, and the file is fetched if it is not here.
     /// </summary>
     public bool? Drafts { get; init; }

@@ -7,7 +7,7 @@ namespace SpawnDev.AI.Server;
 
 /// <summary>
 /// A small model that drafts the next tokens for a large one, a GGUF file of its own beside it (Google's for Gemma 4: mtp-*.gguf): which file it is, and whether it is loaded. The large model checks several drafts in one step and only its own
-/// tokens are taken, so drafts change no answer, and it comes sooner (in a browser the model rounds inputs to 8 bits beside a draft model, and to 16 without one: there the two may differ): Gemma 4 E4B on an RTX 4070 124 tokens a second instead of 93, code more than twice as many, German none (Tuvok, 2026-12-29). Where drafts do not pay, the engine pauses them itself.
+/// tokens are taken, so drafts change no answer, and it comes sooner (in a browser the model rounds the inputs of its smaller matrices, too, beside a draft model: there the two may differ): Gemma 4 E4B on an RTX 4070 124 tokens a second instead of 93, code more than twice as many, German none (Tuvok, 2026-12-29). Where drafts do not pay, the engine pauses them itself.
 /// </summary>
 internal static class DraftPart
 {
@@ -22,7 +22,7 @@ internal static class DraftPart
     public static bool HasUse(GGUFModel model) => model.Architecture.Equals("gemma4", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// The file that belongs to the model, open at its start, or null: when there is none, where drafts bring nothing (<see cref="GgufGenerator.DraftModelServes"/>: they do on CUDA and in a browser on an RTX 40; the settings can ask for them all the same), with a LoRA adapter, which the small model does not
+    /// The file that belongs to the model, open at its start, or null: when there is none, where drafts bring nothing (<see cref="GgufGenerator.DraftModelServes"/>: they do on CUDA and in a browser on NVIDIA cards from the GTX 16 and RTX 20 on; the settings can ask for them all the same), with a LoRA adapter, which the small model does not
     /// know, and when the device would not have room for all of the model beside it: experts that have to be brought cost more than drafts save.
     /// </summary>
     /// <param name="modelBytes">The size of the model's file.</param>

@@ -27,8 +27,8 @@ using SpawnDev.Swarm.Transport;
 /// The path the bug lived in, not a direct pairing: this process hosts a loopback WebTorrent-protocol tracker (SpawnDev.RTC.Server's UseRtcSignaling,
 /// announce interval shortened through TrackerServerOptions.AnnounceIntervalSeconds, default 5 s) and two desktop parties join it through SwarmConnector.
 /// The serving party answers by hand through a real HiveAiServerTransport (a streamed /api/chat NDJSON response, one small delta per second, default 60);
-/// the calling party is a HiveAiClient over HiveSwarmBinding.Connect. The re-announces are COUNTED from the tracker (each periodic announce relays a fresh
-/// offer to the other party: SignalingPeer.OffersReceived), not computed. Checks: at least 3 re-announces from each party during the stream; every delta in
+/// the calling party is a HiveAiClient over HiveSwarmBinding.Connect. The re-announces are COUNTED from the tracker (the times of
+/// SignalingPeer.LastAnnounce), not computed. Checks: at least 3 re-announces from each party during the stream; every delta in
 /// order and the stream ends normally; the client's SwarmSession is the same object for the whole stream and never closes; neither connector made a second
 /// session; a non-streamed request after the stream, on the same binding and the same sessions.
 /// </para>
@@ -127,10 +127,9 @@ internal static class HiveLongStreamChecks
         server.OnHandshakeFailed += r => Log($"server: handshake failed: {r.Failure} ({r.Detail})");
         client.OnHandshakeFailed += r => Log($"client: handshake failed: {r.Failure} ({r.Detail})");
 
-        // ---- the tracker's own record of each announce that relayed an offer to the other party (polled; a re-announce is a fresh offer)
+        // ---- the tracker's own record of each announce (polled). Not of the offers it relays: since SpawnDev.Swarm 0.3.26 a party that is connected to all others announces without one
         using var stopWatching = new CancellationTokenSource();
-        var offersTo = new ConcurrentDictionary<string, int>();   // tracker peer id -> offers relayed to it so far
-        int relayedTotal = 0;
+        var announced = new ConcurrentDictionary<string, (int Times, DateTimeOffset Last)>();   // tracker peer id -> its announces so far
         var watcher = Task.Run(async () =>
         {
             while (!stopWatching.IsCancellationRequested)
@@ -138,13 +137,8 @@ internal static class HiveLongStreamChecks
                 foreach (var room in tracker.Rooms.Values)
                     foreach (var p in room.Peers.Values)
                     {
-                        int seen = offersTo.GetOrAdd(p.PeerId, 0);
-                        if (p.OffersReceived > seen)
-                        {
-                            offersTo[p.PeerId] = p.OffersReceived;
-                            Interlocked.Add(ref relayedTotal, p.OffersReceived - seen);
-                            Log($"tracker relayed an announce's offer to {PeerLabel(p.PeerId)} (its #{p.OffersReceived})");
-                        }
+                        var seen = announced.GetValueOrDefault(p.PeerId);
+                        if (p.LastAnnounce > seen.Last) announced[p.PeerId] = (seen.Times + 1, p.LastAnnounce);
                     }
                 try { await Task.Delay(50, stopWatching.Token); } catch (OperationCanceledException) { }
             }
@@ -164,7 +158,7 @@ internal static class HiveLongStreamChecks
             lock (clientSessions) binding = clientSessions[0].Binding;
             lock (serverSessions) serverSession = serverSessions[0].Session;
             var session = binding.Session;
-            Dictionary<string, int> offersAtStart = new(offersTo);
+            Dictionary<string, int> announcedAtStart = announced.ToDictionary(kv => kv.Key, kv => kv.Value.Times);
 
             // ---- the long stream: one delta a second, served by hand through a real HiveAiServerTransport on the session the request came in on
             var expected = Enumerable.Range(0, events).Select(i => $"tick {i}. ").ToList();
@@ -205,10 +199,9 @@ internal static class HiveLongStreamChecks
                 + (serveError == null ? "" : $"; the serving side: {serveError.GetType().Name}: {serveError.Message}"));
 
             // Re-announces during the stream, per party, from the tracker's counts.
-            var during = offersTo.ToDictionary(kv => kv.Key, kv => kv.Value - offersAtStart.GetValueOrDefault(kv.Key));
+            var during = announced.ToDictionary(kv => kv.Key, kv => kv.Value.Times - announcedAtStart.GetValueOrDefault(kv.Key));
             int minDuring = during.Count == 2 ? during.Values.Min() : 0;
-            Console.WriteLine($"  re-announces during the {streamSeconds:F1} s stream (offers the tracker relayed to each party, i.e. the OTHER party's re-announces): "
-                + string.Join(", ", during.Select(kv => $"{PeerLabel(kv.Key)} {kv.Value}")) + $"; {Volatile.Read(ref relayedTotal)} relayed in all since the tracker started");
+            Console.WriteLine($"  announces of each party during the {streamSeconds:F1} s stream, as the tracker saw them: {string.Join(", ", during.Select(kv => $"{PeerLabel(kv.Key)} {kv.Value}"))}");
             Check(during.Count == 2 && minDuring >= 3,
                 $"each party re-announced at least 3 times during the stream (counted at the tracker: {string.Join(", ", during.Values)}; interval {intervalSeconds} s)");
 

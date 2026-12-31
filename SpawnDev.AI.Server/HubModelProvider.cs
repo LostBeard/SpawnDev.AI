@@ -83,7 +83,7 @@ public sealed record HubModelOption(string Name, string Repo, string File, long 
     public long VisionBytes { get; init; }
 
     /// <summary>
-    /// The file of the repository with the small model that drafts for this one (Gemma 4: mtp-*.gguf), which makes its answers faster on CUDA and in a browser on an RTX 40. A pull fetches it last (<see cref="HubModelProvider.BringsDraftModels"/>), and it goes with the last
+    /// The file of the repository with the small model that drafts for this one (Gemma 4: mtp-*.gguf), which makes its answers faster on CUDA and in a browser on an NVIDIA card (GTX 16, RTX 20 and later). A pull fetches it last (<see cref="HubModelProvider.BringsDraftModels"/>), and it goes with the last
     /// model that uses it. As with <see cref="VisionFile"/>, the model is complete without it. Null: it has none, or a pull has not looked yet.
     /// </summary>
     public string? DraftFile { get; init; }

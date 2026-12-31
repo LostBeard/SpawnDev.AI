@@ -56,10 +56,10 @@ var answer = await engine.ChatAsync(new AiChatRequest
 ### A small model that drafts for a large one
 
 Google has a second, small model for each Gemma 4 (`mtp-*.gguf`). It guesses the next tokens, and the large model checks several guesses in one step. Only its own tokens are taken, so guesses change no answer, they only make it come sooner.
-In a browser a model with a draft model beside it takes the inputs of its large matrices in 8 bits, as llama.cpp does, and one without in 16 (RTX 40). So the two can word an answer differently.
+In a browser on an NVIDIA card (GTX 16, RTX 20 and later) a model takes the inputs of its large matrices in 8 bits, as llama.cpp does, and with a draft model beside it those of the smaller ones, too. So the two can word an answer differently.
 
 - A pull brings the file, on a desktop and in a browser whose graphics card gains from it. It is also found beside the model, in a folder `MTP` there, or one folder up.
-- `ModelSettings.Drafts` decides: null (the default) uses it on CUDA, and in a browser on an RTX 40, when the device has room for all of the model beside it; true also elsewhere, false never. `ModelRunInfo.Drafts` tells whether it is in use, and `LastDrafts` how many guesses were right.
+- `ModelSettings.Drafts` decides: null (the default) uses it on CUDA, and in a browser on an NVIDIA card (GTX 16, RTX 20 and later), when the device has room for all of the model beside it; true also elsewhere, false never. `ModelRunInfo.Drafts` tells whether it is in use, and `LastDrafts` how many guesses were right.
 - With a LoRA adapter the model writes without it.
 
 ### LoRA adapters
