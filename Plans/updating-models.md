@@ -10,6 +10,13 @@ TJ's wish of 2026-12-28 (PLANS.md, row 7). Unsloth replaced its Qwen 4 files und
 
 Nothing is fetched or replaced without the user's word. Nothing is asked of a host unless the page asks for it.
 
+## What BrainSpawn does until then (Worf, 2026-12-31)
+
+Its Models page only says that a newer version is available, and that the one that is here keeps working. It has no update button: delete, then pull would leave the user without a model when the download fails. This plan is what
+BrainSpawn needs next from SpawnDev.AI. Tested there on 1.8.1-local.8 (desktop): same, newer, unknown and checked, not here, and delete with pull.
+
+Seen there once: just after a download is reported complete its file is still open for a moment, and a question for updates at that moment left the model out. The question has to wait for it or name the model as unknown.
+
 ## Who does what
 
 | Part | Where | State |
