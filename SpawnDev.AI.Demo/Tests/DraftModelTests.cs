@@ -75,7 +75,7 @@ public sealed class DraftModelTests(IModelSource source, HttpClient http, AiWork
         for (int i = 0; i < Asks.Length; i++)
             Console.WriteLine($"BENCH: browser Gemma 4 E4B, {Asks[i].What}: {without.Said[i].Speeds[0]:F1} tokens a second without and {with.Said[i].Speeds[0]:F1} with drafts {with.Said[i].Last}");
         if (!with.Drafts) throw new Exception("after a pull the draft model is not in use by itself");
-        // Measured: RTX 4070 99 -> 174. RTX 2060 62 -> 58 to 64 for the first answer, 71 to 75 for the next two: there a step that checks four drafts takes 2.5 times as long as a single one, on the RTX 4070 1.5 times.
+        // Measured with this program: RTX 4070 97 -> 142 for the first answer. RTX 2060 62 -> 58 to 64 for the first answer, 71 to 75 for the next two: there a step that checks four drafts takes 2.5 times as long as a single one, on the RTX 4070 1.5 times.
         string chip = (server.Inside!.Value.Device.Device as global::SpawnDev.ILGPU.WebGPU.WebGPUILGPUDevice)?.NativeDevice.Architecture ?? "";
         var (answer, times) = chip is "lovelace" or "blackwell" ? (0, 1.3) : (2, 1.05);
         double alone = without.Said[0].Speeds[answer], drafted = with.Said[0].Speeds[answer];
