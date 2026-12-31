@@ -264,12 +264,11 @@ internal static class GgufFiles
     {
         // The generator owns this stream on either engine (ownsStream): the session engine reads weights from it on demand.
         var fs = Open(parts);
-        GgufGenerator gen; GGUFModel gguf; SentencePieceTokenizer tok; Func<CancellationToken, Task<Stream?>>? again; string? blind;
+        GgufGenerator gen; GGUFModel gguf; Func<CancellationToken, Task<Stream?>>? again; string? blind;
         try
         {
             gguf = await GGUFParser.ParseHeaderAsync(fs, ct).ConfigureAwait(false);
             VisionPart.MarkTokens(gguf);
-            tok = SentencePieceTokenizer.FromGGUF(gguf) ?? throw new InvalidOperationException($"'{info.Name}' has no SentencePiece tokenizer metadata.");
             int ctxCap = gguf.ContextLength > 0 ? Math.Min((int)gguf.ContextLength, maxSeqLen) : maxSeqLen;
             (var eye, again, blind) = await VisionPart.OpenAsync(gguf, [.. visionFiles.Select(path => (Func<CancellationToken, Task<Stream?>>)(_ => Task.FromResult<Stream?>(File.Exists(path) ? Open([path]) : null)))], engine, settings, ct).ConfigureAwait(false);
             await using var _ = eye;     // (read during the load only)
@@ -288,7 +287,7 @@ internal static class GgufFiles
             Gguf = gguf,
             Session = gen.Engine == GgufEngine.Generator ? gen.Session : null,
             Generator = gen,
-            Tokenizer = tok,
+            Tokenizer = gen.Tokenizer,
             Format = ChatTemplates.DetectChatFormat(gguf),
         };
     }

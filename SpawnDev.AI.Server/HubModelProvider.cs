@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using ILGPU.Runtime;
 using SpawnDev.ILGPU.ML;
 using SpawnDev.ILGPU.ML.GGUF;
@@ -703,14 +704,16 @@ public sealed class HubModelProvider : IAiModelProvider
         // download - MEASURED 44.4 s for 1.83 GB - and a stage announced only on the way out would leave
         // exactly that stretch unreported, which is the stretch the user is staring at.
         OnLoadProgress?.Invoke("fetch", 0);
+        long asked = Stopwatch.GetTimestamp();
         var stream = await OpenModelAsync(opt, ct).ConfigureAwait(false);
+        double Since(long from) => Stopwatch.GetElapsedTime(from).TotalMilliseconds;
+        double opened = Since(asked);
         try
         {
             stream.Seek(0, SeekOrigin.Begin);
             var gguf = await GGUFParser.ParseHeaderAsync(stream, ct).ConfigureAwait(false);
             VisionPart.MarkTokens(gguf);
-            var tok = SentencePieceTokenizer.FromGGUF(gguf)
-                ?? throw new InvalidOperationException($"'{opt.Name}' has no SentencePiece tokenizer metadata.");
+            Console.WriteLine($"[SpawnDev.AI] {opt.Name}: opened in {opened:F0} ms, header {GGUFParser.LastHeaderReadMs:F0} read + {GGUFParser.LastHeaderScanMs:F0} scanned + {GGUFParser.LastHeaderParseMs:F0} parsed ms");
             int ctxCap = gguf.ContextLength > 0 ? Math.Min((int)gguf.ContextLength, maxSeqLen) : maxSeqLen;
             // The weights stream JS -> GPU on either engine (no managed copy); the generator owns the stream from here (ownsStream).
             // Asked for by the settings, but nobody has looked for it: the model was pulled before versions knew these files
@@ -737,7 +740,7 @@ public sealed class HubModelProvider : IAiModelProvider
                 Gguf = gguf,
                 Session = gen.Engine == GgufEngine.Generator ? gen.Session : null,
                 Generator = gen,       // owns the delivery stream now (ownsStream): it lives and dies with the loaded model
-                Tokenizer = tok,
+                Tokenizer = gen.Tokenizer,
                 BlindBecause = blind,
                 SeeingPart = gen.Vision == null ? again : null,
                 SeeingPartCame = blind != null && settings?.Pictures != false && !eyeWasHere ? stop => EyeIsHereAsync(Find(opt.Name), stop) : null,
