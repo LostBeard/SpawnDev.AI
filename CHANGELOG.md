@@ -2,7 +2,7 @@
 
 Notable changes per release. Stable from 1.1.0.
 
-## Next
+## 1.8.1 (2026-12-31)
 
 - **Answers in JSON, and in the JSON of a schema:** `format` in Ollama's routes, `response_format` and `text.format` in OpenAI's, `output_config.format` in Anthropic's, `AiGenerationOptions.Format` in C#. The model is held to it while it
   writes, so the form is certain. Until now Ollama's and `/v1/chat/completions`' were ignored without a word. [Answers in JSON](Docs/protocols.md#answers-in-json). Gated by `json-test` and `format-test`.

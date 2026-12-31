@@ -363,13 +363,10 @@ public sealed class AiChatTests
             throw new Exception($"[{model}] re-ask in a fresh conversation produced EMPTY text");
         if (!string.Equals(reask.Trim(), firstAnswer?.Trim(), StringComparison.Ordinal))
         {
-            // Greedy + fixed seed, so this SHOULD be identical. Report both rather than assert blindly -
-            // a benign difference still tells us the decode path is not deterministic across conversations.
-            Console.WriteLine($"[AiChatTests] ⚠️ {model} answered the same prompt DIFFERENTLY after a "
-                            + $"conversation:\n  first: {Clip(firstAnswer ?? "")}\n  re-ask: {Clip(reask)}");
-            throw new Exception(
-                $"[{model}] same prompt, greedy sampling, fixed seed, but a DIFFERENT answer after a " +
-                $"6-turn conversation - first='{Clip(firstAnswer ?? "")}' reask='{Clip(reask)}'");
+            string was = firstAnswer?.Trim() ?? "", now = reask.Trim();
+            int at = 0;
+            while (at < was.Length && at < now.Length && was[at] == now[at]) at++;
+            throw new Exception($"[{model}] same prompt, greedy sampling, fixed seed, but a different answer after a {prompts.Length}-turn conversation, from letter {at} on.\n  first:  {was}\n  re-ask: {now}");
         }
     }
 

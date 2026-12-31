@@ -189,6 +189,9 @@ A model can have several files, also a part that sees, which it shares with othe
 POST `/ai/models/check { "name": "..." }` reads those files once and records their sha256. It answers with frames like those of `/api/pull` (`status`, `digest`, `total`, `completed`), and at the end with `"status": "success"` and
 the `model` as above. In C#: `AiWorkerClient.GetModelUpdatesAsync` and `CheckStoredModelAsync`, `IAiModelProvider.CheckUpdatesAsync` and `CheckStoredAsync`.
 
+To bring the newer version, delete the model (DELETE `/api/delete`, which takes it out of device memory too) and pull it again. A pull alone changes nothing for a model that is here. Until the pull has finished there is no model, so
+ask before it. DELETE answers 409 while the model is being downloaded, or when another request has just loaded it again.
+
 ## A model that finds no memory
 
 A load for which the device or the computer has not enough memory is a 409 with the code `model_room` (`error.type` for Anthropic), or an error event with it when the stream has begun. Chrome on Windows often gives no such error:
