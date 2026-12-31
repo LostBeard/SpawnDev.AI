@@ -16,7 +16,10 @@ public sealed record AiWireFrame
     [JsonPropertyName("s")] public int Status { get; init; }
     /// <summary>Stream framing for "start" frames: "sse" | "ndjson".</summary>
     [JsonPropertyName("k")] public string? Kind { get; init; }
-    /// <summary>SSE event name for "event" frames (null = plain data / NDJSON line).</summary>
+    /// <summary>The <see cref="Name"/> of an "error" frame when the browser took the graphics device away and gives the worker no new one: the page has to be reloaded.</summary>
+    public const string DeviceGone = "device-gone";
+
+    /// <summary>SSE event name for "event" frames (null = plain data / NDJSON line). "error" frames: <see cref="DeviceGone"/>, or null.</summary>
     [JsonPropertyName("n")] public string? Name { get; init; }
     /// <summary>Payload: response JSON, text, event JSON, or raw frame text.</summary>
     [JsonPropertyName("d")] public string? Data { get; init; }

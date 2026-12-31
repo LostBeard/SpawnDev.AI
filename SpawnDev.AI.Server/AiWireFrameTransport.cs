@@ -83,7 +83,7 @@ public abstract class AiWireFrameTransport : IAiServerTransport
     {
         if (Terminal && !EndAfterTerminal) return Task.CompletedTask;
         Terminal = true;
-        return EmitAsync(new AiWireFrame { T = "error", Status = 500, Data = ex.Message });
+        return EmitAsync(new AiWireFrame { T = "error", Status = 500, Data = ex.Message, Name = ex is AiDeviceGoneException ? AiWireFrame.DeviceGone : null });
     }
 
     /// <summary>An "end" frame was written (<see cref="EndAsync"/>, or one relayed by <see cref="RelayAsync"/>): the response is over.</summary>
@@ -177,3 +177,6 @@ public abstract class AiWireFrameTransport : IAiServerTransport
         return doc.RootElement.Clone();
     }
 }
+
+/// <summary>The browser took the graphics device away and gives this worker no new one. Only a new page load helps. Its error frame is named <see cref="AiWireFrame.DeviceGone"/>.</summary>
+public sealed class AiDeviceGoneException(string message) : IOException(message);

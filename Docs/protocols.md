@@ -138,7 +138,7 @@ cached prefix is used again. In code: `AiChatRequest.LongPrompt` (`DropOldest`, 
 
 ### A length that grows with the chat
 
-In the browser a model that nobody chose a length for starts with `AiWorkerServerOptions.MaxSeqLen` tokens, or with half of them, down to 2,048, where that many have no room beside the model (a phone). When a chat no longer fits, the model is loaded again with twice the length, or more if the chat needs it, up to the
+In the browser a model that nobody chose a length for starts with `AiWorkerServerOptions.MaxSeqLen` tokens, or with half of them, down to 2,048, where that many have no room beside the model (not in Safari, where the room cannot be measured). When a chat no longer fits, the model is loaded again with twice the length, or more if the chat needs it, up to the
 model's own limit. If the device has no room for that, it gets the longest that fits. A chat that needs more tries again once other models have given back enough memory, and otherwise after ten minutes (`ModelRegistry.TryLongerAgainAfter`). Only what still doesn't fit then is treated as in the table. The
 store for a chat is made as a whole at the load, so the longest at once would take memory for chats that stay short. Other hosts turn it on with `ModelRegistry.GrowsWithTheChat`.
 

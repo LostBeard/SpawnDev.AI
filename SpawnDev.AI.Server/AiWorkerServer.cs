@@ -690,12 +690,14 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
         return (transport, device);
     }
 
-    // Whether a request that ran on this device failed because of it. The browser may say so a moment later, or not at all.
+    // Whether a request that ran on this device failed because of it. The browser may say so a moment later, or not at all, and another request may have left the device meanwhile.
     private async Task<bool> IsLostAsync(Accelerator device)
     {
-        if (!ReferenceEquals(device, _accelerator) || ReferenceEquals(device, _lostDevice)) return true;
-        if (await WorksAsync(device).ConfigureAwait(false) && !ReferenceEquals(device, _lostDevice)) { _doubtful = false; return false; }
-        if (ReferenceEquals(device, _accelerator)) _lostDevice = device;
+        bool Gone() => !ReferenceEquals(device, _accelerator) || ReferenceEquals(device, _lostDevice);
+        if (Gone()) return true;
+        var said = _lost.Task; var works = WorksAsync(device);
+        if (await Task.WhenAny(works, said).ConfigureAwait(false) == works && await works.ConfigureAwait(false) && !Gone()) { _doubtful = false; return false; }
+        if (!Gone()) _lostDevice = device;
         return true;
     }
 
@@ -731,28 +733,57 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
 
     private bool _webGpu;       // this server had a WebGPU device
 
-    /// <summary>How long a new device is waited for after a lost one.</summary>
-    internal static TimeSpan NewDevicePatience { get; set; } = TimeSpan.FromSeconds(20);
+    private bool _none;         // the browser gave no new device after a lost one: from then on one try for each request, without waiting
 
-    // Right after a loss Safari has no WebGPU for some seconds. Another backend in its place would be far slower, and WebGL needs a worker, which a shared worker in Safari cannot start (iPhone 17, Worf, 2026-12-31).
+    /// <summary>How long a new device is waited for after a lost one.</summary>
+    internal static TimeSpan NewDevicePatience { get; set; } = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan s_answerPatience = TimeSpan.FromSeconds(10);
+
+    // After a loss the browser may need a moment. Another backend in WebGPU's place would be far slower, and WebGL needs a worker, which a shared worker in Safari cannot start.
+    // Safari 26 gives no adapter ever again in a scope whose GPU process has ended (https://bugs.webkit.org/show_bug.cgi?id=331190, mended in WebKit on 2026-11-17): only a reload helps there, and the app is told so.
     private async Task<Accelerator> CreateDeviceAsync()
     {
+        if (!_webGpu) return await NewAsync().ConfigureAwait(false);
         long from = System.Diagnostics.Stopwatch.GetTimestamp();
-        for (int wait = 250; ; wait = Math.Min(wait * 2, 2_000))
+        for (int wait = 250; ; wait *= 2)
+        {
+            string why = "it offers none";
+            try
+            {
+                var asked = WebGPUDevice.GetDevicesAsync();
+                if (await Task.WhenAny(asked, Task.Delay(s_answerPatience)).ConfigureAwait(false) != asked) why = "it does not answer";
+                else if ((await asked.ConfigureAwait(false)).Length > 0)
+                {
+                    var made = NewAsync();
+                    if (await Task.WhenAny(made, Task.Delay(s_answerPatience)).ConfigureAwait(false) != made) why = "it does not answer";
+                    else if (await made.ConfigureAwait(false) is { } device)
+                    {
+                        if (device.AcceleratorType == AcceleratorType.WebGPU) { _none = false; return device; }
+                        device.Dispose();
+                    }
+                }
+            }
+            catch (Exception ex) { why = ex.Message; }
+            if (_none || System.Diagnostics.Stopwatch.GetElapsedTime(from) > NewDevicePatience)
+            {
+                if (!_none) Console.WriteLine($"[AiWorkerServer] the browser gives no new graphics device ({why}): the page has to be reloaded");
+                _none = true;
+                throw new AiDeviceGoneException($"The browser took the graphics device away from this page and gives no new one ({why}). Reload the page.");
+            }
+            await Task.Delay(wait).ConfigureAwait(false);
+        }
+
+        static async Task<Accelerator> NewAsync()
         {
             var builder = MLContext.Create();
             await builder.AllAcceleratorsAsync().ConfigureAwait(false);
             var context = builder.ToContext();
-            string why = "it offers no WebGPU";
             try
             {
-                if (!_webGpu || context.Devices.Any(d => d.AcceleratorType == AcceleratorType.WebGPU))
-                    return await context.CreatePreferredAcceleratorAsync().ConfigureAwait(false) ?? throw new NotSupportedException("No GPU accelerator is available in this browser (WebGPU required).");
+                return await context.CreatePreferredAcceleratorAsync().ConfigureAwait(false)
+                    ?? throw new NotSupportedException("No GPU accelerator is available in this browser (WebGPU required).");
             }
-            catch (Exception ex) when (_webGpu) { why = ex.Message; }
-            context.Dispose();
-            if (System.Diagnostics.Stopwatch.GetElapsedTime(from) > NewDevicePatience) throw new IOException($"The browser took the graphics device away from this page and gives no new one yet ({why}). Ask again in a moment, or reload the page.");
-            await Task.Delay(wait).ConfigureAwait(false);
+            catch { context.Dispose(); throw; }
         }
     }
 
@@ -798,7 +829,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             if (_router != null)
             {
                 bool doubtful = _doubtful; _doubtful = false;
-                if (_lostDevice == null && (!doubtful || await WorksAsync(_accelerator!).ConfigureAwait(false))) return;
+                if (_lostDevice == null && (!doubtful || !await IsLostAsync(_accelerator!).ConfigureAwait(false))) return;
                 LeaveDevice();
                 Console.WriteLine("[AiWorkerServer] the graphics device is gone: a new one, and the models are loaded again");
             }

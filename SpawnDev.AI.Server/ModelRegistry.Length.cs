@@ -44,8 +44,8 @@ public sealed partial class ModelRegistry
         && SettingsFor?.Invoke(canonical) is var settings && settings?.ContextLength is not > 0 && GrownTo(canonical, settings) == null && SettingsOf(canonical).ContextLength > ShortestStart;
 
     /// <summary>
-    /// A shorter chat to begin with where the usual one has no room beside the weights. An iPhone 17 ends the process that holds the device at about 1,100 MB, and Qwen3 0.6B with 4,096 tokens is that large (Worf, 2026-12-31: 5 of 7 sessions
-    /// lost the device right after the load). <paramref name="header"/>: null when it was not read yet.
+    /// A shorter chat to begin with where the usual one has no room beside the weights. Not in the worker in Safari: the room cannot be measured there, so
+    /// AiWorkerServer.MeasureRoomAsync has made the budget large enough before this is asked, and the usual length it is (iPhone 17: clean with 4,096 tokens since ML waits between its uploads). <paramref name="header"/>: null when it was not read yet.
     /// </summary>
     private async Task ChooseStartAsync(string canonical, long expected, (SpawnDev.ILGPU.ML.GGUF.GGUFModel Header, long FileBytes)? header, CancellationToken ct)
     {

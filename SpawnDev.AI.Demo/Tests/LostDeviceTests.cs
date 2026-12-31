@@ -116,7 +116,7 @@ public sealed class LostDeviceTests(IModelSource source, HttpClient http)
         if (server.DevicesReplaced != 1) throw new Exception($"{server.DevicesReplaced} devices replaced instead of 1");
     }
 
-    /// <summary>After a loss Safari has no WebGPU for some seconds. The server waits for it and takes no other backend, and says so if it does not come back.</summary>
+    /// <summary>After a loss a browser may need some seconds. The server waits for WebGPU and takes no other backend. If it does not come back, as in Safari 26, every request says so, and only the first one waits.</summary>
     [AiTest(Heavy = true, Timeout = 900_000)]
     public async Task ANewDeviceIsWaitedFor()
     {
@@ -128,22 +128,56 @@ public sealed class LostDeviceTests(IModelSource source, HttpClient http)
         js.CallVoid("eval", "globalThis.__adapter = GPU.prototype.requestAdapter; globalThis.__none = 0; GPU.prototype.requestAdapter = function (...a) { return Date.now() < globalThis.__none ? Promise.resolve(null) : globalThis.__adapter.apply(this, a); }; 0");
         try
         {
-            js.CallVoid("eval", "globalThis.__none = Date.now() + 4000; 0");
+            js.CallVoid("eval", "globalThis.__none = Date.now() + 3000; 0");
             Destroy(server); await Task.Delay(300);
             var clock = System.Diagnostics.Stopwatch.StartNew();
             var next = await AskAsync(server);
-            if (next.Said != first.Said || server.Inside?.Device is not WebGPUAccelerator) throw new Exception($"with WebGPU back after 4 s: '{next.Said}' {next.Problem} on {server.Inside?.Device.AcceleratorType}");
-            if (clock.ElapsedMilliseconds < 3_000) throw new Exception($"answered after {clock.ElapsedMilliseconds} ms: WebGPU was not gone, and this test proves nothing");
+            if (next.Said != first.Said || server.Inside?.Device is not WebGPUAccelerator) throw new Exception($"with WebGPU back after 3 s: '{next.Said}' {next.Problem} on {server.Inside?.Device.AcceleratorType}");
+            if (clock.ElapsedMilliseconds < 2_000) throw new Exception($"answered after {clock.ElapsedMilliseconds} ms: WebGPU was not gone, and this test proves nothing");
             js.CallVoid("eval", "globalThis.__none = Date.now() + 3600000; 0");
             AiWorkerServer.NewDevicePatience = TimeSpan.FromSeconds(2);
             Destroy(server); await Task.Delay(300);
             var none = await AskAsync(server);
-            if (!none.Problem.Contains("graphics device")) throw new Exception($"without WebGPU: '{none.Said}' '{none.Problem}'");
+            if (!none.Problem.Contains("Reload the page")) throw new Exception($"without WebGPU: '{none.Said}' '{none.Problem}'");
+            clock.Restart(); var frames = new List<AiWireFrame>();
+            for (int i = 0; i < 3; i++) await server.HandleRequestAsync("GET", "/api/tags", null, f => frames.Add(AiWireFrame.FromJson(f)), default);
+            if (frames.Count(f => f is { T: "error", Name: AiWireFrame.DeviceGone }) != 3 || frames.Count != 6) throw new Exception($"the app cannot see why: {string.Join(" | ", frames.Select(f => f.ToJson()))}");
+            if (clock.ElapsedMilliseconds > 1_500) throw new Exception($"3 more requests without WebGPU took {clock.ElapsedMilliseconds} ms");
             js.CallVoid("eval", "globalThis.__none = 0; 0");
             var last = await AskAsync(server);
             if (last.Said != first.Said) throw new Exception($"with WebGPU again: '{last.Said}' {last.Problem}");
         }
         finally { AiWorkerServer.NewDevicePatience = patience; js.CallVoid("eval", "GPU.prototype.requestAdapter = globalThis.__adapter; 0"); }
+    }
+
+    /// <summary>
+    /// As on an iPhone 17 (Worf, 2026-12-31): the request fails before the browser says that the device is gone, reading back from it never ends, and another request takes the new device first. The request is done again all the same.
+    /// </summary>
+    [AiTest(Heavy = true, Timeout = 900_000)]
+    public async Task ARequestThatFailsBeforeTheBrowserSaysSoIsDoneAgain()
+    {
+        var js = SpawnDev.SpawnJS.SpawnJSRuntime.Instance!;
+        await using var server = Server(watches: true);
+        await server.GetStatusAsync();
+        var broken = new TaskCompletionSource(); server.Hold = broken.Task;
+        var frames = new List<AiWireFrame>();
+        var asked = server.HandleRequestAsync("GET", "/api/tags", null, f => frames.Add(AiWireFrame.FromJson(f)), default);
+        await Task.Delay(200); server.Hold = null;
+        js.CallVoid("eval", "globalThis.__map = GPUBuffer.prototype.mapAsync; GPUBuffer.prototype.mapAsync = function () { return new Promise(() => { }); }; 0");
+        try
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            broken.SetException(new Exception("Unable to make shader module."));
+            await Task.Delay(300);
+            if (asked.IsCompleted || frames.Count > 0) throw new Exception("the request was not looked into: this test would prove nothing");
+            Destroy(server);
+            var other = server.HandleRequestAsync("GET", "/api/tags", null, _ => { }, default);
+            await Task.WhenAny(Task.WhenAll(asked, other), Task.Delay(8_000));
+            if (!asked.IsCompleted || !other.IsCompleted) throw new Exception($"still waiting after {clock.ElapsedMilliseconds} ms");
+            if (frames is not [{ T: "json", Status: 200 }, { T: "end" }]) throw new Exception($"not one answer and one end: {string.Join(" | ", frames.Select(f => f.ToJson()))}");
+            if (server.DevicesReplaced != 1) throw new Exception($"{server.DevicesReplaced} devices replaced instead of 1");
+        }
+        finally { js.CallVoid("eval", "GPUBuffer.prototype.mapAsync = globalThis.__map; 0"); }
     }
 
     /// <summary>A request that fails on a good device costs nothing: the model stays.</summary>

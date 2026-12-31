@@ -28,6 +28,15 @@ public sealed class AiWorkerClient : IAiFrameChannel
     /// <summary>True once the worker is attached and its GPU/registry reported ready.</summary>
     public bool Ready { get; private set; }
 
+    /// <summary>
+    /// The browser took the graphics device away from the worker and gives it no new one: every request fails until the page is reloaded. Safari 26 does that when a page needed too much memory.
+    /// Set before the failed request's error frame is passed on.
+    /// </summary>
+    public bool DeviceGone { get; private set; }
+
+    /// <summary>Once, when <see cref="DeviceGone"/> becomes true. An app that keeps its chat can reload the page here.</summary>
+    public event Action? OnDeviceGone;
+
     /// <summary>Worker status line from the last <see cref="InitAsync"/>.</summary>
     public string Status { get; private set; } = "";
 
@@ -182,8 +191,14 @@ public sealed class AiWorkerClient : IAiFrameChannel
         // CancellationToken argument by sending a token id and registering a callback that posts a
         // separate `cancelToken` message to the worker; a captured token is invisible to it and cancels
         // nothing on the far side.
-        await _worker!.Run<IAiWorkerApi>(s => s.HandleRequestAsync(method, path, bodyJson,
-            new Action<string>(frameJson => onFrame(AiWireFrame.FromJson(frameJson))), ct));
+        await _worker!.Run<IAiWorkerApi>(s => s.HandleRequestAsync(method, path, bodyJson, new Action<string>(frameJson => Pass(frameJson, onFrame)), ct));
+    }
+
+    private void Pass(string frameJson, Action<AiWireFrame> onFrame)
+    {
+        var frame = AiWireFrame.FromJson(frameJson);
+        if (frame.T == "error" && frame.Name == AiWireFrame.DeviceGone && !DeviceGone) { DeviceGone = true; OnDeviceGone?.Invoke(); }
+        onFrame(frame);
     }
 
     /// <summary>Buffered JSON request: returns the response body, throws on protocol error status.</summary>
