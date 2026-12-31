@@ -49,6 +49,14 @@
 		<DefineConstants>$(DefineConstants);SPAWNDEV_AI_HIVE</DefineConstants>
 	</PropertyGroup>
 
+	<!-- A diagnosis, OFF unless -p:TranslateTimes=true: prints every C# method the interpreter took 10 ms or longer to translate. -->
+	<ItemGroup Condition="'$(TranslateTimes)' == 'true'">
+		<NativeFileReference Include="..\tools\browser-probes\translate_times.c" />
+	</ItemGroup>
+	<PropertyGroup Condition="'$(TranslateTimes)' == 'true'">
+		<EmccExtraLDFlags>$(EmccExtraLDFlags) -Wl,--wrap=mono_interp_transform_method</EmccExtraLDFlags>
+	</PropertyGroup>
+
 	<!-- 🔴 STAMP THE BUILD TIME INTO THE ASSEMBLY. A browser is the easiest place to be served a stale
 	     build - cached index.html, an old boot manifest, a CDN behind a deploy - and every one of those
 	     looks like the code being wrong. BuildStamp prints this on startup so "did my change reach the

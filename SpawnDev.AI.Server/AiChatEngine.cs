@@ -150,8 +150,9 @@ public sealed partial class AiChatEngine : IAiChatService
             if (!warm)
             {
                 // Rounds with drafts have to be timed before the engine knows whether they pay (Gemma 4 E4B: 5.7 s; without it the first answer ran at half the speed, Tuvok, 2026-12-29). A short answer would end before that.
+                // And in the browser Gemma 4's per-layer table comes behind the load: the step is recorded only once it is there.
                 int rounds;
-                await using (var loaded = await _registry.AcquireAsync(model, stop.Token).ConfigureAwait(false)) rounds = loaded.Model.Generator.TokensToKnowRounds;
+                await using (var loaded = await _registry.AcquireAsync(model, stop.Token).ConfigureAwait(false)) { rounds = loaded.Model.Generator.TokensToKnowRounds; await loaded.Model.Generator.RestOfTheLoad.WaitAsync(stop.Token).ConfigureAwait(false); }
                 await GenerateAsync(new AiChatRequest
                 {
                     Model = model,

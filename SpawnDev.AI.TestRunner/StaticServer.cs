@@ -26,6 +26,9 @@ internal static class StaticServer
     /// <summary>A script that is served behind ILGPU's <c>webgpuDispatchPlan.js</c>, so that it is in every scope before the first kernel is built. The published files stay as they are.</summary>
     public static string? Probe { get; set; }
 
+    /// <summary>More flags to start Chrome with (<c>--chrome</c>).</summary>
+    public static string[] ChromeFlags { get; set; } = [];
+
     public static void Start(string root, int port)
     {
         var listener = new HttpListener();

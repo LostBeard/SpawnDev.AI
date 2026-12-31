@@ -51,6 +51,8 @@
         return replay.call(api, device, plan, cap, single);
     };
 
+    // The clock of an RTX 4070 in Chrome moves in steps of 65.536 us (seen 2026-12-30): one time of a short program is 0 or a whole step, and so is the median of any number of them. Only their mean is right.
+    const mean = v => v.reduce((a, b) => a + b, 0) / v.length;
     const median = v => { const s = [...v].sort((a, b) => a - b); return s.length % 2 ? s[s.length >> 1] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2; };
 
     // For callers that take a text.
@@ -78,19 +80,20 @@
         for (let k = 0; k < 3; k++) { floor.push(await run(true)); split.push(await run(false)); }
 
         const runs = [];
-        for (let k = 0; k < timed; k++) {
+        for (let k = 0; k < Math.max(timed, 60); k++) {
             const r = JSON.parse(await api.replayTimed(device, plan));
             if (!r.supported) return { error: r.reason };
             runs.push(r);
         }
         const rows = new Map();
-        let unknown = 0, at = -1, unrounded = 0;
+        let unknown = 0, at = -1, unrounded = 0, offStep = 0;
         for (let i = 0; i < plan.length; i += 7) {
             if (plan[i] !== 0) continue;
             at++;
             const times = runs.map(r => r.dispatches[at]?.ms).filter(t => t !== null && t !== undefined);
             if (times.length === 0) continue;
             if (times.some(t => Math.abs(t * 10 - Math.round(t * 10)) > 1e-3)) unrounded++;
+            if (times.some(t => { const n = t / 0.065536; return Math.abs(n - Math.round(n)) > 1e-3; })) offStep++;
             const stores = access.get(plan[i + 1]), entries = groups.get(plan[i + 2]);
             let largest = 0;
             if (stores === undefined || entries === undefined) unknown++;
@@ -98,7 +101,7 @@
             const label = plan[i + 1].label || '(unlabeled)', wg = [plan[i + 3], plan[i + 4], plan[i + 5]].join('x');
             const key = label + '|' + wg + '|' + largest;
             const row = rows.get(key) ?? { label, wg, count: 0, ms: 0, largestMB: largest / 1e6 };
-            row.count++; row.ms += median(times);
+            row.count++; row.ms += mean(times);
             rows.set(key, row);
         }
         const table = [...rows.values()].sort((a, b) => b.ms - a.ms);
@@ -108,7 +111,7 @@
             adapter: device.adapterInfo ? `${device.adapterInfo.vendor} ${device.adapterInfo.architecture} ${device.adapterInfo.description}`.trim() : '',
             plans: seen.size, replays: s.replays, dispatches: at + 1, ...copies, singlePass: s.single !== false, passesPerSubmit: cap,
             floorMs: median(floor.map(r => r.ms)), hostMs: median(floor.map(r => r.host)), splitMs: median(split.map(r => r.ms)), aloneMs: median(alone),
-            timedMs: median(runs.map(r => r.totalMs)), quantized: unrounded === 0, unknownBindings: unknown,
+            timedMs: median(runs.map(r => r.totalMs)), quantized: unrounded === 0, stepOf65us: offStep === 0, unknownBindings: unknown,
             rows: table.map(r => ({ ...r, ms: +r.ms.toFixed(4), usEach: +(1000 * r.ms / r.count).toFixed(1), largestMB: +r.largestMB.toFixed(3), gbPerS: r.ms > 0 ? +(r.largestMB * r.count / r.ms).toFixed(1) : null })),
         };
     };

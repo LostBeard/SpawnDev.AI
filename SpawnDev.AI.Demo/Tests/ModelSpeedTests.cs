@@ -11,7 +11,7 @@ namespace SpawnDev.AI.Demo.Tests;
 /// One line of the table that says whether the engines are fast enough (SpawnDev.ILGPU.ML, Plans/fast-enough-2026-12-29.md), for a model that the address names, in a browser.
 /// </summary>
 /// <remarks>
-/// <para><c>speed=owner/repo/file.gguf</c>, and optional <c>read=256,4000</c> (tokens of the prompts), <c>write=128</c>, <c>context=32768</c>, <c>rounds=3</c>, <c>drafts=0</c>, <c>packed=0</c> (rows of Q4_K without 16-bit inputs), <c>ahead=0</c> (wait for each token before the next step is queued). Without <c>speed</c> there is nothing to measure and
+/// <para><c>speed=owner/repo/file.gguf</c>, and optional <c>read=256,4000</c> (tokens of the prompts), <c>write=128</c>, <c>context=32768</c>, <c>rounds=3</c>, <c>drafts=0</c>, <c>packed=0</c> (rows of Q4_K without 16-bit inputs), <c>set=GGUF_NAME:value,...</c> (switches of the library), <c>store=30000</c> (ms that the shader store waits before it saves), <c>ahead=0</c> (wait for each token before the next step is queued). Without <c>speed</c> there is nothing to measure and
 /// the test is skipped.</para>
 /// <para>Every prompt begins with another number: a prompt that begins like the last one is not read again, and its reading speed would be a fairy tale.</para>
 /// <para>With <c>TestRunner --probe tools/browser-probes/token_times.js</c> it also prints where a written token's time goes, kernel by kernel, and the same for the reading of each prompt.</para>
@@ -27,7 +27,7 @@ public sealed class ModelSpeedTests
     /// <summary>New instance.</summary>
     public ModelSpeedTests(IModelSource source, HttpClient http, AiWorkerServerOptions options) => (_source, _http, _options) = (source, http, options);
 
-    private sealed record Turn(string Answer, int Prompt, int Written, double PromptMs, double WriteMs, double FirstMs)
+    private sealed record Turn(string Answer, int Prompt, int Written, double PromptMs, double WriteMs, double FirstMs, List<double> At, string Collected)
     {
         public double WritesPerSecond => (Written - 1) / (WriteMs / 1000);
         public double ReadsPerSecond => Prompt / (PromptMs / 1000);
@@ -47,6 +47,16 @@ public sealed class ModelSpeedTests
         // Which kernel the rows of a written token get is chosen when they first run: before the model loads.
         if (AiTestSuiteRunner.QueryValue("packed") is { } packed) SpawnDev.ILGPU.ML.Kernels.FusedDequantMatMul.PackedRows = packed is "1" or "true";
 
+        // How long the shader store waits before it saves what this page generated (store=30000): what it costs an answer that is written meanwhile.
+        if (AiTestSuiteRunner.QueryValue("store") is { } quiet) SpawnDev.ILGPU.ML.ShaderCacheStore.FirstExportQuietMs = int.Parse(quiet);
+
+        // The library's own switches, as set=GGUF_PLE_ON_DEVICE:1,GGUF_ATTN_SHORT_KEYS:8192. It reads them when it first needs them: before the model loads.
+        foreach (var one in (AiTestSuiteRunner.QueryValue("set") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var pair = one.Split(':'); if (pair.Length != 2 || !pair[0].StartsWith("GGUF_")) throw new ArgumentException($"set={one}: expected GGUF_NAME:value");
+            Environment.SetEnvironmentVariable(pair[0], pair[1]);
+        }
+
         var options = new AiWorkerServerOptions
         {
             VramBudgetBytes = _options.VramBudgetBytes, MaxSeqLen = context,
@@ -63,6 +73,8 @@ public sealed class ModelSpeedTests
             var watch = System.Diagnostics.Stopwatch.StartNew();
             double first = 0;
             string answer = "", problem = "";
+            List<double> pieces = [];      // when each piece of the answer came, ms
+            int[] collected = [GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2)]; var paused = GC.GetTotalPauseDuration();
             JsonElement? done = null;
             var body = JsonSerializer.Serialize(new { model = Model, stream = true, options = new { num_predict = most, temperature = 0 }, messages });
             await server.HandleRequestAsync("POST", "/api/chat", body, f =>
@@ -78,6 +90,7 @@ public sealed class ModelSpeedTests
                     {
                         var said = (m.TryGetProperty("content", out var c) ? c.GetString() : "") + (m.TryGetProperty("thinking", out var t) ? t.GetString() : "");
                         if (said.Length > 0 && first == 0) first = watch.Elapsed.TotalMilliseconds;
+                        if (said.Length > 0) pieces.Add(watch.Elapsed.TotalMilliseconds);
                         answer += c.ValueKind == JsonValueKind.String ? c.GetString() : "";
                     }
                     if (e.TryGetProperty("done", out var d) && d.GetBoolean()) done = e;
@@ -85,7 +98,7 @@ public sealed class ModelSpeedTests
             }, default);
             if (problem.Length > 0 || done is not { } end) throw new Exception($"no complete answer: {problem}");
             double Ms(string name) => end.TryGetProperty(name, out var v) ? v.GetInt64() / 1e6 : throw new Exception($"the last frame has no {name}: {end}");
-            return new(answer, end.GetProperty("prompt_eval_count").GetInt32(), end.GetProperty("eval_count").GetInt32(), Ms("prompt_eval_duration"), Ms("eval_duration"), first);
+            return new(answer, end.GetProperty("prompt_eval_count").GetInt32(), end.GetProperty("eval_count").GetInt32(), Ms("prompt_eval_duration"), Ms("eval_duration"), first, pieces, $"{string.Join("/", collected.Select((n, i) => GC.CollectionCount(i) - n))} collections, {(GC.GetTotalPauseDuration() - paused).TotalMilliseconds:F0} ms");
         }
         static object User(string text) => new { role = "user", content = text };
         string Text(int words, int number) => $"{number}. " + string.Join(' ', Enumerable.Range(0, words).Select(i => Words[(i * 7 + i / 16 + number) % Words.Length]))
@@ -96,7 +109,7 @@ public sealed class ModelSpeedTests
         int number = 100;
         var load = System.Diagnostics.Stopwatch.StartNew();
         var a = await Ask(User(Text(40, number++)));
-        Console.WriteLine($"[ModelSpeedTests] {speed}: first answer {load.Elapsed.TotalSeconds:F1} s after the start");
+        Console.WriteLine($"[ModelSpeedTests] {speed}: first answer {load.Elapsed.TotalSeconds:F1} s after the start; the shader store waits {SpawnDev.ILGPU.ML.ShaderCacheStore.FirstExportQuietMs} ms and has saved {SpawnDev.ILGPU.ML.ShaderCacheStore.LastExportBytes >> 10} KB");
         var b = await Ask(User(Text(140, number++)));
         // The page has the probe from the first recorded step on, when ILGPU loads the script that it is appended to.
         bool probed;
@@ -125,6 +138,12 @@ public sealed class ModelSpeedTests
             Console.WriteLine($"BENCH: browser {speed}, context {context}, {news[0].Prompt} tokens read, {write} written, {rounds} rounds, medians: "
                 + $"writes {Median(news.Select(t => t.WritesPerSecond)):F1} tok/s ({string.Join(", ", news.Select(t => t.WritesPerSecond.ToString("F1")))}), reads {Median(news.Select(t => t.ReadsPerSecond)):F0} tok/s, "
                 + $"first word {Median(news.Select(t => t.FirstMs)):F0} ms; second question: first word {Median(seconds.Select(t => t.FirstMs)):F0} ms, writes {Median(seconds.Select(t => t.WritesPerSecond)):F1} tok/s");
+            foreach (var turn in news)      // a slow round: one long wait, or every token a little later?
+            {
+                var gaps = turn.At.Zip(turn.At.Skip(1), (x, y) => y - x).ToList(); double usual = Median(gaps); var late = gaps.Select((g, i) => (Ms: g, At: i + 1)).Where(g => g.Ms > 1.5 * usual).ToList();
+                Console.WriteLine($"[Gaps] {turn.WritesPerSecond:F1} tok/s: {gaps.Count} gaps, median {usual:F2} ms, quarters of the answer {string.Join(" / ", Enumerable.Range(0, 4).Select(q => (gaps.Skip(q * gaps.Count / 4).Take((q + 1) * gaps.Count / 4 - q * gaps.Count / 4).Average()).ToString("F2")))}, "
+                    + $"{late.Count} long ones with {late.Sum(g => g.Ms - usual):F0} ms more: {string.Join(", ", late.OrderByDescending(g => g.Ms).Take(6).Select(g => $"{g.Ms:F0} at {g.At}"))}; {turn.Collected}");
+            }
             if (steps.Count > 0)
                 Console.WriteLine($"[StepTimes] {length} read, medians of {steps.Count} steps on the host, ms: changes {Median(steps.Select(s => s.Patch)):F2}, replay {Median(steps.Select(s => s.Replay)):F2}, wait {Median(steps.Select(s => s.Sync)):F2}; "
                     + $"the last one's changes: {generator!.LastDecodeCapturePatchSplitMs}, how many: {generator.DecodeCaptureInfo}");

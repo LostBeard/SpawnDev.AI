@@ -69,6 +69,8 @@ for (var i = 0; i < args.Length; i++)
         case "--wav": wavDir = ++i < args.Length ? args[i] : ""; break;
         // Measuring: a script that the page loads together with ILGPU's plan helper (tools/browser-probes/token_times.js), and more of the address, for tests that read it.
         case "--probe": StaticServer.Probe = File.ReadAllText(args[++i]); break;
+        // More flags for Chrome itself, separated by blanks: a profile of a run is "--trace-startup=... --trace-startup-file=... --trace-startup-duration=60".
+        case "--chrome": StaticServer.ChromeFlags = args[++i].Split(' ', StringSplitOptions.RemoveEmptyEntries); break;
         case "--query": extraQuery = args[++i].TrimStart('?', '&'); break;
         case "-h":
         case "--help":
@@ -78,7 +80,7 @@ for (var i = 0; i < args.Length; i++)
             Console.WriteLine("       [--dev]      serve a dev BUILD instead of publishing - faster "
                             + "loop, but its TIMINGS ARE NOT THE APP'S");
             Console.WriteLine("       [--probe <script>] append a script to webgpuDispatchPlan.js as it is served, and start Chrome "
-                            + "with exact GPU timestamps; [--query <a=b&c=d>] add to the page's address");
+                            + "with exact GPU timestamps; [--query <a=b&c=d>] add to the page's address; [--chrome \"<flag> <flag>\"] start Chrome with more flags");
             Console.WriteLine("       [--port <n>] port for the published static server (default 5299)");
             Console.WriteLine("       [--serve-only] publish and serve, run NO tests, and stay up until "
                             + "Ctrl+C - for the tools/drive-*.cs browser drivers, which bring their own "
@@ -463,7 +465,7 @@ static async Task<IBrowserContext> LaunchAsync(IPlaywright playwright, bool head
             Headless = !headed,
             Channel = "chrome",
             // Chrome rounds GPU timestamps to 100 us without this, longer than most kernels run. Only for measuring: a visitor's Chrome does not have it.
-            Args = StaticServer.Probe is null ? [] : ["--enable-webgpu-developer-features"],
+            Args = StaticServer.Probe is null ? StaticServer.ChromeFlags : [.. StaticServer.ChromeFlags, "--enable-webgpu-developer-features"],
         });
     }
     catch
