@@ -19,6 +19,9 @@ public static class AiTestSuiteRunner
     /// <summary>The test classes that make up the suite. Add new test classes here.</summary>
     public static Type[] TestTypes { get; } =
     {
+        // First, on an empty card: it starts a second engine with 5 GB. Beside what the other tests leave in the shared worker
+        // (voices, speech, pictures) that does not fit on 12 GB, and Chrome moves memory in every step: 4 tokens a second, not 61.
+        typeof(DraftModelTests),
         typeof(AiServerTests),
         typeof(AiChatTests),
         typeof(WarmUpTests),
@@ -35,7 +38,6 @@ public static class AiTestSuiteRunner
         typeof(ReasoningModelTests),
         typeof(DecodeRateTests),
         typeof(ModelSpeedTests),
-        typeof(DraftModelTests),
         typeof(ThinkingFilterTests),
         typeof(StageDirectionTests),
         typeof(CharacterToolAccessTests),
