@@ -10,7 +10,7 @@ namespace SpawnDev.AI.Demo.Tests;
 /// The small model that drafts for Gemma 4, in a browser whose graphics card gains from it: a pull brings its file, the worker uses it by itself, and once the model is ready a program comes faster from the first answer on.
 /// E4B Q4_K_M of Unsloth: 5 GB, and with the part that sees and the drafts about 1.1 GB more.
 /// </summary>
-public sealed class DraftModelTests(IModelSource source, HttpClient http, AiWorkerServerOptions own)
+public sealed class DraftModelTests(IModelSource source, HttpClient http, AiWorkerServerOptions own, AiWorkerClient shared)
 {
     private const string Model = "drafted-for", Repo = "unsloth/gemma-4-E4B-it-GGUF", File = "gemma-4-E4B-it-Q4_K_M.gguf";
     private static readonly (string What, string Text)[] Asks =
@@ -27,6 +27,11 @@ public sealed class DraftModelTests(IModelSource source, HttpClient http, AiWork
     [AiTest(Heavy = true, Timeout = 1_800_000)]
     public async Task APullBringsIt_AndAProgramComesFaster()
     {
+        // This engine is a second one beside the shared worker's. What earlier tests left in that one and the 5 GB here do not fit on a card of 12 GB together: 4 tokens a second instead of 55.
+        await shared.InitAsync();
+        foreach (var loaded in JsonDocument.Parse(await shared.RequestJsonAsync("GET", "/api/ps")).RootElement.GetProperty("models").EnumerateArray())
+            await shared.RequestJsonAsync("POST", "/api/generate", JsonSerializer.Serialize(new { model = loaded.GetProperty("name").GetString(), keep_alive = 0 }));
+
         var options = new AiWorkerServerOptions { VramBudgetBytes = own.VramBudgetBytes, MaxSeqLen = 2048, HuggingFace = new HuggingFaceModels(http) };
         options.Models.Add(new(Model, Repo, File, 4_980_000_000));
         await using var server = new AiWorkerServer(source, http, options);

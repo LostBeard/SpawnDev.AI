@@ -350,7 +350,11 @@ public sealed class AiChatTests
                 throw new Exception(
                     $"[{model}] turn {turn + 1} produced EMPTY text with {messages.Count} messages in " +
                     $"history (~{ApproxTokens(messages)} tokens)");
-            if (turn == 0) firstAnswer = reply;
+            if (turn == 0)
+            {
+                firstAnswer = await AgainAsync();
+                Console.WriteLine($"[AiChatTests] {model}: asked twice at once, the answers are {(firstAnswer.Trim() == reply.Trim() ? "the same" : "different")}");
+            }
             messages.Add(new AiChatMessage("assistant", reply));
             Console.WriteLine($"[AiChatTests] {model} turn {turn + 1}/{prompts.Length} ok " +
                               $"(~{ApproxTokens(messages)} tok): {Clip(reply)}");
@@ -358,7 +362,10 @@ public sealed class AiChatTests
 
         // Re-ask the FIRST question in a FRESH conversation. A position-addressed KV cache is fine with
         // this; a per-step state cache that reuses a prefix it no longer describes is not.
-        var reask = (await SayAsync(model, new List<AiChatMessage> { new("user", prompts[0]) })).Text;
+        // Compared with the second answer of the beginning, not with the first: when a prompt is repeated only its last token is
+        // computed, alone, and where single tokens take their inputs in 8 bits (llama.cpp's rounding, NVIDIA cards in a browser)
+        // it rounds otherwise than among the others, so the first two may differ. With ProductRounding.Exact they are the same.
+        var reask = await AgainAsync();
         if (string.IsNullOrWhiteSpace(reask))
             throw new Exception($"[{model}] re-ask in a fresh conversation produced EMPTY text");
         if (!string.Equals(reask.Trim(), firstAnswer?.Trim(), StringComparison.Ordinal))
@@ -366,8 +373,10 @@ public sealed class AiChatTests
             string was = firstAnswer?.Trim() ?? "", now = reask.Trim();
             int at = 0;
             while (at < was.Length && at < now.Length && was[at] == now[at]) at++;
-            throw new Exception($"[{model}] same prompt, greedy sampling, fixed seed, but a different answer after a {prompts.Length}-turn conversation, from letter {at} on.\n  first:  {was}\n  re-ask: {now}");
+            throw new Exception($"[{model}] same prompt, greedy sampling, fixed seed, but a different answer after a {prompts.Length}-turn conversation, from letter {at} on.\n  before: {was}\n  after:  {now}");
         }
+
+        async Task<string> AgainAsync() => (await SayAsync(model, new List<AiChatMessage> { new("user", prompts[0]) })).Text;
     }
 
     /// <summary>
