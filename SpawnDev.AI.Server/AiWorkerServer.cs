@@ -4,6 +4,7 @@ using System.Text.Json;
 using ILGPU.Runtime;
 using SpawnDev.ILGPU;
 using SpawnDev.ILGPU.ML;
+using SpawnDev.ILGPU.WebGPU;
 using SpawnDev.ILGPU.ML.GGUF;
 using SpawnDev.ILGPU.ML.Hub;
 using SpawnDev.ILGPU.ML.Pipelines;
@@ -653,15 +654,81 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
         await AiWireFrameTransport.ServeAsync(transport,
             async () => { await EnsureInitializedAsync().ConfigureAwait(false); return _router!; },
             method, path, () => AiWireFrameTransport.ParseBody(bodyJson)).ConfigureAwait(false);
+        if (transport.Failed) _doubtful = true;
+    }
+
+    // ---- a lost device ----
+    // The browser can take the graphics device away from a page: the driver starts anew, or a phone ends the process that owns the device to get its memory back. Nothing on that device works again, but a new one does.
+
+    private Accelerator? _lostDevice;       // of the engine that is there now: the next request gets a new one
+    private bool _doubtful, _ended;         // a request failed: the device is tried before the next one
+
+    /// <summary>How often a lost device was replaced.</summary>
+    public int DevicesReplaced { get; private set; }
+    /// <summary>Tests: false = the browser says nothing of a lost device, and only a failed request leads to it.</summary>
+    internal bool WatchesDevice { get; set; } = true;
+
+    /// <summary>Tests: as after a failed request.</summary>
+    internal void Doubt() => _doubtful = true;
+
+    private async Task WatchAsync(Accelerator device)
+    {
+        if (!WatchesDevice || device is not WebGPUAccelerator { NativeAccelerator.NativeDevice: { } gpu }) return;
+        try
+        {
+            using var info = await gpu.Lost.ConfigureAwait(false);
+            if (_ended || !ReferenceEquals(device, _accelerator)) return;
+            _lostDevice = device;
+            Console.WriteLine($"[AiWorkerServer] the browser took the graphics device away ({info.Reason}: {info.Message}); the next request gets a new one");
+        }
+        catch (Exception ex) { Console.WriteLine($"[AiWorkerServer] the graphics device is not watched: {ex.Message}"); }
+    }
+
+    // Twice, since the first try also brings to light what failed before it. No answer for a while says nothing: the device may be busy.
+    private static async Task<bool> WorksAsync(Accelerator device)
+    {
+        for (int go = 0; go < 2; go++)
+        {
+            try
+            {
+                using var few = device.Allocate1D(new[] { 3, 1, 4, 1 });
+                var back = few.CopyToHostAsync();
+                if (await Task.WhenAny(back, Task.Delay(10_000)).ConfigureAwait(false) != back) return true;
+                if ((await back.ConfigureAwait(false)).AsSpan().SequenceEqual([3, 1, 4, 1])) return true;
+            }
+            catch (Exception ex) { Console.WriteLine($"[AiWorkerServer] trying the graphics device after a failed request: {ex.Message}"); }
+        }
+        return false;
+    }
+
+    // What is on a lost device cannot be used again. Its engines end behind the new one's back: a request that still waits for the old device may never let go of them.
+    private void LeaveDevice()
+    {
+        var (images, videos, meshes, registry, speech, voice, vad, device) = (_images, _videos, _meshes, _registry, _speech, _voice, _vad, _accelerator);
+        _router = null; _registry = null; _residency = null; _accelerator = null; _lostDevice = null; _measured = false;
+        DevicesReplaced++;
+        _ = EndAsync();
+        async Task EndAsync()
+        {
+            foreach (var part in new IDisposable?[] { images, videos, meshes, speech, voice, vad }) try { part?.Dispose(); } catch (Exception) { }
+            try { if (registry != null) await registry.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            try { device?.Dispose(); } catch (Exception) { }
+        }
     }
 
     private async Task EnsureInitializedAsync()
     {
-        if (_router != null) return;
+        if (_router != null && _lostDevice == null && !_doubtful) return;
         await _initGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (_router != null) return;
+            if (_router != null)
+            {
+                bool doubtful = _doubtful; _doubtful = false;
+                if (_lostDevice == null && (!doubtful || await WorksAsync(_accelerator!).ConfigureAwait(false))) return;
+                LeaveDevice();
+                Console.WriteLine("[AiWorkerServer] the graphics device is gone: a new one, and the models are loaded again");
+            }
             // DIAGNOSTIC (2026-07-05): attribute the WebGPU model-load time (stream/zero-copy vs .NET-chunked
             // CopyFromCPU) so the ILGPU CopyFromCPU-on-WebGPU cost is MEASURED, not assumed. Emits a
             // per-model [WL SUMMARY] to the browser console. Revert once the ILGPU transport fix lands.
@@ -671,6 +738,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             var context = builder.ToContext();
             _accelerator = await context.CreatePreferredAcceleratorAsync().ConfigureAwait(false)
                 ?? throw new NotSupportedException("No GPU accelerator is available in this browser (WebGPU required).");
+            _ = WatchAsync(_accelerator);
             var device = _accelerator;
             var provider = new HubModelProvider(_source, _http, _options.Models)
             {
@@ -793,7 +861,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
                 Console.WriteLine($"[AiImageEngine] {stage} {pct}%");
             };
 
-            _tools = new AiToolRegistry();
+            _tools ??= new AiToolRegistry();      // (after a lost device the pictures that were drawn are still there)
             if (_options.ServerTools)
             {
                 _tools.Register(new GenerateImageTool(_images, _tools));
@@ -820,6 +888,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        _ended = true;
         _images?.Dispose();
         _videos?.Dispose();
         _meshes?.Dispose();
@@ -858,9 +927,13 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
         public FrameTransport(Action<string> onFrame, CancellationToken aborted) : base(aborted, endAfterTerminal: true)
             => _onFrame = onFrame;
 
+        /// <summary>The request ended with a fault that is not the caller's.</summary>
+        internal bool Failed { get; private set; }
+
         /// <inheritdoc/>
         protected override Task EmitAsync(AiWireFrame frame)
         {
+            if (frame.T == "error" || frame.Status >= 500) Failed = true;
             _onFrame(frame.ToJson());
             return Task.CompletedTask;
         }
