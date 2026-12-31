@@ -676,7 +676,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
         if (!WatchesDevice || device is not WebGPUAccelerator { NativeAccelerator.NativeDevice: { } gpu }) return;
         try
         {
-            using var info = await gpu.Lost.ConfigureAwait(false);
+            var info = await gpu.Lost.ConfigureAwait(false);
             if (_ended || !ReferenceEquals(device, _accelerator)) return;
             _lostDevice = device;
             Console.WriteLine($"[AiWorkerServer] the browser took the graphics device away ({info.Reason}: {info.Message}); the next request gets a new one");

@@ -222,6 +222,8 @@ static async Task<(Process?, string)> StartPublishedServerAsync(string demoProje
         // Say what happened. A publish failure that only shows up later as "did not report an app url"
         // reads as a hang, and that has cost this project a session before.
         Console.Error.WriteLine($"publish FAILED ({pub.ExitCode}):");
+        // The errors first: with a hundred warnings the end of the output holds none of them.
+        foreach (var line in pubOut.Split('\n').Where(l => l.Contains(": error ")).Select(l => l.Trim()).Distinct()) Console.Error.WriteLine(line);
         Console.Error.WriteLine(pubOut.Length > 4000 ? pubOut[^4000..] : pubOut);
         Console.Error.WriteLine(pubErr);
         return (null, "");
