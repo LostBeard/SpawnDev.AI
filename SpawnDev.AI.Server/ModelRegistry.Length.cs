@@ -30,7 +30,35 @@ public sealed partial class ModelRegistry
     /// <param name="Bytes">What it is expected to hold with that length.</param>
     /// <param name="With">The other settings it was found with: 32-bit keys and values take twice the room.</param>
     /// <param name="Full">Set once a longer chat had no room: when that was, what everything else held on the device then, and how much less of it would be enough for a longer one.</param>
-    private sealed record Grown(int Length, long Bytes, ModelSettings With, (long At, long Others, long Missing)? Full);
+    private sealed record Grown(int Length, long Bytes, ModelSettings With, (long At, long Others, long Missing)? Full)
+    {
+        /// <summary>Less than the length a chat starts with elsewhere: the device had no room for that.</summary>
+        public bool Short { get; init; }
+    }
+
+    /// <summary>A chat never starts shorter than this by itself. A model that has no room even so is loaded with it.</summary>
+    internal const int ShortestStart = 2048;
+
+    // Nobody chose a length, there is a budget to compare it with, and none was found before
+    private bool StartsByItself(string canonical) => GrowsWithTheChat && Mode != ResidencyMode.Managed && _residency.BudgetBytes != null
+        && SettingsFor?.Invoke(canonical) is var settings && settings?.ContextLength is not > 0 && GrownTo(canonical, settings) == null && SettingsOf(canonical).ContextLength > ShortestStart;
+
+    /// <summary>
+    /// A shorter chat to begin with where the usual one has no room beside the weights. An iPhone 17 ends the process that holds the device at about 1,100 MB, and Qwen3 0.6B with 4,096 tokens is that large (Worf, 2026-12-31: 5 of 7 sessions
+    /// lost the device right after the load). <paramref name="header"/>: null when it was not read yet.
+    /// </summary>
+    private async Task ChooseStartAsync(string canonical, long expected, (SpawnDev.ILGPU.ML.GGUF.GGUFModel Header, long FileBytes)? header, CancellationToken ct)
+    {
+        if (!StartsByItself(canonical) || _residency.BudgetBytes is not long budget || header == null && expected + _residency.ReserveBytes <= budget) return;
+        if ((header ?? await _provider.ReadHeaderAsync(canonical, ct).ConfigureAwait(false)) is not var (model, file)) return;
+        var settings = SettingsFor?.Invoke(canonical);
+        int usual = SettingsOf(canonical).ContextLength!.Value, start = model.ContextLength > 0 ? (int)Math.Min(model.ContextLength, usual) : usual, longer = 0;
+        while (start > ShortestStart && ModelSize.Least(model, file, start, settings) + _residency.ReserveBytes > budget) (longer, start) = (start, Math.Max(ShortestStart, start / 2));
+        if (longer == 0) return;
+        long bytes = ModelSize.Estimate(model, file, start, settings), missing = Math.Max(1, ModelSize.Estimate(model, file, longer, settings) - bytes);
+        _grown[canonical] = new(start, bytes, (settings ?? new()) with { ContextLength = null }, (System.Diagnostics.Stopwatch.GetTimestamp(), OthersHold(canonical), missing)) { Short = true };
+        Console.WriteLine($"[SpawnDev.AI] {canonical}: no room for a chat of {usual} tokens in {budget >> 20} MB, it starts with {start} ({bytes >> 20} MB)");
+    }
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Grown> _grown = new(StringComparer.Ordinal);
 
     private Grown? GrownTo(string canonical, ModelSettings? settings) =>
@@ -73,6 +101,7 @@ public sealed partial class ModelRegistry
         if (StillFull(canonical, GrownTo(canonical, settings))) return held;
 
         // The lengths to try, the wanted one first. What the model holds now says more than an estimate does: only what is added is estimated. A mixture of experts makes room for a longer chat out of the memory for its experts.
+        int usual = ContextLengthFor?.Invoke(canonical) is int own and > 0 ? own : _maxSeqLen;
         long there = model.DeviceBytes, estimated = ModelSize.Estimate(model.Gguf, info.SizeBytes, now, settings);
         var lengths = new List<(int Length, long Bytes, long Least)>();
         long next = now;
@@ -81,6 +110,13 @@ public sealed partial class ModelRegistry
         {
             long bytes = there + Math.Max(0, ModelSize.Estimate(model.Gguf, info.SizeBytes, (int)next, settings) - estimated);
             lengths.Add(((int)next, bytes, Math.Min(bytes, ModelSize.Least(model.Gguf, info.SizeBytes, (int)next, settings))));
+        }
+        // Where even the next step has no room, a part of it may have
+        for (int part = 7, step = lengths[^1].Length - now; part > 0; part--)
+        {
+            int length = now + step * part / 8 / 256 * 256; if (length <= now || length >= lengths[^1].Length) continue;
+            long bytes = there + Math.Max(0, ModelSize.Estimate(model.Gguf, info.SizeBytes, length, settings) - estimated);
+            lengths.Add((length, bytes, Math.Min(bytes, ModelSize.Least(model.Gguf, info.SizeBytes, length, settings))));
         }
 
         await held.DisposeAsync().ConfigureAwait(false);     // measuring drops idle models, this one too
@@ -95,9 +131,9 @@ public sealed partial class ModelRegistry
                 finally { _loading.Release(); }
             }
             int fits = lengths.FindIndex(l => _residency.BudgetBytes is not long budget || l.Least + _residency.ReserveBytes <= budget);
-            var before = new Grown(now, there, with, null);
+            var before = new Grown(now, there, with, null) { Short = now < usual };
             Grown Full(Grown length, long longer) => length with { Full = (System.Diagnostics.Stopwatch.GetTimestamp(), OthersHold(canonical), Math.Max(1, longer - length.Bytes)) };
-            var grown = fits < 0 ? before : new Grown(lengths[fits].Length, lengths[fits].Bytes, with, null);
+            var grown = fits < 0 ? before : new Grown(lengths[fits].Length, lengths[fits].Bytes, with, null) { Short = lengths[fits].Length < usual };
             _grown[canonical] = fits == 0 ? grown : Full(grown, lengths[fits < 0 ? ^1 : fits - 1].Bytes);
             Console.WriteLine($"[SpawnDev.AI] {canonical}: a chat needs {tokens} tokens, the model had {now}; "
                 + (fits == 0 ? $"it is loaded again with {lengths[0].Length}" : $"no room for {lengths[0].Length} ({lengths[0].Bytes >> 20} MB), it is loaded with {grown.Length}"));

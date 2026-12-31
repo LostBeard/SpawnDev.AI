@@ -650,16 +650,28 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     {
         // The shared frame serving (AiWireFrameTransport.ServeAsync): the hive host answers through the same code, so the unknown-route 404,
         // the FileNotFoundException 404 and the error frame are one mapping for both.
-        var transport = new FrameTransport(onFrame, ct);
-        await AiWireFrameTransport.ServeAsync(transport,
-            async () => { await EnsureInitializedAsync().ConfigureAwait(false); return _router!; },
-            method, path, () => AiWireFrameTransport.ParseBody(bodyJson)).ConfigureAwait(false);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var transport = new FrameTransport(onFrame, stop.Token);
+        var on = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var served = AiWireFrameTransport.ServeAsync(transport,
+            async () => { await EnsureInitializedAsync().ConfigureAwait(false); on.TrySetResult(_lost.Task); return _router!; },
+            method, path, () => AiWireFrameTransport.ParseBody(bodyJson));
+        // What waits for a lost device may wait for ever (iPhone 17, Worf, 2026-12-31): the request ends, whatever becomes of its work.
+        var gone = await Task.WhenAny(served, on.Task).ConfigureAwait(false) == on.Task ? await on.Task.ConfigureAwait(false) : null;
+        if (gone != null && await Task.WhenAny(served, gone).ConfigureAwait(false) != served && await Task.WhenAny(served, Task.Delay(2_000, CancellationToken.None)).ConfigureAwait(false) != served)
+        {
+            await transport.GiveUpAsync("The browser took the graphics device away from this page. The next question gets a new one.").ConfigureAwait(false);
+            stop.Cancel();
+            _ = served.ContinueWith(t => _ = t.Exception, TaskScheduler.Default);
+        }
+        else await served.ConfigureAwait(false);
         if (transport.Failed) _doubtful = true;
     }
 
     // ---- a lost device ----
     // The browser can take the graphics device away from a page: the driver starts anew, or a phone ends the process that owns the device to get its memory back. Nothing on that device works again, but a new one does.
 
+    private TaskCompletionSource _lost = new(TaskCreationOptions.RunContinuationsAsynchronously);      // ends with the device that is there now
     private Accelerator? _lostDevice;       // of the engine that is there now: the next request gets a new one
     private bool _doubtful, _ended;         // a request failed: the device is tried before the next one
 
@@ -678,7 +690,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
         {
             var info = await gpu.Lost.ConfigureAwait(false);
             if (_ended || !ReferenceEquals(device, _accelerator)) return;
-            _lostDevice = device;
+            _lostDevice = device; _lost.TrySetResult();
             Console.WriteLine($"[AiWorkerServer] the browser took the graphics device away ({info.Reason}: {info.Message}); the next request gets a new one");
         }
         catch (Exception ex) { Console.WriteLine($"[AiWorkerServer] the graphics device is not watched: {ex.Message}"); }
@@ -706,6 +718,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     {
         var (images, videos, meshes, registry, speech, voice, vad, device) = (_images, _videos, _meshes, _registry, _speech, _voice, _vad, _accelerator);
         _router = null; _registry = null; _residency = null; _accelerator = null; _lostDevice = null; _measured = false;
+        _lost = new(TaskCreationOptions.RunContinuationsAsynchronously);
         DevicesReplaced++;
         _ = EndAsync();
         async Task EndAsync()
@@ -930,9 +943,14 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
         /// <summary>The request ended with a fault that is not the caller's.</summary>
         internal bool Failed { get; private set; }
 
+        private volatile bool _over;
+        /// <summary>Ends the response with an error. What its work still writes goes nowhere.</summary>
+        internal async Task GiveUpAsync(string why) { await ErrorAsync(new IOException(why)).ConfigureAwait(false); await EndAsync().ConfigureAwait(false); _over = true; }
+
         /// <inheritdoc/>
         protected override Task EmitAsync(AiWireFrame frame)
         {
+            if (_over) return Task.CompletedTask;
             if (frame.T == "error" || frame.Status >= 500) Failed = true;
             _onFrame(frame.ToJson());
             return Task.CompletedTask;

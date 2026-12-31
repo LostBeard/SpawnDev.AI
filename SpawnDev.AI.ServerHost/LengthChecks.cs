@@ -93,6 +93,48 @@ internal static class LengthChecks
             catch (AiPromptTooLongException) { Check(provider.Loads.SequenceEqual([First]) && asked == 1, $"{what} stays, and the chat is refused: {string.Join(", ", provider.Loads)}, measured {asked} times"); }
         }
 
+        // ── No room for the length a chat usually starts with (a phone) ──
+        foreach (string what in new[] { "a model that is here", "a model that has to be downloaded", "a length the user chose", "enough room", "no room at all" })
+        {
+            const int Usual = 4096;
+            bool absent = what.Contains("downloaded"), chosen = what.Contains("chose"), enough = what.StartsWith("enough"), shortened = !chosen && !enough;
+            var provider = new Watched(ollama) { Absent = absent };
+            var order = new List<string>(); provider.Did = order.Add;
+            await using var residency = new ModelResidency(acc);
+            await using var registry = new ModelRegistry(provider, acc, Usual, residency)
+            {
+                GrowsWithTheChat = true, BeforeLoad = (_, need, _) => { order.Add($"measure {need >> 20}"); return Task.CompletedTask; }, SettingsFor = chosen ? _ => new ModelSettings { ContextLength = Usual } : null,
+            };
+            var engine = new AiChatEngine(registry);
+            long two = await ollama.EstimateDeviceBytesAsync(model, 2048), four = await ollama.EstimateDeviceBytesAsync(model, Usual);
+            residency.BudgetBytes = residency.ReserveBytes + (enough ? four : what.StartsWith("no room") ? 100_000_000 : (two + four) / 2);
+            await engine.ChatAsync(Chat(100));
+            Check(provider.Loads.SequenceEqual([shortened ? 2048 : Usual]), $"{what}: starts with {string.Join(", ", provider.Loads)}");
+            if (absent) Check(order.Count > 1 && order[0] == "header" && order[1] == $"measure {four >> 20}", $"{what}: its header is read before the room is measured, for all it needs: {string.Join(", ", order)}");
+            if (what.EndsWith("here"))
+            {
+                await engine.ChatAsync(Chat(100));
+                Check(provider.Loads.Count == 1 && await registry.LengthAsync(model) == new ChatLength(true, 2048, 2048, true), $"{what}: stays, and it says so: {await registry.LengthAsync(model)}");
+                residency.BudgetBytes = residency.ReserveBytes + four * 2;      // much more room, and time went by
+                await registry.EvictAsync();
+                await engine.ChatAsync(Chat(100));
+                Check(provider.Loads.SequenceEqual([2048, 2048]), $"{what}: loaded again with the length it had: {string.Join(", ", provider.Loads)}");
+            }
+        }
+        {
+            // A step of its own between 2,048 and 4,096
+            var provider = new Watched(ollama);
+            await using var residency = new ModelResidency(acc);
+            await using var registry = new ModelRegistry(provider, acc, 4096, residency) { GrowsWithTheChat = true, TryLongerAgainAfter = TimeSpan.Zero, BeforeLoad = (_, _, _) => Task.CompletedTask };
+            var engine = new AiChatEngine(registry);
+            long two = await ollama.EstimateDeviceBytesAsync(model, 2048), four = await ollama.EstimateDeviceBytesAsync(model, 4096);
+            residency.BudgetBytes = residency.ReserveBytes + four - 1;
+            await engine.ChatAsync(Chat(100));
+            residency.BudgetBytes = residency.ReserveBytes + residency.Resident.Single().Bytes + (four - two) * 5 / 8;
+            var answer = await engine.ChatAsync(Chat(2500));
+            Check(answer.PromptTokens > 2500 && provider.Loads.SequenceEqual([2048, 2048 + 1280]), $"a chat that has no room to double gets the part there is: {string.Join(", ", provider.Loads)}");
+        }
+
         // ── Room for a part of it only ──
         {
             var provider = new Watched(ollama);
@@ -182,6 +224,11 @@ internal static class LengthChecks
     {
         public List<int> Loads { get; } = [];
         public int NoRoomFrom { get; set; } = int.MaxValue;
+        /// <summary>Not here until its header is asked for: of such a model only the file's size is known.</summary>
+        public bool Absent { get; set; }
+        public Action<string>? Did { get; set; }
+        public Task<AiInstalledModel?> InstalledAsync(string name, CancellationToken ct = default) => Absent ? Task.FromResult<AiInstalledModel?>(null) : inner.InstalledAsync(name, ct);
+        public Task<(SpawnDev.ILGPU.ML.GGUF.GGUFModel Header, long FileBytes)?> ReadHeaderAsync(string name, CancellationToken ct = default) { Did?.Invoke("header"); Absent = false; return inner.ReadHeaderAsync(name, ct); }
         public Task<IReadOnlyList<AiModelInfo>> ListAsync(CancellationToken ct = default) => inner.ListAsync(ct);
         public Task<AiModelInfo?> ShowAsync(string name, CancellationToken ct = default) => inner.ShowAsync(name, ct);
         public Task<string?> ResolveAsync(string name, CancellationToken ct = default) => inner.ResolveAsync(name, ct);
@@ -191,6 +238,7 @@ internal static class LengthChecks
             Loads.Add(maxSeqLen);
             return maxSeqLen >= NoRoomFrom ? throw new OutOfMemoryException("the test has none") : inner.LoadAsync(name, accelerator, maxSeqLen, capture, lora, settings, ct);
         }
-        public Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, ModelSettings? settings, CancellationToken ct = default) => inner.EstimateDeviceBytesAsync(name, maxSeqLen, settings, ct);
+        public Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, ModelSettings? settings, CancellationToken ct = default) => Absent ? SizeAsync(name, ct) : inner.EstimateDeviceBytesAsync(name, maxSeqLen, settings, ct);
+        private async Task<long> SizeAsync(string name, CancellationToken ct) => (await inner.ShowAsync(name, ct))!.SizeBytes;
     }
 }

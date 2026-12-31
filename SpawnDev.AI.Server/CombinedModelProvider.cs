@@ -57,6 +57,9 @@ public sealed class CombinedModelProvider(params IReadOnlyList<IAiModelProvider>
     public async Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, ModelSettings? settings, CancellationToken ct = default)
         => await OfAsync(name, ct).ConfigureAwait(false) is { } p ? await p.EstimateDeviceBytesAsync(name, maxSeqLen, settings, ct).ConfigureAwait(false) : 0;
 
+    public async Task<(SpawnDev.ILGPU.ML.GGUF.GGUFModel Header, long FileBytes)?> ReadHeaderAsync(string name, CancellationToken ct = default)
+        => await OfAsync(name, ct).ConfigureAwait(false) is { } p ? await p.ReadHeaderAsync(name, ct).ConfigureAwait(false) : null;
+
     public async Task<LoadedModel> LoadAsync(string name, Accelerator accelerator, int maxSeqLen, bool enableWebGPUDecodeCapture, CancellationToken ct = default)
         => await (await NeedAsync(name, ct).ConfigureAwait(false)).LoadAsync(name, accelerator, maxSeqLen, enableWebGPUDecodeCapture, ct).ConfigureAwait(false);
 

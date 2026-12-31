@@ -67,6 +67,12 @@ public interface IAiModelProvider
     Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, ModelSettings? settings, CancellationToken ct = default) => EstimateDeviceBytesAsync(name, maxSeqLen, ct);
 
     /// <summary>
+    /// The header of a chat model and the size of its file, as a load would read them first: a model that is not here is downloaded for it. The registry asks before it chooses how long a chat may start
+    /// (<see cref="ModelRegistry.GrowsWithTheChat"/>). Null, the default: not known.
+    /// </summary>
+    Task<(SpawnDev.ILGPU.ML.GGUF.GGUFModel Header, long FileBytes)?> ReadHeaderAsync(string name, CancellationToken ct = default) => Task.FromResult<(SpawnDev.ILGPU.ML.GGUF.GGUFModel, long)?>(null);
+
+    /// <summary>
     /// The models this provider can load now WITHOUT a download, by canonical name (exactly what <see cref="ResolveAsync"/> returns for them, which is what
     /// <see cref="LoadAsync(string, Accelerator, int, bool, CancellationToken)"/> loads): the hive planner prefers a peer that has a model's weights already
     /// (<see cref="AiHiveState.Cached"/>). No weights are touched. The default is none (a provider that cannot tell claims nothing, so a planner never counts on a

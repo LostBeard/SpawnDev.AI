@@ -201,6 +201,13 @@ public sealed class LocalModelProvider(Func<IReadOnlyList<LocalModel>> find) : I
         catch (Exception ex) when (ex is not OperationCanceledException) { return m.SizeBytes; }
     }
 
+    public async Task<(GGUFModel Header, long FileBytes)?> ReadHeaderAsync(string name, CancellationToken ct = default)
+    {
+        if (Find(name) is not { } m) return null;
+        try { return (await GgufFiles.HeaderAsync(m, ct).ConfigureAwait(false), m.SizeBytes); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { return null; }      // the load says what is wrong with the file
+    }
+
     public Task<LoadedModel> LoadAsync(string name, Accelerator accelerator, int maxSeqLen, bool enableWebGPUDecodeCapture, CancellationToken ct = default)
         => LoadAsync(name, accelerator, maxSeqLen, enableWebGPUDecodeCapture, null, ct);
 

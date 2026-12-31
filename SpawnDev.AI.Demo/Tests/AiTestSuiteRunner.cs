@@ -80,7 +80,7 @@ public static class AiTestSuiteRunner
     /// Returns the number of FAILED tests.
     /// </summary>
     /// <param name="services">App service provider; test classes are resolved from it.</param>
-    /// <param name="filter">Substring filter over "Class.Method", or null for all.</param>
+    /// <param name="filter">Part of "Class.Method", or several with commas between them; null for all.</param>
     /// <param name="includeHeavy">Include model-downloading tests.</param>
     /// <returns>Number of failed tests.</returns>
     public static async Task<int> RunAllAsync(IServiceProvider services, string? filter = null,
@@ -169,7 +169,7 @@ public static class AiTestSuiteRunner
             {
                 if (m.GetCustomAttribute<AiTestAttribute>() == null) continue;
                 if (!string.IsNullOrEmpty(filter)
-                    && !$"{type.Name}.{m.Name}".Contains(filter, StringComparison.OrdinalIgnoreCase))
+                    && !filter.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Any(f => $"{type.Name}.{m.Name}".Contains(f, StringComparison.OrdinalIgnoreCase)))
                     continue;
                 found.Add((type, m));
             }

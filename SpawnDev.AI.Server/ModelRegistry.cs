@@ -170,7 +170,7 @@ public sealed partial class ModelRegistry : IAsyncDisposable
         var settings = SettingsFor?.Invoke(canonical) ?? new();
         if (settings.ContextLength is > 0) return settings;
         int automatic = ContextLengthFor?.Invoke(canonical) is int length and > 0 ? length : _maxSeqLen;
-        return settings with { ContextLength = GrownTo(canonical, settings) is { } grown ? Math.Max(automatic, grown.Length) : automatic };
+        return settings with { ContextLength = GrownTo(canonical, settings) is not { } grown ? automatic : grown.Short ? Math.Min(automatic, grown.Length) : Math.Max(automatic, grown.Length) };
     }
 
     /// <summary>What a model in memory runs with, as it was after its load or after its latest answer. Null when it is not in memory.</summary>
@@ -275,7 +275,14 @@ public sealed partial class ModelRegistry : IAsyncDisposable
                 // A message often comes while its model still loads. Making room for it then would throw out what has just been loaded, for a second load.
                 await _loading.WaitAsync(ct).ConfigureAwait(false);
                 loads = true;
-                if (!IsHere()) await BeforeLoad(canonical, await ExpectedBytesAsync(key, canonical, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
+                if (!IsHere())
+                {
+                    // Of a model that is not here only the file's size is known, and a chat needs more than that.
+                    var header = StartsByItself(canonical) && await _provider.InstalledAsync(canonical, ct).ConfigureAwait(false) == null ? await _provider.ReadHeaderAsync(canonical, ct).ConfigureAwait(false) : null;
+                    long expected = await ExpectedBytesAsync(key, canonical, ct).ConfigureAwait(false);
+                    await BeforeLoad(canonical, expected, ct).ConfigureAwait(false);
+                    await ChooseStartAsync(canonical, expected, header, ct).ConfigureAwait(false);
+                }
             }
             await WaitGateAsync(key, ct).ConfigureAwait(false);
             try

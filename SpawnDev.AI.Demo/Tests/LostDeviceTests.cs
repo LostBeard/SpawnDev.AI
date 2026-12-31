@@ -51,6 +51,33 @@ public sealed class LostDeviceTests(IModelSource source, HttpClient http)
         if (server.DevicesReplaced != 1) throw new Exception($"{server.DevicesReplaced} devices replaced instead of 1");
     }
 
+    /// <summary>A question that is being answered when the device goes ends with an error, soon, and does not wait for ever. The next one is answered.</summary>
+    [AiTest(Heavy = true, Timeout = 900_000)]
+    public async Task AQuestionUnderWayEndsWithItsDevice()
+    {
+        await using var server = Server(watches: true);
+        var first = await AskAsync(server);
+        if (!first.Said.Contains("Paris")) throw new Exception($"no right answer before: {first}");
+        string problem = ""; int pieces = 0, ends = 0; var writing = new TaskCompletionSource();
+        var asked = server.HandleRequestAsync("POST", "/api/chat", JsonSerializer.Serialize(new
+        {
+            model = Model, stream = true, think = false, options = new { num_predict = 700, temperature = 0 }, messages = new[] { new { role = "user", content = "Count from 1 to 300, one number per line." } },
+        }), f =>
+        {
+            var frame = AiWireFrame.FromJson(f);
+            if (frame.T == "end") ends++; else if (frame.T == "error" || frame.Data?.Contains("\"error\"") == true) problem = frame.Data ?? "?"; else if (++pieces == 20) writing.TrySetResult();
+        }, default);
+        if (await Task.WhenAny(writing.Task, asked, Task.Delay(120_000)) != writing.Task) throw new Exception($"no long answer to interrupt: {pieces} pieces, {problem}");
+        Destroy(server);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        if (await Task.WhenAny(asked, Task.Delay(20_000)) != asked) throw new Exception($"the question still waits after 20 s, {pieces} pieces");
+        await asked;
+        Console.WriteLine($"[LostDeviceTests] ended {clock.ElapsedMilliseconds} ms after its device, {pieces} pieces: {problem}");
+        if (problem.Length == 0 || ends != 1) throw new Exception($"no error was told, or the end not once: '{problem}', {ends} ends");
+        var next = await AskAsync(server);
+        if (next.Said != first.Said || server.DevicesReplaced != 1) throw new Exception($"after it: '{next.Said}' {next.Problem}, {server.DevicesReplaced} devices replaced");
+    }
+
     /// <summary>The browser says nothing: the question that meets the dead device fails, and the next one is answered on a new one.</summary>
     [AiTest(Heavy = true, Timeout = 900_000)]
     public async Task ADeviceThatDiedUnseenCostsOneQuestion()

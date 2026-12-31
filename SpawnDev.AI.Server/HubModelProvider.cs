@@ -645,6 +645,22 @@ public sealed class HubModelProvider : IAiModelProvider
         catch (Exception ex) when (ex is not OperationCanceledException) { return null; }   // the load says what is wrong with the file
     }
 
+    /// <inheritdoc />
+    public async Task<(GGUFModel Header, long FileBytes)?> ReadHeaderAsync(string name, CancellationToken ct = default)
+    {
+        if (Find(name) is not { Chats: true } opt) return null;
+        // This can be the model's download, which a UI shows as it shows the load
+        LoadingModel = opt.Name;
+        try
+        {
+            OnLoadProgress?.Invoke("fetch", 0);
+            await using var model = await OpenModelAsync(opt, ct).ConfigureAwait(false);
+            return (await GGUFParser.ParseHeaderAsync(model, ct).ConfigureAwait(false), model.Length);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or EndOfStreamException or OverflowException) { return null; }   // the load says what is wrong with the file
+        finally { LoadingModel = ""; OnLoadProgress?.Invoke("idle", 100); }
+    }
+
     // For a model that is here: its header says whether a part that sees, or a draft model, would be of any use. Null: it cannot be read.
     private async Task<GGUFModel?> HeaderAsync(HubModelOption opt, CancellationToken ct)
     {

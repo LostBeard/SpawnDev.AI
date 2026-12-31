@@ -56,6 +56,14 @@ public sealed class OllamaCacheModelProvider : IAiModelProvider
     public Task<AiInstalledModel?> InstalledAsync(string name, CancellationToken ct = default)
         => Task.FromResult(_store.Resolve(name) is { } m ? new AiInstalledModel(m.ManifestDigest, m.GgufSize, m.ModifiedUtc) : null);
 
+    /// <inheritdoc />
+    public async Task<(GGUFModel Header, long FileBytes)?> ReadHeaderAsync(string name, CancellationToken ct = default)
+    {
+        if (_store.Resolve(name) is not { } m) return null;
+        try { await using var file = File.OpenRead(m.GgufPath); return (await GGUFParser.ParseHeaderAsync(file, ct).ConfigureAwait(false), m.GgufSize); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { return null; }      // the load says what is wrong with the file
+    }
+
     /// <summary>The GGUF file's size plus its KV cache at <paramref name="maxSeqLen"/> and what else it works with (<see cref="SpawnDev.ILGPU.ML.ModelNeeds"/>), read from the header; the file size alone when the header is unreadable.</summary>
     public Task<long> EstimateDeviceBytesAsync(string name, int maxSeqLen, CancellationToken ct = default) => EstimateDeviceBytesAsync(name, maxSeqLen, null, ct);
 
