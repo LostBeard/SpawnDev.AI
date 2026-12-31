@@ -15,8 +15,8 @@ Notable changes per release. Stable from 1.1.0.
 - **A mixture of experts gets the memory of its part that sees back when the chat goes on in words,** and loads it again with the next picture. Inkling 2 Mini with room for a third of its experts: 2,292 MB for them instead of 1,686.
 - **In the browser a chat can outgrow the length its model was loaded with.** A model that nobody chose a length for is loaded again with twice the length, or more, up to its own limit and to what the device has room for. Until now the beginning of the chat was forgotten at 4,096 tokens. A length the user chose never changes.
   `ModelRegistry.GrowsWithTheChat`, off for other hosts; [Conversations longer than the context](Docs/protocols.md#conversations-longer-than-the-context).
-- **Fixed: when a browser took the graphics device away from the page, every later question failed or never ended.** Safari on an iPhone does that when a page needs too much memory. A question that is being answered then ends with an
-  error, and the next one gets a new device, with the model loaded again. Gated by `LostDeviceTests`.
+- **Fixed: when a browser took the graphics device away from the page, every later question failed or never ended.** Safari on an iPhone does that when a page needs too much memory. The server now takes a new
+  device, loads the model again and answers. Only a question that was in the middle of its answer ends with an error. Gated by `LostDeviceTests`.
 - **In a browser a chat starts shorter where the usual length has no room beside the model:** with 2,048 tokens instead of 4,096, as for Qwen3 0.6B Q8_0 on an iPhone. It gets longer when a chat needs that, as far as there is room.
   A length the user chose stays. Gated by `length-test`.
 - **Gemma 4 writes faster on CUDA with the small model that Google made to draft for it** (`mtp-*.gguf`). A pull brings it, and it is found beside a model that is already here. The answers stay the same.

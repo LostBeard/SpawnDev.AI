@@ -89,30 +89,61 @@ public sealed class LostDeviceTests(IModelSource source, HttpClient http)
         var asked = server.HandleRequestAsync("GET", "/api/tags", null, f => frames.Add(AiWireFrame.FromJson(f)), default);
         await Task.Delay(200);
         if (asked.IsCompleted) throw new Exception("the request did not wait: this test would prove nothing");
+        server.Hold = null;        // the second try does not wait
         Destroy(server);
         if (await Task.WhenAny(asked, Task.Delay(20_000)) != asked) throw new Exception("the request still waits after 20 s");
         await asked;
-        if (frames is not [{ T: "error", Data: { } why }, { T: "end" }] || !why.Contains("graphics device")) throw new Exception($"not one error and one end: {string.Join(" | ", frames.Select(f => f.ToJson()))}");
-        server.Hold = null; never.SetResult(); await Task.Delay(500);
+        if (frames is not [{ T: "json", Status: 200 }, { T: "end" }]) throw new Exception($"not one answer and one end: {string.Join(" | ", frames.Select(f => f.ToJson()))}");
+        never.SetResult(); await Task.Delay(500);
         if (frames.Count != 2) throw new Exception($"written after the end: {string.Join(" | ", frames.Select(f => f.ToJson()))}");
         var next = await AskAsync(server);
         if (!next.Said.Contains("Paris") || server.DevicesReplaced != 1) throw new Exception($"after it: '{next.Said}' {next.Problem}, {server.DevicesReplaced} devices replaced");
     }
 
-    /// <summary>The browser says nothing: the question that meets the dead device fails, and the next one is answered on a new one.</summary>
+    /// <summary>The browser says nothing: the question that meets the dead device is asked again on a new one by itself, and its caller sees an answer only.</summary>
     [AiTest(Heavy = true, Timeout = 900_000)]
-    public async Task ADeviceThatDiedUnseenCostsOneQuestion()
+    public async Task ADeviceThatDiedUnseenCostsNoQuestion()
     {
         await using var server = Server(watches: false);
         var first = await AskAsync(server);
         if (!first.Said.Contains("Paris")) throw new Exception($"no right answer before: {first}");
         Destroy(server);
-        var broken = await AskAsync(server);
-        Console.WriteLine($"[LostDeviceTests] on the dead device: '{broken.Said}' {broken.Problem}");
-        if (broken.Problem.Length == 0) throw new Exception($"a dead device answered '{broken.Said}'");
-        var next = await AskAsync(server);
-        if (next.Said != first.Said) throw new Exception($"after it: '{next.Said}' {next.Problem}, before '{first.Said}'");
+        for (int i = 0; i < 2; i++)
+        {
+            var next = await AskAsync(server);
+            if (next.Said != first.Said) throw new Exception($"question {i + 1} after it: '{next.Said}' {next.Problem}, before '{first.Said}'");
+        }
         if (server.DevicesReplaced != 1) throw new Exception($"{server.DevicesReplaced} devices replaced instead of 1");
+    }
+
+    /// <summary>After a loss Safari has no WebGPU for some seconds. The server waits for it and takes no other backend, and says so if it does not come back.</summary>
+    [AiTest(Heavy = true, Timeout = 900_000)]
+    public async Task ANewDeviceIsWaitedFor()
+    {
+        var js = SpawnDev.SpawnJS.SpawnJSRuntime.Instance!;
+        await using var server = Server(watches: true);
+        var first = await AskAsync(server);
+        if (!first.Said.Contains("Paris")) throw new Exception($"no right answer before: {first}");
+        var patience = AiWorkerServer.NewDevicePatience;
+        js.CallVoid("eval", "globalThis.__adapter = GPU.prototype.requestAdapter; globalThis.__none = 0; GPU.prototype.requestAdapter = function (...a) { return Date.now() < globalThis.__none ? Promise.resolve(null) : globalThis.__adapter.apply(this, a); }; 0");
+        try
+        {
+            js.CallVoid("eval", "globalThis.__none = Date.now() + 4000; 0");
+            Destroy(server); await Task.Delay(300);
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var next = await AskAsync(server);
+            if (next.Said != first.Said || server.Inside?.Device is not WebGPUAccelerator) throw new Exception($"with WebGPU back after 4 s: '{next.Said}' {next.Problem} on {server.Inside?.Device.AcceleratorType}");
+            if (clock.ElapsedMilliseconds < 3_000) throw new Exception($"answered after {clock.ElapsedMilliseconds} ms: WebGPU was not gone, and this test proves nothing");
+            js.CallVoid("eval", "globalThis.__none = Date.now() + 3600000; 0");
+            AiWorkerServer.NewDevicePatience = TimeSpan.FromSeconds(2);
+            Destroy(server); await Task.Delay(300);
+            var none = await AskAsync(server);
+            if (!none.Problem.Contains("graphics device")) throw new Exception($"without WebGPU: '{none.Said}' '{none.Problem}'");
+            js.CallVoid("eval", "globalThis.__none = 0; 0");
+            var last = await AskAsync(server);
+            if (last.Said != first.Said) throw new Exception($"with WebGPU again: '{last.Said}' {last.Problem}");
+        }
+        finally { AiWorkerServer.NewDevicePatience = patience; js.CallVoid("eval", "GPU.prototype.requestAdapter = globalThis.__adapter; 0"); }
     }
 
     /// <summary>A request that fails on a good device costs nothing: the model stays.</summary>

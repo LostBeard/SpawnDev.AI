@@ -650,12 +650,33 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     {
         // The shared frame serving (AiWireFrameTransport.ServeAsync): the hive host answers through the same code, so the unknown-route 404,
         // the FileNotFoundException 404 and the error frame are one mapping for both.
+        for (bool again = false; ; again = true)
+        {
+            var (transport, device) = await ServeOnceAsync(method, path, bodyJson, onFrame, again, ct).ConfigureAwait(false);
+            // A question that failed before anything of its answer was passed on is asked once more, on a new device, if the old one was the reason.
+            if (transport.HoldsFault && !ct.IsCancellationRequested && device != null && await IsLostAsync(device).ConfigureAwait(false))
+            {
+                Console.WriteLine($"[AiWorkerServer] {method} {path} failed with its graphics device, and is done again on a new one");
+                continue;
+            }
+            transport.Release();
+            return;
+        }
+    }
+
+    private async Task<(FrameTransport Transport, Accelerator? Device)> ServeOnceAsync(string method, string path, string? bodyJson, Action<string> onFrame, bool again, CancellationToken ct)
+    {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var transport = new FrameTransport(onFrame, stop.Token);
+        var transport = new FrameTransport(onFrame, stop.Token, holds: !again);
         var on = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var served = AiWireFrameTransport.ServeAsync(transport,
-            async () => { await EnsureInitializedAsync().ConfigureAwait(false); on.TrySetResult(_lost.Task); if (Hold is { } hold) await hold.ConfigureAwait(false); return _router!; },
-            method, path, () => AiWireFrameTransport.ParseBody(bodyJson));
+        Accelerator? device = null;
+        var served = AiWireFrameTransport.ServeAsync(transport, async () =>
+        {
+            await EnsureInitializedAsync().ConfigureAwait(false);
+            device = _accelerator; on.TrySetResult(_lost.Task);
+            if (Hold is { } hold) await hold.ConfigureAwait(false);
+            return _router!;
+        }, method, path, () => AiWireFrameTransport.ParseBody(bodyJson));
         // What waits for a lost device may wait for ever (iPhone 17, Worf, 2026-12-31): the request ends, whatever becomes of its work.
         var gone = await Task.WhenAny(served, on.Task).ConfigureAwait(false) == on.Task ? await on.Task.ConfigureAwait(false) : null;
         if (gone != null && await Task.WhenAny(served, gone).ConfigureAwait(false) != served && await Task.WhenAny(served, Task.Delay(2_000, CancellationToken.None)).ConfigureAwait(false) != served)
@@ -666,6 +687,16 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
         }
         else await served.ConfigureAwait(false);
         if (transport.Failed) _doubtful = true;
+        return (transport, device);
+    }
+
+    // Whether a request that ran on this device failed because of it. The browser may say so a moment later, or not at all.
+    private async Task<bool> IsLostAsync(Accelerator device)
+    {
+        if (!ReferenceEquals(device, _accelerator) || ReferenceEquals(device, _lostDevice)) return true;
+        if (await WorksAsync(device).ConfigureAwait(false) && !ReferenceEquals(device, _lostDevice)) { _doubtful = false; return false; }
+        if (ReferenceEquals(device, _accelerator)) _lostDevice = device;
+        return true;
     }
 
     // ---- a lost device ----
@@ -696,6 +727,33 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             Console.WriteLine($"[AiWorkerServer] the browser took the graphics device away ({info.Reason}: {info.Message}); the next request gets a new one");
         }
         catch (Exception ex) { Console.WriteLine($"[AiWorkerServer] the graphics device is not watched: {ex.Message}"); }
+    }
+
+    private bool _webGpu;       // this server had a WebGPU device
+
+    /// <summary>How long a new device is waited for after a lost one.</summary>
+    internal static TimeSpan NewDevicePatience { get; set; } = TimeSpan.FromSeconds(20);
+
+    // Right after a loss Safari has no WebGPU for some seconds. Another backend in its place would be far slower, and WebGL needs a worker, which a shared worker in Safari cannot start (iPhone 17, Worf, 2026-12-31).
+    private async Task<Accelerator> CreateDeviceAsync()
+    {
+        long from = System.Diagnostics.Stopwatch.GetTimestamp();
+        for (int wait = 250; ; wait = Math.Min(wait * 2, 2_000))
+        {
+            var builder = MLContext.Create();
+            await builder.AllAcceleratorsAsync().ConfigureAwait(false);
+            var context = builder.ToContext();
+            string why = "it offers no WebGPU";
+            try
+            {
+                if (!_webGpu || context.Devices.Any(d => d.AcceleratorType == AcceleratorType.WebGPU))
+                    return await context.CreatePreferredAcceleratorAsync().ConfigureAwait(false) ?? throw new NotSupportedException("No GPU accelerator is available in this browser (WebGPU required).");
+            }
+            catch (Exception ex) when (_webGpu) { why = ex.Message; }
+            context.Dispose();
+            if (System.Diagnostics.Stopwatch.GetElapsedTime(from) > NewDevicePatience) throw new IOException($"The browser took the graphics device away from this page and gives no new one yet ({why}). Ask again in a moment, or reload the page.");
+            await Task.Delay(wait).ConfigureAwait(false);
+        }
     }
 
     // Twice, since the first try also brings to light what failed before it. No answer for a while says nothing: the device may be busy.
@@ -748,11 +806,8 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             // CopyFromCPU) so the ILGPU CopyFromCPU-on-WebGPU cost is MEASURED, not assumed. Emits a
             // per-model [WL SUMMARY] to the browser console. Revert once the ILGPU transport fix lands.
             SpawnDev.ILGPU.ML.InferenceSession.TraceWeightLoad = true;
-            var builder = MLContext.Create();
-            await builder.AllAcceleratorsAsync().ConfigureAwait(false);
-            var context = builder.ToContext();
-            _accelerator = await context.CreatePreferredAcceleratorAsync().ConfigureAwait(false)
-                ?? throw new NotSupportedException("No GPU accelerator is available in this browser (WebGPU required).");
+            _accelerator = await CreateDeviceAsync().ConfigureAwait(false);
+            _webGpu |= _accelerator.AcceleratorType == AcceleratorType.WebGPU;
             _ = WatchAsync(_accelerator);
             var device = _accelerator;
             var provider = new HubModelProvider(_source, _http, _options.Models)
@@ -939,8 +994,29 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
         /// fire in the one place a stalled generation is actually seen.
         /// </para>
         /// </remarks>
-        public FrameTransport(Action<string> onFrame, CancellationToken aborted) : base(aborted, endAfterTerminal: true)
-            => _onFrame = onFrame;
+        public FrameTransport(Action<string> onFrame, CancellationToken aborted) : this(onFrame, aborted, holds: false) { }
+
+        // holds: a fault that comes before anything of the answer is kept back until Release, so that the request can be done again without the caller seeing it
+        internal FrameTransport(Action<string> onFrame, CancellationToken aborted, bool holds) : base(aborted, endAfterTerminal: true)
+        {
+            _onFrame = onFrame;
+            _held = holds ? [] : null;
+        }
+
+        private List<AiWireFrame>? _held;
+
+        /// <summary>The request ended with a fault, and nothing was passed on.</summary>
+        internal bool HoldsFault => Failed && _held != null;
+
+        /// <summary>Passes on what was kept back.</summary>
+        internal void Release()
+        {
+            var held = _held; _held = null;
+            if (held != null) foreach (var frame in held) _onFrame(frame.ToJson());
+        }
+
+        // A stream has a fault as an event: {"error":...}, or one named so
+        private static bool IsFault(AiWireFrame frame) => frame.T == "error" || frame.Status >= 500 || frame.T == "event" && (frame.Name == "error" || frame.Data?.StartsWith("{\"error\"", StringComparison.Ordinal) == true);
 
         /// <summary>The request ended with a fault that is not the caller's.</summary>
         internal bool Failed { get; private set; }
@@ -953,7 +1029,13 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
         protected override Task EmitAsync(AiWireFrame frame)
         {
             if (_over) return Task.CompletedTask;
-            if (frame.T == "error" || frame.Status >= 500) Failed = true;
+            bool fault = IsFault(frame);
+            Failed |= fault;
+            if (_held != null)
+            {
+                if (fault || frame.T is "start" or "end") { _held.Add(frame); return Task.CompletedTask; }
+                Release();
+            }
             _onFrame(frame.ToJson());
             return Task.CompletedTask;
         }
