@@ -1,6 +1,6 @@
 # Updating a downloaded model
 
-TJ's wish of 2026-12-28 (PLANS.md, row 7). Unsloth replaced its Qwen 4 files under the same names and sizes, and nothing said so. State: the question whether there is a newer version is answered (12-31; `update-test` on the desktop passed, the browser test `ModelUpdateTests` has not run yet); the update itself is not begun.
+TJ's wish of 2026-12-28 (PLANS.md, row 7). Unsloth replaced its Qwen 4 files under the same names and sizes, and nothing said so. State: the question whether there is a newer version is answered (12-31; `update-test` on the desktop and `ModelUpdateTests` in Chrome pass); the update itself is not begun.
 
 ## What the user gets
 
