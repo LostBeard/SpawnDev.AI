@@ -17,6 +17,8 @@ Notable changes per release. Stable from 1.1.0.
   `ModelRegistry.GrowsWithTheChat`, off for other hosts; [Conversations longer than the context](Docs/protocols.md#conversations-longer-than-the-context).
 - **Gemma 4 writes faster on CUDA with the small model that Google made to draft for it** (`mtp-*.gguf`). A pull brings it, and it is found beside a model that is already here. The answers stay the same.
   [A small model that drafts for a large one](Docs/engines.md#a-small-model-that-drafts-for-a-large-one). Gated by `draft-test` and `split-model-test`.
+- **The same in a browser, on graphics cards of the RTX 40 series.** Chrome, RTX 4070, 8-bit products as in llama.cpp: a program by Gemma 4 E2B Q4_0 at 231 tokens a second instead of 164, by E4B Q4_K_M at 161 instead of 97. A text, whose drafts are
+  seldom right, can be a few percent slower. A pull brings the file there, too. On other cards `ModelSettings.Drafts = true` asks for it. `HubModelProvider.DraftsServe`; gated by `split-model-test`.
 - **Tool calls that small models write slightly wrong are understood** (SpawnDev.ILGPU.ML 5.8.89): doubled braces, a line end as such in a text, a number written as text where the tool wants a number. Of 960 calls by eight
   models up to 4B, 673 are right instead of 489; Qwen2.5 1.5B 54 of 60 instead of 4, Llama 3.2 3B 45 instead of 2.
 - SpawnDev.AI.Hive: on SpawnDev.Hive 0.3.18, SpawnDev.Swarm 0.3.26 and SpawnDev.RTC 2.5.29. A connection that began over a relay moves to the direct way in Chrome and Safari.

@@ -83,7 +83,7 @@ public sealed record HubModelOption(string Name, string Repo, string File, long 
     public long VisionBytes { get; init; }
 
     /// <summary>
-    /// The file of the repository with the small model that drafts for this one (Gemma 4: mtp-*.gguf), which makes its answers faster on CUDA. A pull fetches it last (<see cref="HubModelProvider.BringsDraftModels"/>), and it goes with the last
+    /// The file of the repository with the small model that drafts for this one (Gemma 4: mtp-*.gguf), which makes its answers faster on CUDA and in a browser on an RTX 40. A pull fetches it last (<see cref="HubModelProvider.BringsDraftModels"/>), and it goes with the last
     /// model that uses it. As with <see cref="VisionFile"/>, the model is complete without it. Null: it has none, or a pull has not looked yet.
     /// </summary>
     public string? DraftFile { get; init; }
@@ -342,7 +342,7 @@ public sealed class HubModelProvider : IAiModelProvider
         // Files that add to what the model can do, or to its speed, and are not here
         List<(string File, long Bytes, Func<GGUFModel, bool> HasUse)> helpers = [];
         if (opt.VisionFile is { } eye && !await IsHereAsync(caching.CacheKey(opt.Repo, eye), caching, ct).ConfigureAwait(false)) helpers.Add((eye, opt.VisionBytes, GGUFGraphBuilder.TakesPictures));
-        if (BringsDraftModels && opt.DraftFile is { } small && !await IsHereAsync(caching.CacheKey(opt.Repo, small), caching, ct).ConfigureAwait(false)) helpers.Add((small, opt.DraftBytes, DraftPart.HasUse));
+        if (BringsDraftModels && opt.DraftFile is { } small && !await IsHereAsync(caching.CacheKey(opt.Repo, small), caching, ct).ConfigureAwait(false)) helpers.Add((small, opt.DraftBytes, m => DraftPart.HasUse(m) && DraftsServe?.Invoke(m) != false));
         var here = await InstalledAsync(name, ct).ConfigureAwait(false);
         if (here != null) await OnlyUsefulAsync().ConfigureAwait(false);
         if (here != null && helpers.Count == 0)
@@ -510,18 +510,22 @@ public sealed class HubModelProvider : IAiModelProvider
     private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Repo, string File), (bool NoVision, bool NoDraft)> _lookedFor = [];     // on Hugging Face, and what is not there
 
     /// <summary>
-    /// Whether a pull brings the small model that drafts for a large one as well (<see cref="HubModelOption.DraftFile"/>, 93 to 490 MB for Gemma 4). Default: not in a browser, where drafts are not faster yet. False for a host whose device is not CUDA.
+    /// Whether a pull brings the small model that drafts for a large one as well (<see cref="HubModelOption.DraftFile"/>, 93 to 490 MB for Gemma 4). Default: not in a browser, where few graphics cards gain
+    /// from drafts; <see cref="AiWorkerServer"/> asks its own. False for a host whose device does not (<see cref="GgufGenerator.DraftModelServes"/>).
     /// </summary>
     public bool BringsDraftModels { get; set; } = !OperatingSystem.IsBrowser();
+
+    /// <summary>With <see cref="BringsDraftModels"/>: whether this model, of which only the header is read, gets faster with one on the host's device. Null: every model that has one.</summary>
+    public Func<GGUFModel, bool>? DraftsServe { get; set; }
 
     /// <summary>
     /// The same model with its vision file and its draft model, if its repository has them: a model that was pulled before versions knew these files, or that the host listed itself. Without a connection the model stays as it is known.
     /// </summary>
-    private async Task<HubModelOption> WithHelpersAsync(HubModelOption opt, CancellationToken ct)
+    private async Task<HubModelOption> WithHelpersAsync(HubModelOption opt, CancellationToken ct, bool drafts = false)
     {
         if (HuggingFace == null || opt.IsOllama || !opt.Chats || opt.FilesOf != null) return opt;
         var gone = _lookedFor.GetValueOrDefault((opt.Repo, opt.File));
-        if ((opt.VisionFile != null || gone.NoVision) && (opt.DraftFile != null || gone.NoDraft || !BringsDraftModels)) return opt;
+        if ((opt.VisionFile != null || gone.NoVision) && (opt.DraftFile != null || gone.NoDraft || !(BringsDraftModels || drafts))) return opt;
         try
         {
             if ((await HuggingFace.FilesAsync(opt.Repo, ct).ConfigureAwait(false)).FirstOrDefault(f => f.File == opt.File) is not { } file)
@@ -717,7 +721,7 @@ public sealed class HubModelProvider : IAiModelProvider
             int ctxCap = gguf.ContextLength > 0 ? Math.Min((int)gguf.ContextLength, maxSeqLen) : maxSeqLen;
             // The weights stream JS -> GPU on either engine (no managed copy); the generator owns the stream from here (ownsStream).
             // Asked for by the settings, but nobody has looked for it: the model was pulled before versions knew these files
-            if (settings?.Pictures == true && GGUFGraphBuilder.TakesPictures(gguf) || settings?.Drafts == true && DraftPart.HasUse(gguf)) opt = await WithHelpersAsync(opt, ct).ConfigureAwait(false);
+            if (settings?.Pictures == true && GGUFGraphBuilder.TakesPictures(gguf) || settings?.Drafts == true && DraftPart.HasUse(gguf)) opt = await WithHelpersAsync(opt, ct, settings?.Drafts == true).ConfigureAwait(false);
             async Task<bool> EyeIsHereAsync(HubModelOption? of, CancellationToken stop) => _source is ICachingModelSource caching && of?.VisionFile is { } file && await IsHereAsync(caching.CacheKey(opt.Repo, file), caching, stop).ConfigureAwait(false);
             // Asked before it is opened, and of what this load knows: a pull can bring the file while the model loads, and that is news for this model, too.
             bool eyeWasHere = await EyeIsHereAsync(opt, ct).ConfigureAwait(false);

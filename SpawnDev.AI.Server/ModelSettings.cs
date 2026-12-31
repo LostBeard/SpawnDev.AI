@@ -20,7 +20,8 @@ public sealed record ModelSettings
     public long? ExpertCacheBytes { get; init; }
 
     /// <summary>
-    /// Whether a model has its next tokens drafted, by a block of its own (Qwen4) or by a small model in a file beside it (Gemma 4, mtp-*.gguf). Null: where that changes nothing but the speed, so far on CUDA, and where the device has room for it.
+    /// Whether a model has its next tokens drafted, by a block of its own (Qwen4) or by a small model in a file beside it (Gemma 4, mtp-*.gguf). Null: where that changes nothing but the speed and makes it higher (CUDA; for a file beside the model also a browser on an
+    /// RTX 40), and where the device has room for it.
     /// True: also elsewhere, and the file is fetched if it is not here.
     /// </summary>
     public bool? Drafts { get; init; }

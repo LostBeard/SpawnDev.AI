@@ -377,6 +377,9 @@ static class SplitModelChecks
             var without = await Pull("Q8_0");
             check(without.SequenceEqual([Large, Eye]), $"a host whose device has no use for drafts does not get the file: {string.Join(", ", without)}");
             provider.BringsDraftModels = true;
+            provider.DraftsServe = _ => false;
+            check((await Pull("Q8_0")).Count == 0 && !await Here(Draft), "nor for a model that its device does not make faster with drafts");
+            provider.DraftsServe = m => m.Architecture == "gemma4";
             var later = await Pull("Q8_0");
             check(later.SequenceEqual([Draft]) && await Here(Draft) && told.Exists(o => o is { File: Large, DraftFile: Draft, DraftBytes: 4000, VisionFile: Eye }), $"for a model that is here, another pull brings that file alone, and the host is told: {string.Join(", ", later)}");
             check((await Pull("Q8_0")).Count == 0, "and the next one nothing");

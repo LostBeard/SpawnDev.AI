@@ -4,7 +4,9 @@ using System.Text.Json;
 using ILGPU.Runtime;
 using SpawnDev.ILGPU;
 using SpawnDev.ILGPU.ML;
+using SpawnDev.ILGPU.ML.GGUF;
 using SpawnDev.ILGPU.ML.Hub;
+using SpawnDev.ILGPU.ML.Pipelines;
 
 namespace SpawnDev.AI.Server;
 
@@ -669,7 +671,13 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             var context = builder.ToContext();
             _accelerator = await context.CreatePreferredAcceleratorAsync().ConfigureAwait(false)
                 ?? throw new NotSupportedException("No GPU accelerator is available in this browser (WebGPU required).");
-            var provider = new HubModelProvider(_source, _http, _options.Models) { HuggingFace = _options.HuggingFace };
+            var device = _accelerator;
+            var provider = new HubModelProvider(_source, _http, _options.Models)
+            {
+                HuggingFace = _options.HuggingFace,
+                BringsDraftModels = GgufGenerator.DraftModelServes(device, new GGUFModel()),     // (a model without tensors: the device alone)
+                DraftsServe = model => GgufGenerator.DraftModelServes(device, model),
+            };
             // 🔴 THE SAME DEFECT THE VOICE ENGINES ALREADY PAID FOR, in the place it hurts most. This hook
             // was declared and handed to CreateFromGGUFStreamAsync, and NOTHING SUBSCRIBED IT - so loading
             // a chat model reported nothing at all. MEASURED: gemma4:12b takes 7.4 minutes to become

@@ -1,6 +1,7 @@
 using ILGPU.Runtime;
 using SpawnDev.ILGPU.ML.GGUF;
 using SpawnDev.ILGPU.ML.Kernels;
+using SpawnDev.ILGPU.ML.Pipelines;
 
 namespace SpawnDev.AI.Server;
 
@@ -21,7 +22,7 @@ internal static class DraftPart
     public static bool HasUse(GGUFModel model) => model.Architecture.Equals("gemma4", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// The file that belongs to the model, open at its start, or null: when there is none, where drafts bring nothing (every device but CUDA so far; the settings can ask for them all the same), with a LoRA adapter, which the small model does not
+    /// The file that belongs to the model, open at its start, or null: when there is none, where drafts bring nothing (<see cref="GgufGenerator.DraftModelServes"/>: they do on CUDA and in a browser on an RTX 40; the settings can ask for them all the same), with a LoRA adapter, which the small model does not
     /// know, and when the device would not have room for all of the model beside it: experts that have to be brought cost more than drafts save.
     /// </summary>
     /// <param name="modelBytes">The size of the model's file.</param>
@@ -30,7 +31,7 @@ internal static class DraftPart
     {
         if (files.Count == 0 || withAdapter || settings?.Drafts == false || !HasUse(model)) return null;
         bool asked = settings?.Drafts == true;
-        if (!asked && accelerator.AcceleratorType != AcceleratorType.Cuda) return null;
+        if (!asked && !GgufGenerator.DraftModelServes(accelerator, model)) return null;
         foreach (var open in files)
         {
             var file = await open(ct).ConfigureAwait(false);
