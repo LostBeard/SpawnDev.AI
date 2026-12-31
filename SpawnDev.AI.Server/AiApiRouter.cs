@@ -196,6 +196,8 @@ public sealed partial class AiApiRouter
             }
             case ("GET", "/ai/models/settings") when Settings != null: await GetModelSettings(ParseQuery(query).GetValueOrDefault("name"), t); return true;
             case ("POST", "/ai/models/settings") when Settings != null: await SetModelSettings(Body(body), t); return true;
+            case ("GET", "/ai/models/updates"): await GetModelUpdates(ParseQuery(query).GetValueOrDefault("name"), t); return true;
+            case ("POST", "/ai/models/check"): await CheckStoredModel(Body(body), t); return true;
             case ("GET", "/ai/progress") when Progress != null:
                 await t.WriteJsonAsync(200, Progress.Snapshot()); return true;
             case ("GET", "/ai/image-models") when Images != null:
@@ -915,6 +917,41 @@ public sealed partial class AiApiRouter
         catch (NotSupportedException ex) { await OllamaError(t, ex.Message, 403); return; }   // another program's file (CombinedModelProvider)
         if (deleted) await t.WriteTextAsync(200, "");
         else await OllamaError(t, $"model '{name}' not found", 404);
+    }
+
+    // GET /ai/models/updates?name=...: which models have a newer version than the one that is here. Without a name: all that are here. Asks the places they came from, downloads nothing.
+    private async Task GetModelUpdates(string? name, IAiServerTransport t)
+    {
+        if (await ModelChangesRefusedAsync(t)) return;
+        List<string> names;
+        if (string.IsNullOrEmpty(name)) names = [.. (await ServedAsync(t.Aborted)).Where(m => m.Here != null).Select(m => m.Model.Name)];
+        else if (await HereAsync(name, t) is { } one) names = [one];
+        else return;
+        var updates = await _engine.Registry.Provider.CheckUpdatesAsync(names, t.Aborted);
+        await t.WriteJsonAsync(200, new { models = updates.Select(u => JsonSerializer.SerializeToElement(u, AiModelUpdate.Json)) });
+    }
+
+    // POST /ai/models/check { name }: reads the files through whose version nobody recorded. Frames like a pull's, then the model as the route above tells about it.
+    private async Task CheckStoredModel(JsonElement req, IAiServerTransport t)
+    {
+        if (await ModelChangesRefusedAsync(t) || await HereAsync(ModelName(req), t) is not { } name) return;
+        await t.StartEventStreamAsync(AiEventStreamKind.Ndjson);
+        try
+        {
+            var update = await _engine.Registry.Provider.CheckStoredAsync(name, p => t.WriteEventAsync(null, new { status = "checking " + p.Digest, digest = p.Digest, total = p.TotalBytes, completed = p.CompletedBytes }), t.Aborted);
+            await t.WriteEventAsync(null, new { status = "success", model = update == null ? (JsonElement?)null : JsonSerializer.SerializeToElement(update, AiModelUpdate.Json) });
+        }
+        catch (Exception ex) when (!t.Aborted.IsCancellationRequested) { await t.WriteEventAsync(null, new { error = ex.Message }); }
+    }
+
+    // The name of a model that is on this device and that this router answers for; otherwise the client is told, in the same words for a model that is hidden.
+    private async Task<string?> HereAsync(string name, IAiServerTransport t)
+    {
+        if (name.Length == 0) { await OllamaError(t, "name is required", 400); return null; }
+        var provider = _engine.Registry.Provider;
+        if (await provider.ResolveAsync(name, t.Aborted) is { } known && Offers?.Invoke(known) != false && await provider.InstalledAsync(known, t.Aborted) != null) return known;
+        await OllamaError(t, $"model '{name}' not found", 404);
+        return null;
     }
 
     private async Task<bool> ModelChangesRefusedAsync(IAiServerTransport t)

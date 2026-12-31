@@ -404,19 +404,20 @@ static class SplitModelChecks
         finally { Directory.Delete(disk, true); }
     }
 
-    /// <summary>A GGUF file without tensors.</summary>
-    static byte[] Header(string architecture, int seed)
+    /// <summary>A GGUF file without tensors, or one of several files of such a model.</summary>
+    internal static byte[] Header(string architecture, int seed, int part = 0, int parts = 1)
     {
         using var to = new MemoryStream(); using var w = new BinaryWriter(to);
         void Text(string text) { var bytes = System.Text.Encoding.UTF8.GetBytes(text); w.Write((ulong)bytes.Length); w.Write(bytes); }
-        w.Write("GGUF"u8); w.Write(3u); w.Write(0ul); w.Write(2ul);
+        w.Write("GGUF"u8); w.Write(3u); w.Write(0ul); w.Write(parts > 1 ? 5ul : 2ul);
         Text("general.architecture"); w.Write(8u); Text(architecture);
         Text("general.name"); w.Write(8u); Text($"seed {seed}");
+        if (parts > 1) { Text("split.no"); w.Write(2u); w.Write((ushort)part); Text("split.count"); w.Write(2u); w.Write((ushort)parts); Text("split.tensors.count"); w.Write(5u); w.Write(0); }
         while (to.Length % 32 != 0) w.Write((byte)0);
         return to.ToArray();
     }
 
-    static byte[] Bytes(int length, int seed) { var bytes = new byte[length]; new Random(seed).NextBytes(bytes); return bytes; }
+    internal static byte[] Bytes(int length, int seed) { var bytes = new byte[length]; new Random(seed).NextBytes(bytes); return bytes; }
 
     /// <summary>As Hugging Face answers: the list of a repository, and its files, also from somewhere in the middle.</summary>
     sealed class Host : HttpMessageHandler, System.Collections.IEnumerable

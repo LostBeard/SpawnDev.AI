@@ -419,16 +419,88 @@ public sealed class HubModelProvider : IAiModelProvider
     }
 
     /// <inheritdoc />
-    /// <remarks>So far for the models from Ollama's registry: each has its sha256 recorded with the download. Null for the others.</remarks>
-    public async Task<AiModelUpdate?> CheckUpdateAsync(string name, CancellationToken ct = default)
+    public async Task<AiModelUpdate?> CheckUpdateAsync(string name, CancellationToken ct = default) => (await CheckUpdatesAsync([name], ct).ConfigureAwait(false)).FirstOrDefault();
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<AiModelUpdate>> CheckUpdatesAsync(IReadOnlyList<string> names, CancellationToken ct = default)
     {
-        if (Find(name) is not { IsOllama: true } opt || Ollama == null || await InstalledAsync(name, ct).ConfigureAwait(false) is not { } here) return null;
+        if (_source is not ICachingModelSource caching) return [];
+        List<AiModelUpdate> all = [];
+        List<(HubModelOption Model, List<(string Repo, string File)> Files)> hub = [];
+        foreach (var opt in names.Select(Find).OfType<HubModelOption>().DistinctBy(m => m.Name))
+        {
+            if (await InstalledAsync(opt.Name, ct).ConfigureAwait(false) is not { } here) continue;
+            if (!opt.IsOllama) hub.Add((opt, await FilesHereAsync(opt, caching, ct).ConfigureAwait(false)));
+            else if (Ollama != null) all.Add(await OllamaUpdateAsync(opt, here, Ollama, ct).ConfigureAwait(false));
+        }
+        Dictionary<(string Repo, string File), ModelFileUpdate> found = [];
+        foreach (var repo in hub.SelectMany(m => m.Files).Distinct().GroupBy(f => f.Repo))
+            foreach (var file in await _source.CheckForUpdatesAsync(repo.Key, [.. repo.Select(f => f.File)], ct).ConfigureAwait(false)) found[(repo.Key, file.File)] = file;
+        foreach (var (opt, files) in hub)
+        {
+            var its = files.Select(f => found[f]).ToList();
+            var update = new AiModelUpdate(opt.Name, null, [.. its.Select(f => new AiFileUpdate(f.File, f.State switch { ModelFileState.Same => AiUpdateState.Same, ModelFileState.Newer => AiUpdateState.Newer, _ => AiUpdateState.Unknown },
+                f.PublishedBytes ?? 0, f.PublishedAt) { CanBeChecked = f.State == ModelFileState.Unknown && f.StoredSha256 == null && caching.Store is IContentIdStore })]);
+            all.Add(update.State == AiUpdateState.Unknown ? update with { Why = its.First(f => f.State == ModelFileState.Unknown).Why } : update);
+        }
+        return all;
+    }
+
+    /// <inheritdoc />
+    public async Task<AiModelUpdate?> CheckStoredAsync(string name, Func<AiPullProgress, Task> report, CancellationToken ct = default)
+    {
+        if (Find(name) is { IsOllama: false } opt && _source is ICachingModelSource { Store: IContentIdStore ids } caching && await InstalledAsync(name, ct).ConfigureAwait(false) != null)
+            foreach (var (repo, file) in await FilesHereAsync(opt, caching, ct).ConfigureAwait(false))
+            {
+                var key = caching.CacheKey(repo, file);
+                if (await ids.GetContentIdAsync(key, ct).ConfigureAwait(false) != null) continue;
+                long size = caching.Store is IResumableModelStore resumable ? (await resumable.GetStateAsync(key, ct).ConfigureAwait(false)).BytesWritten : 0;
+                var read = new BytesRead();
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var hashing = _source.HashStoredAsync(repo, file, read, stop.Token);
+                try
+                {
+                    // reported from here alone, so never two writes at once
+                    do await report(new(file, read.Bytes, size)).ConfigureAwait(false);
+                    while (await Task.WhenAny(hashing, Task.Delay(250, CancellationToken.None)).ConfigureAwait(false) != hashing);
+                }
+                catch
+                {
+                    stop.Cancel();
+                    try { await hashing.ConfigureAwait(false); } catch { /* it was stopped; what counts is why */ }
+                    throw;
+                }
+                if (await hashing.ConfigureAwait(false) != null) await report(new(file, size, size)).ConfigureAwait(false);
+            }
+        return await CheckUpdateAsync(name, ct).ConfigureAwait(false);
+    }
+
+    private sealed class BytesRead : IProgress<long>
+    {
+        private long _bytes;
+        public long Bytes => Volatile.Read(ref _bytes);
+        public void Report(long value) => Volatile.Write(ref _bytes, value);
+    }
+
+    // What an update of a model from Hugging Face is about: its own files, and of those it shares with others the ones that are here and that it has a use for.
+    private async Task<List<(string Repo, string File)>> FilesHereAsync(HubModelOption opt, ICachingModelSource caching, CancellationToken ct)
+    {
+        List<(string Repo, string File)> files = [.. opt.Others, (opt.Repo, opt.File)];
+        foreach (var (file, hasUse) in new (string?, Func<GGUFModel, bool>)[] { (opt.VisionFile, GGUFGraphBuilder.TakesPictures), (opt.DraftFile, DraftPart.HasUse) })
+            if (file != null && await IsHereAsync(caching.CacheKey(opt.Repo, file), caching, ct).ConfigureAwait(false) && await HeaderAsync(opt, ct).ConfigureAwait(false) is { } header && hasUse(header)) files.Add((opt.Repo, file));
+        return files;
+    }
+
+    // The manifest alone says it: each file has its sha256 recorded with the download
+    private static async Task<AiModelUpdate> OllamaUpdateAsync(HubModelOption opt, AiInstalledModel here, OllamaRegistry registry, CancellationToken ct)
+    {
         var tag = $"{opt.OllamaModel}:{opt.OllamaTag}";
         AiModelUpdate Unknown(string why) => new(opt.Name, why, [new(tag, AiUpdateState.Unknown, 0, null)]);
         if (here.Digest is not { } sha) return Unknown("It was not recorded which version was downloaded.");
         OllamaFile? now;
-        try { now = await Ollama.FindAsync(tag, ct).ConfigureAwait(false); }
+        try { now = await registry.FindAsync(tag, ct).ConfigureAwait(false); }
         catch (InvalidDataException) { return Unknown("Ollama offers this model in another form now, which this engine cannot read."); }
+        catch (Exception ex) when (ex is HttpRequestException or TimeoutException || ex is OperationCanceledException && !ct.IsCancellationRequested) { return Unknown("Ollama did not answer."); }
         if (now == null) return Unknown("Ollama does not offer this model any more.");
         // The manifest has no date of the file
         return new(opt.Name, null, [new(tag, now.Digest == "sha256:" + sha ? AiUpdateState.Same : AiUpdateState.Newer, now.SizeBytes, null)]);
@@ -571,9 +643,12 @@ public sealed class HubModelProvider : IAiModelProvider
     // For a model that is here: its header says whether a part that sees, or a draft model, would be of any use. Null: it cannot be read.
     private async Task<GGUFModel?> HeaderAsync(HubModelOption opt, CancellationToken ct)
     {
-        await using var model = await OpenModelAsync(opt, ct).ConfigureAwait(false);
-        try { return await GGUFParser.ParseHeaderAsync(model, ct).ConfigureAwait(false); }
-        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or EndOfStreamException or OverflowException) { return null; }   // the load says what is wrong with the file
+        try
+        {
+            await using var model = await OpenModelAsync(opt, ct).ConfigureAwait(false);    // files that do not belong together are noticed here
+            return await GGUFParser.ParseHeaderAsync(model, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException or NotSupportedException or EndOfStreamException or OverflowException) { return null; }   // the load says what is wrong with the file
     }
 
     /// <summary>Name, size, purpose and how much is cached - what a picker needs before asking.</summary>

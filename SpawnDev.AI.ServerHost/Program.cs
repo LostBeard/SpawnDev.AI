@@ -231,6 +231,13 @@ if (args.Length > 0 && args[0] == "length-test")
     return;
 }
 
+// Gate: `update-test` - whether models that are here have a newer version (UpdateChecks.cs). Network, about 4 MB, no GPU.
+if (args.Length > 0 && args[0] == "update-test")
+{
+    Environment.ExitCode = await UpdateChecks.RunAsync();
+    return;
+}
+
 // Gate: `ollama-registry-test` - models by their names at Ollama: names, headers, pulls that break off, damaged files (OllamaRegistryChecks.cs). Network, about 6 MB, no GPU.
 if (args.Length > 0 && args[0] == "ollama-registry-test")
 {

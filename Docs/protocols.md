@@ -34,6 +34,8 @@ when the router has that engine: *(tools)* `Tools` (`AiToolRegistry`), *(images)
 | `GET /ai/image-models` *(images)* | SpawnDev | Default + available image models. |
 | `GET /ai/models` *(hub models)* | SpawnDev | The hub catalogue: name, size, description, and how much of each is already cached. |
 | `POST /ai/models` *(hub models, in a browser's worker)* | SpawnDev | Adds a model of Hugging Face: `{ name, repo, file, sizeBytes, description, passes, visionFile, visionBytes, draftFile, draftBytes }`, the first three are required. `visionFile` is the file of the repository that sees (`mmproj`), for pictures in a chat. `draftFile` is the small model that drafts for this one (`mtp-*.gguf`). |
+| `GET /ai/models/updates` | SpawnDev | Which models have a newer version where they came from, see [below](#a-newer-version-of-a-model). 403 unless the host sets `AllowModelChanges`. |
+| `POST /ai/models/check` | SpawnDev | Reads the files of a model whose version nobody recorded, see [below](#a-newer-version-of-a-model). 403 as above. |
 | `GET /ai/progress` *(progress)* | SpawnDev | A snapshot of model downloads and loads in progress. |
 | `POST /api/transcribe` *(speech)* | SpawnDev | Speech to text. `{ samples, sample_rate }` (mono PCM in [-1, 1]) -> `{ text, model, inference_ms }`. |
 | `POST /api/vad` *(VAD)* | SpawnDev | Where an utterance starts and stops. `{ samples, reset?, flush? }` (16 kHz, continuing the stream) -> `{ speech_active, probability, spans: [{ start, length }], ... }`. Spans are offsets into the caller's own stream, counted from the last `reset`. |
@@ -167,6 +169,25 @@ Nothing is loaded by this: the next request loads the model anew if its settings
 
 GET gives them back as `settings`, and in `running` what a loaded model really runs with (`null`: it isn't loaded): `engine`, `contextLength`, `kvPrecision`, `drafts`, `lastDrafts` (`steps`, `drafted`, `right` of the last answer),
 `expertMemoryBytes`, `expertMisses`, `expertsStayInFile`, `pictures`, `noPicturesBecause`, and `stepRecorded`: whether the work for one token is recorded and only played again for the next, which is faster (`null`: not known; with drafts whole rounds are recorded instead).
+
+## A newer version of a model
+
+Publishers put new files under old names, even with the same size. GET `/ai/models/updates?name=...` asks the place that a model came from whether a download would bring something else; without a name it asks for all models that
+are here. Nothing is downloaded, and nobody is asked unless a client calls it. The answer is `{ "models": [...] }`:
+
+| Field | Meaning |
+|---|---|
+| `name` | The model. |
+| `state` | `"same"`, `"newer"`, or `"unknown"` when nobody can say. |
+| `why` | With `unknown`: the reason, for people. |
+| `canBeChecked` | `unknown` because it was never recorded which bytes are here (an older download): the route below finds out. |
+| `bytes`, `publishedAt` | What an update would download, and when the newest of it was published (`null`: the publisher doesn't say). |
+| `files` | The same for each file: `name`, `state`, `bytes`, `publishedAt`, `canBeChecked`. |
+
+A model can have several files, also a part that sees, which it shares with others of its repository. It is newer when one file is. A model that is not here is a 404, and one that another program on the computer manages is left out.
+
+POST `/ai/models/check { "name": "..." }` reads those files once and records their sha256. It answers with frames like those of `/api/pull` (`status`, `digest`, `total`, `completed`), and at the end with `"status": "success"` and
+the `model` as above. In C#: `AiWorkerClient.GetModelUpdatesAsync` and `CheckStoredModelAsync`, `IAiModelProvider.CheckUpdatesAsync` and `CheckStoredAsync`.
 
 ## A model that finds no memory
 

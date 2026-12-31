@@ -1,6 +1,6 @@
 # Updating a downloaded model
 
-TJ's wish of 2026-12-28 (PLANS.md, row 7). Unsloth replaced its Qwen 4 files under the same names and sizes, and nothing said so. State: plan, nothing built.
+TJ's wish of 2026-12-28 (PLANS.md, row 7). Unsloth replaced its Qwen 4 files under the same names and sizes, and nothing said so. State: the question whether there is a newer version is answered (12-31; `update-test` on the desktop passed, the browser test `ModelUpdateTests` has not run yet); the update itself is not begun.
 
 ## What the user gets
 
@@ -14,10 +14,11 @@ Nothing is fetched or replaced without the user's word. Nothing is asked of a ho
 
 | Part | Where | State |
 |---|---|---|
-| Is a stored file the published one: `CheckForUpdatesAsync(repo, files)` with Same, Newer or Unknown and the reason | ML (Tuvok) | written, not built or tested |
-| Hash a stored file once and record it: `HashStoredAsync(repo, file, progress)` | ML (Tuvok) | written, not built or tested |
+| Is a stored file the published one: `CheckForUpdatesAsync(repo, files)` with Same, Newer or Unknown and the reason | ML (Tuvok) | in 5.8.89-local.13 |
+| Hash a stored file once and record it: `HashStoredAsync(repo, file, progress)` | ML (Tuvok) | in 5.8.89-local.13 |
 | A new version beside the old one, then the switch in one record | ML (Tuvok) | open |
-| One answer for a whole model, the routes, progress and stop, the worker client | here | open |
+| One answer for a whole model, its two routes (`updates`, `check`) and the worker client | here | written 12-31: [the routes](../Docs/protocols.md#a-newer-version-of-a-model), `update-test`, `ModelUpdateTests` |
+| The update: progress, stop, going on, several models at once (`bytesHere`, `also`) | here | open, waits for ML's switch |
 | The sign, the question, the words | BrainSpawn (Worf) | open |
 
 ## A model is more than one file
@@ -29,6 +30,9 @@ It can be cut into several files, have a part that sees, and come from Hugging F
 - else **same**.
 
 Only the newer files are fetched. The part that sees counts only when it is here. It is shared by the quantizations of a repository, and nobody guarantees that an old model file works with a new part that sees. So models that share a changed file are updated **together or not at all**: the answer names all of them with the bytes of all, the user says yes to that, and one switch covers their files. One of them whose version is unknown is checked first.
+
+**Small files:** Hugging Face publishes a sha256 for large files only. A model with a small file beside it (the tokenizer of an embedding or voice model) can therefore be "unknown" for good, unless something else of it is newer. Its list
+has another hash for those files (git's own, sha1 over a header and the file), which ML could compare: a question for Tuvok.
 
 **Ollama:** every file is checked against the manifest's digest after its download and recorded with it, so this needs nothing from ML: ask for the manifest of the same tag again and compare. Only the file of the model counts. A changed template or licence in the manifest is no reason for a download, as this engine doesn't read them.
 

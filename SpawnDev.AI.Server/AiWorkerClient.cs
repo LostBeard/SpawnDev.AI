@@ -728,6 +728,46 @@ public sealed class AiWorkerClient : IAiFrameChannel
     }
 
     /// <summary>
+    /// Whether models on this device have a newer version where they came from: <paramref name="name"/>, or all of them. A model that nobody can tell anything about is left out. Asks those places, so call it when the user wants to know.
+    /// The worker has to allow changes of its models (<see cref="AiApiRouter.AllowModelChanges"/>).
+    /// </summary>
+    /// <exception cref="AiRequestException">There is no such model here, or the server doesn't let clients change models.</exception>
+    public async Task<List<AiModelUpdate>> GetModelUpdatesAsync(string? name = null, CancellationToken ct = default)
+    {
+        const string path = "/ai/models/updates";
+        string? result = null; int status = 0;
+        await SendAsync("GET", string.IsNullOrEmpty(name) ? path : $"{path}?name={Uri.EscapeDataString(name)}", null, ct: ct, onFrame: f => { if (f.T is "json" or "text" or "error") (result, status) = (f.Data, f.Status); });
+        if (status is not (>= 200 and < 300)) throw new AiRequestException(path, result, status);
+        using var doc = JsonDocument.Parse(result!);
+        return doc.RootElement.GetProperty("models").Deserialize<List<AiModelUpdate>>(AiModelUpdate.Json)!;
+    }
+
+    /// <summary>
+    /// For a model with <see cref="AiModelUpdate.CanBeChecked"/>: reads its files once to find out which version is here, and answers as <see cref="GetModelUpdatesAsync"/> does. Several gigabytes take a while; nothing is downloaded.
+    /// </summary>
+    /// <param name="name">The model.</param>
+    /// <param name="progress">How far it is, about four times a second. The model's files come one after another.</param>
+    /// <param name="ct">Stops it. The files that were read by then need no second time.</param>
+    /// <exception cref="AiRequestException">There is no such model here, the server doesn't let clients change models, or a file could not be read.</exception>
+    public async Task<AiModelUpdate?> CheckStoredModelAsync(string name, Action<AiPullProgress>? progress = null, CancellationToken ct = default)
+    {
+        const string path = "/ai/models/check";
+        string? refused = null; int status = 0; AiModelUpdate? update = null; bool done = false;
+        await SendAsync("POST", path, JsonSerializer.Serialize(new { name }, J), ct: ct, onFrame: f =>
+        {
+            if (f.T is "json" or "text" or "error") { (refused, status) = (f.Data, f.Status); return; }
+            if (f.T != "event" || f.Data == null) return;
+            using var doc = JsonDocument.Parse(f.Data);
+            var frame = doc.RootElement;
+            if (frame.TryGetProperty("error", out _)) (refused, status) = (f.Data, 500);
+            else if (frame.TryGetProperty("completed", out var bytes)) progress?.Invoke(new(frame.GetProperty("digest").GetString() ?? "", bytes.GetInt64(), frame.GetProperty("total").GetInt64()));
+            else if (frame.TryGetProperty("model", out var model)) (update, done) = (model.Deserialize<AiModelUpdate>(AiModelUpdate.Json), true);
+        });
+        ct.ThrowIfCancellationRequested();
+        return done ? update : throw new AiRequestException(path, refused, status);
+    }
+
+    /// <summary>
     /// The tools the server offers, each as a JSON definition ready to hand back to
     /// <see cref="ChatStreamAsync"/>.
     /// </summary>

@@ -374,7 +374,8 @@ static class LocalModelChecks
             estimates.Add(estimate);
             check(estimate >= held && estimate < 1.3 * held + (100 << 20), $"the estimate for {settings?.KvPrecision?.ToString() ?? "the defaults"}: {estimate:N0} bytes, it holds {held:N0}");
         }
-        check(estimates[1] - estimates[0] == exact.Bytes - shorter.Bytes, $"32 bits a value: {estimates[1] - estimates[0]:N0} bytes more expected, {exact.Bytes - shorter.Bytes:N0} more held");
+        // At 16 bits it counts a buffer for converting one layer's keys, which only browsers need (SpawnDev.ILGPU.ML, GGUFDecodeKVCache.StraightToStores): 100 tokens, 4 heads of 8 values
+        check(exact.Bytes - shorter.Bytes - (estimates[1] - estimates[0]) is 0 or 100 * 4 * 8 * 2, $"32 bits a value: {estimates[1] - estimates[0]:N0} bytes more expected, {exact.Bytes - shorter.Bytes:N0} more held");
         await SettingsOverTheRouteAsync(accelerator, provider, model, check);
     }
 
@@ -478,7 +479,7 @@ static class LocalModelChecks
         foreach (var file in files) await source.Store.RemoveAsync(file);
     }
 
-    sealed class Recorder : IAiServerTransport
+    internal sealed class Recorder : IAiServerTransport
     {
         public int Status; public string Body = "";
         public CancellationToken Aborted => default;

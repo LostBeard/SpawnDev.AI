@@ -89,7 +89,8 @@ static class OllamaRegistryChecks
             Check(form is { State: AiUpdateState.Unknown, Why: { } w1 } && w1.Contains("another form") && gone is { State: AiUpdateState.Unknown, Bytes: 0, Why: { } w2 } && w2.Contains("does not offer"), $"no file for this engine: {form?.Why} No model at all: {gone?.Why}");
             host.Files["library/toy:1b"] = toy;
             host.Down = true;
-            try { await provider.CheckUpdateAsync("toy:1b"); Check(false, "no connection is no answer"); } catch (HttpRequestException) { Check(true, "no connection is no answer"); }
+            var silent = await provider.CheckUpdateAsync("toy:1b");
+            Check(silent is { State: AiUpdateState.Unknown, Why: "Ollama did not answer.", CanBeChecked: false }, $"no connection is no answer: {silent?.Why}");
             host.Down = false;
             Check(!host.Asked.Any(a => a.Contains("/blobs")), $"none of that downloads anything: {string.Join(", ", host.Asked)}");
             host.Asked.Clear();

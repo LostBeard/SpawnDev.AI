@@ -95,9 +95,24 @@ public interface IAiModelProvider
 
     /// <summary>
     /// Whether a download of <paramref name="name"/> would bring something else than what is on this device. Asks the place that the download would use, so call it when the user wants to know. Nothing is downloaded.
-    /// Null when the model is not here complete, or this provider cannot tell for any model. Without a connection it throws (<see cref="HttpRequestException"/>, <see cref="TimeoutException"/>).
+    /// Null when the model is not here complete, or this provider cannot tell for any model. When nobody answers, the state is <see cref="AiUpdateState.Unknown"/> with that as the reason.
     /// </summary>
     Task<AiModelUpdate?> CheckUpdateAsync(string name, CancellationToken ct = default) => Task.FromResult<AiModelUpdate?>(null);
+
+    /// <summary><see cref="CheckUpdateAsync"/> for several models, which asks once for the files of one repository. Models it would answer null for are left out.</summary>
+    async Task<IReadOnlyList<AiModelUpdate>> CheckUpdatesAsync(IReadOnlyList<string> names, CancellationToken ct = default)
+    {
+        List<AiModelUpdate> found = [];
+        foreach (var name in names)
+            if (await CheckUpdateAsync(name, ct).ConfigureAwait(false) is { } one) found.Add(one);
+        return found;
+    }
+
+    /// <summary>
+    /// For a model with <see cref="AiModelUpdate.CanBeChecked"/>: reads the files whose bytes nobody recorded through once, records their sha256, and answers as <see cref="CheckUpdateAsync"/> does. Several gigabytes take a while.
+    /// <paramref name="report"/> gets the bytes about four times a second, one call at a time; when it throws, the reading stops.
+    /// </summary>
+    Task<AiModelUpdate?> CheckStoredAsync(string name, Func<AiPullProgress, Task> report, CancellationToken ct = default) => CheckUpdateAsync(name, ct);
 
     /// <summary>Remove <paramref name="name"/>, or the part of it that is there, from this device's disk (DELETE /api/delete). False when nothing was there. Unload it first.</summary>
     Task<bool> DeleteAsync(string name, CancellationToken ct = default)
@@ -126,7 +141,11 @@ public enum AiUpdateState
 /// <param name="State">Of this file.</param>
 /// <param name="Bytes">Of the published file, 0 when that is not known.</param>
 /// <param name="PublishedAt">When the published file was last changed, null when the publisher does not say.</param>
-public sealed record AiFileUpdate(string Name, AiUpdateState State, long Bytes, DateTimeOffset? PublishedAt);
+public sealed record AiFileUpdate(string Name, AiUpdateState State, long Bytes, DateTimeOffset? PublishedAt)
+{
+    /// <summary>Unknown because nobody recorded which bytes are here (an older download): <see cref="IAiModelProvider.CheckStoredAsync"/> reads the file and finds out.</summary>
+    public bool CanBeChecked { get; init; }
+}
 
 /// <summary>Whether there is a newer version of a model that is on this device.</summary>
 /// <param name="Name">The model, by the name that <see cref="IAiModelProvider.ResolveAsync"/> gives.</param>
@@ -137,11 +156,18 @@ public sealed record AiModelUpdate(string Name, string? Why, IReadOnlyList<AiFil
     /// <summary>Newer when one file is; else unknown when one is; else the same.</summary>
     public AiUpdateState State => Files.Any(f => f.State == AiUpdateState.Newer) ? AiUpdateState.Newer : Files.Any(f => f.State == AiUpdateState.Unknown) ? AiUpdateState.Unknown : AiUpdateState.Same;
 
+    /// <summary>Unknown, and <see cref="IAiModelProvider.CheckStoredAsync"/> can find out more.</summary>
+    public bool CanBeChecked => State == AiUpdateState.Unknown && Files.Any(f => f.CanBeChecked);
+
     /// <summary>What an update downloads: the newer files.</summary>
     public long Bytes => Files.Where(f => f.State == AiUpdateState.Newer).Sum(f => f.Bytes);
 
     /// <summary>The latest date of the newer files.</summary>
     public DateTimeOffset? PublishedAt => Files.Where(f => f.State == AiUpdateState.Newer).Max(f => f.PublishedAt);
+
+    /// <summary>As the routes write it and the worker's client reads it.</summary>
+    internal static readonly System.Text.Json.JsonSerializerOptions Json = new(System.Text.Json.JsonSerializerDefaults.Web)
+    { Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter<AiUpdateState>(System.Text.Json.JsonNamingPolicy.CamelCase) } };
 }
 
 /// <summary>How far a pull is.</summary>

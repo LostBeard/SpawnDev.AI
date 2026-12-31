@@ -51,6 +51,7 @@ public static class AiTestSuiteRunner
         typeof(AgentRoomEchoTests),
         typeof(SpeakChunkingTests),
         typeof(ModelLoadProgressTests),
+        typeof(ModelUpdateTests),
         typeof(AiMemoryStoreTests),
         typeof(AiFaceEngineTests),
         typeof(AiMemoryEngineTests),
