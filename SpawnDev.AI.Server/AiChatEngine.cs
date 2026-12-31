@@ -128,7 +128,8 @@ public sealed partial class AiChatEngine : IAiChatService
         if (string.IsNullOrWhiteSpace(model)) throw new ArgumentException("No model to warm.", nameof(model));
         // Warm only if this model is still resident from the load that was warmed: an eviction (the image engine
         // freeing VRAM, a hive Unload) or a swap A -> B -> A leaves the name equal but the warm state gone.
-        bool warm = _warmedModel == model && _registry.IsLoaded && _registry.LoadGeneration == _warmedGeneration;
+        // And not if its settings have changed since: the next request loads it again, and that was the user's (2026-12-31).
+        bool warm = _warmedModel == model && _registry.LoadGeneration == _warmedGeneration && await _registry.StaysLoadedAsync(model, ct).ConfigureAwait(false);
         bool begins = !string.IsNullOrEmpty(system) || toolsJson is { Count: > 0 };
         if (warm && !begins) return true;
 

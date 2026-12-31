@@ -7,7 +7,7 @@ namespace SpawnDev.AI.Server;
 
 /// <summary>
 /// A small model that drafts the next tokens for a large one, a GGUF file of its own beside it (Google's for Gemma 4: mtp-*.gguf): which file it is, and whether it is loaded. The large model checks several drafts in one step and only its own
-/// tokens are taken, so an answer stays the same and comes sooner: Gemma 4 E4B on an RTX 4070 124 tokens a second instead of 93, code more than twice as many, German none (Tuvok, 2026-12-29). Where drafts do not pay, the engine pauses them itself.
+/// tokens are taken, so drafts change no answer, and it comes sooner (in a browser the model rounds inputs to 8 bits beside a draft model, and to 16 without one: there the two may differ): Gemma 4 E4B on an RTX 4070 124 tokens a second instead of 93, code more than twice as many, German none (Tuvok, 2026-12-29). Where drafts do not pay, the engine pauses them itself.
 /// </summary>
 internal static class DraftPart
 {

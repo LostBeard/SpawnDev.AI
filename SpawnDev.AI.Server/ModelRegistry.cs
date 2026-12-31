@@ -269,11 +269,7 @@ public sealed partial class ModelRegistry : IAsyncDisposable
             var canonical = await _provider.ResolveAsync(modelName, ct).ConfigureAwait(false)
                 ?? throw new FileNotFoundException($"Model '{modelName}' is not available from this provider.");
             string key = KeyPrefix + canonical;
-            bool IsHere()
-            {
-                if (!_residency.Resident.Any(r => r.Key == key)) return false;
-                lock (_loadedInfo) return _loadedInfo.GetValueOrDefault(key).Settings == SettingsOf(canonical);
-            }
+            bool IsHere() => IsHereAsWanted(key, canonical);
             if (BeforeLoad != null && !IsHere())
             {
                 // A message often comes while its model still loads. Making room for it then would throw out what has just been loaded, for a second load.
@@ -558,6 +554,17 @@ public sealed partial class ModelRegistry : IAsyncDisposable
     private static LoraAdapterSet LoadPeftDirectory(string adapterDirectory) => LoraAdapterSet.Load(
         File.ReadAllBytes(Path.Combine(adapterDirectory, "adapter_model.safetensors")),
         File.ReadAllText(Path.Combine(adapterDirectory, "adapter_config.json")));
+
+    // resident, and with the settings the host wants for it now
+    private bool IsHereAsWanted(string key, string canonical)
+    {
+        if (!_residency.Resident.Any(r => r.Key == key)) return false;
+        lock (_loadedInfo) return _loadedInfo.GetValueOrDefault(key).Settings == SettingsOf(canonical);
+    }
+
+    /// <summary>Whether the next request for this model finds it loaded. False also when its settings have changed (<see cref="SettingsFor"/>): that request loads it again. In Managed mode, where no request loads: whether a model is loaded.</summary>
+    internal async Task<bool> StaysLoadedAsync(string modelName, CancellationToken ct = default)
+        => Mode == ResidencyMode.Managed ? IsLoaded : await _provider.ResolveAsync(modelName, ct).ConfigureAwait(false) is { } canonical && IsHereAsWanted(KeyPrefix + canonical, canonical);
 
     /// <summary>Whether an LLM currently holds GPU memory.</summary>
     /// <remarks>

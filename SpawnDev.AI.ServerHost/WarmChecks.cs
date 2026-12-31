@@ -8,7 +8,7 @@ using SpawnDev.ILGPU.ML;
 /// 2026-11-29 it remembered only the model's name, so a model evicted by another engine (the image engine freeing VRAM, or a hive
 /// Unload) or swapped away and back (A -> B -> A) was taken as warm and the warm-up was skipped. ModelRegistry.LoadGeneration
 /// changes with every load, swap, eviction and adapter change, and the engine compares it. Checks on real models:
-/// warm -> evict -> warm reloads; A -> B -> A re-warms A; a repeat warm with nothing changed does not decode again.
+/// warm -> evict -> warm reloads; A -> B -> A re-warms A; a repeat warm with nothing changed does not decode again; changed settings load and warm it again.
 /// </summary>
 internal static class WarmChecks
 {
@@ -28,7 +28,8 @@ internal static class WarmChecks
             _ => context.Devices.First(d => d.AcceleratorType == AcceleratorType.Cuda).CreateAccelerator(context),
         };
         Console.WriteLine($"accelerator: {acc.Name} ({acc.AcceleratorType}), models {modelA} / {modelB}");
-        await using var registry = new ModelRegistry(new OllamaCacheModelProvider(new OllamaModelStore()), acc);
+        ModelSettings settings = new();
+        await using var registry = new ModelRegistry(new OllamaCacheModelProvider(new OllamaModelStore()), acc) { SettingsFor = _ => settings };
         var chat = new AiChatEngine(registry);
         int warmDecodes = 0;
         chat.PerfLog = line => { if (line.Contains("warm decode")) warmDecodes++; Console.WriteLine(line); };
@@ -46,6 +47,13 @@ internal static class WarmChecks
         await chat.EnsureReadyAsync(modelB);
         await chat.EnsureReadyAsync(modelA);
         Check(registry.IsLoaded && warmDecodes == 4, $"A -> B -> A warms A again (resident {registry.IsLoaded}, decodes {warmDecodes})");
+
+        settings = new() { ContextLength = 1024 };
+        await chat.EnsureReadyAsync(modelA);
+        await using (var lease = await registry.AcquireAsync(modelA)) Check(warmDecodes == 5 && lease.Model.Settings?.ContextLength == 1024, $"with other settings it is loaded again, and warm (decodes {warmDecodes}, length {lease.Model.Settings?.ContextLength})");
+        await chat.EnsureReadyAsync(modelA);
+        Check(warmDecodes == 5, $"and then it stays (decodes {warmDecodes})");
+        settings = new();
 
         // A message that comes while its model still loads uses that load, and one for another model ends it. (In the browser the host makes room before a load, which drops what is idle: here as there.)
         int rooms = 0;
