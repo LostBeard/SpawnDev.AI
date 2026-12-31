@@ -654,7 +654,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
         var transport = new FrameTransport(onFrame, stop.Token);
         var on = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
         var served = AiWireFrameTransport.ServeAsync(transport,
-            async () => { await EnsureInitializedAsync().ConfigureAwait(false); on.TrySetResult(_lost.Task); return _router!; },
+            async () => { await EnsureInitializedAsync().ConfigureAwait(false); on.TrySetResult(_lost.Task); if (Hold is { } hold) await hold.ConfigureAwait(false); return _router!; },
             method, path, () => AiWireFrameTransport.ParseBody(bodyJson));
         // What waits for a lost device may wait for ever (iPhone 17, Worf, 2026-12-31): the request ends, whatever becomes of its work.
         var gone = await Task.WhenAny(served, on.Task).ConfigureAwait(false) == on.Task ? await on.Task.ConfigureAwait(false) : null;
@@ -680,6 +680,8 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     /// <summary>Tests: false = the browser says nothing of a lost device, and only a failed request leads to it.</summary>
     internal bool WatchesDevice { get; set; } = true;
 
+    /// <summary>Tests: every request waits for this, as one that waits for an answer of a lost device in Safari, which never comes.</summary>
+    internal Task? Hold { get; set; }
     /// <summary>Tests: as after a failed request.</summary>
     internal void Doubt() => _doubtful = true;
 

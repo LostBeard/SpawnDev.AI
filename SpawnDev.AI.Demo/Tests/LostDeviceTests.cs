@@ -78,6 +78,27 @@ public sealed class LostDeviceTests(IModelSource source, HttpClient http)
         if (next.Said != first.Said || server.DevicesReplaced != 1) throw new Exception($"after it: '{next.Said}' {next.Problem}, {server.DevicesReplaced} devices replaced");
     }
 
+    /// <summary>Chrome fails what waits for a lost device. Safari on an iPhone never answers: the question has to end all the same, once, and what its work still writes later is not passed on.</summary>
+    [AiTest(Heavy = true, Timeout = 900_000)]
+    public async Task AQuestionThatWouldWaitForEverEnds()
+    {
+        await using var server = Server(watches: true);
+        await server.GetStatusAsync();
+        var never = new TaskCompletionSource(); server.Hold = never.Task;
+        var frames = new List<AiWireFrame>();
+        var asked = server.HandleRequestAsync("GET", "/api/tags", null, f => frames.Add(AiWireFrame.FromJson(f)), default);
+        await Task.Delay(200);
+        if (asked.IsCompleted) throw new Exception("the request did not wait: this test would prove nothing");
+        Destroy(server);
+        if (await Task.WhenAny(asked, Task.Delay(20_000)) != asked) throw new Exception("the request still waits after 20 s");
+        await asked;
+        if (frames is not [{ T: "error", Data: { } why }, { T: "end" }] || !why.Contains("graphics device")) throw new Exception($"not one error and one end: {string.Join(" | ", frames.Select(f => f.ToJson()))}");
+        server.Hold = null; never.SetResult(); await Task.Delay(500);
+        if (frames.Count != 2) throw new Exception($"written after the end: {string.Join(" | ", frames.Select(f => f.ToJson()))}");
+        var next = await AskAsync(server);
+        if (!next.Said.Contains("Paris") || server.DevicesReplaced != 1) throw new Exception($"after it: '{next.Said}' {next.Problem}, {server.DevicesReplaced} devices replaced");
+    }
+
     /// <summary>The browser says nothing: the question that meets the dead device fails, and the next one is answered on a new one.</summary>
     [AiTest(Heavy = true, Timeout = 900_000)]
     public async Task ADeviceThatDiedUnseenCostsOneQuestion()
