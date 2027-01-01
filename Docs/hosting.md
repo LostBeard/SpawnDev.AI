@@ -104,6 +104,8 @@ All tabs of a site share one worker, and so one model. In Safari, and in every b
 when the page was reached from another site. `AiWorkerClient.SharedWorkerInSafari` asks for a shared one all the same.
 
 A browser can end a worker that needs too much memory. The request it was working on then fails with an error frame named `worker-gone` (1.8.2+), `AiWorkerClient.OnWorkerGone` tells the app, and the next request starts a new worker.
+The same happens when the browser takes the graphics device from a worker that belongs to the page alone, and gives it no new one (Safari 26). A shared worker in that state cannot be replaced by one of its pages:
+there the frame is named `device-gone`, and `OnDeviceGone` tells the app to load the page again with another `SharedWorkerName`.
 
 Register in DI in **all** scopes (the same `Program.cs` runs in window and worker; only the worker
 instance touches the GPU):

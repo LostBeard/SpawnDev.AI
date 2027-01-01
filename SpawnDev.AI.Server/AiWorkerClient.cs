@@ -17,7 +17,8 @@ public sealed class AiWorkerClient : IAiFrameChannel
 {
     private static readonly JsonSerializerOptions J = new(JsonSerializerDefaults.Web);
     private readonly WebWorkerService _workers;
-    private ServiceCallDispatcher? _worker;
+    private ServiceCallDispatcher? _worker; private bool _own;      // the worker belongs to this page alone
+    internal ServiceCallDispatcher? Worker => _worker;      // for tests
     private readonly SemaphoreSlim _initGate = new(1, 1);
 
     /// <summary>Shared-worker name (tabs attaching the same name share the server instance).</summary>
@@ -26,22 +27,39 @@ public sealed class AiWorkerClient : IAiFrameChannel
     public AiWorkerClient(WebWorkerService workers)
     {
         _workers = workers;
-        workers.OnInstanceLost += gone => { if (_worker is { } worker && worker.RemoteInfo?.InstanceId == gone.Info.InstanceId) Ended(worker); };
+        workers.OnInstanceLost += gone => { if (_worker is { } worker && worker.RemoteInfo?.InstanceId == gone.Info.InstanceId) Ended(worker, "the browser ended it"); };
     }
 
     /// <summary>
-    /// The browser ended the worker, as it does with one that needs too much memory. What was asked of it has failed (<see cref="AiWireFrame.WorkerGone"/>, <see cref="AiWorkerGoneException"/>); the next request starts a new one,
+    /// The browser ended the worker, as it does with one that needs too much memory, or took its graphics device and gives no new one, and the worker belonged to this page alone. What was asked of it has failed (<see cref="AiWireFrame.WorkerGone"/>, <see cref="AiWorkerGoneException"/>); the next request starts a new one,
     /// which loads the model again.
     /// </summary>
     public event Action? OnWorkerGone;
 
-    private void Ended(ServiceCallDispatcher worker)
+    private void Ended(ServiceCallDispatcher worker, string why)
     {
         _worker = null; Ready = false; var readers = _readers; _readers = null;
-        Console.WriteLine("[worker] the browser ended it; the next request starts a new one");
+        Console.WriteLine($"[worker] {why}; the next request starts a new one");
         try { OnWorkerGone?.Invoke(); }     // before the calls that wait for it end
         finally { worker.Dispose(); readers?.Dispose(); }
     }
+
+    // The worker has no graphics device and gets none. One of the page's own is replaced by the next request. A shared one has other pages too: there the app has to act.
+    private IOException Without(ServiceCallDispatcher worker, string message)
+    {
+        if (_own || !ReferenceEquals(worker, _worker))
+        {
+            if (ReferenceEquals(worker, _worker)) Ended(worker, "it lost the graphics device and gets none");
+            return new AiWorkerGoneException();
+        }
+        if (!DeviceGone) { DeviceGone = true; OnDeviceGone?.Invoke(); }
+        return new AiDeviceGoneException(message);
+    }
+
+    // Another program's exception arrives under its name, as a plain one.
+    private static readonly string s_deviceGone = typeof(AiDeviceGoneException).FullName + ": ";
+    private static bool SaysDeviceGone(Exception ex) => ex is AiDeviceGoneException || ex.Message.StartsWith(s_deviceGone, StringComparison.Ordinal);
+    private static string Told(Exception ex) => (ex.Message.StartsWith(s_deviceGone, StringComparison.Ordinal) ? ex.Message[s_deviceGone.Length..] : ex.Message).Split('\n')[0].TrimEnd();
 
     /// <summary>Asks the worker, and starts one if there is none.</summary>
     private async Task<T> AskAsync<T>(Func<ServiceCallDispatcher, Task<T>> ask)
@@ -50,15 +68,16 @@ public sealed class AiWorkerClient : IAiFrameChannel
         var worker = _worker ?? throw new AiWorkerGoneException();
         try { return await ask(worker); }
         catch (ObjectDisposedException) when (!ReferenceEquals(worker, _worker)) { throw new AiWorkerGoneException(); }
+        catch (Exception ex) when (SaysDeviceGone(ex)) { throw Without(worker, Told(ex)); }
     }
 
     /// <summary>True once the worker is attached and its GPU/registry reported ready.</summary>
     public bool Ready { get; private set; }
 
     /// <summary>
-    /// The browser took the graphics device away from the worker and gives it no new one: every request of this worker fails from now on. Safari 26 does that when a page needed too much memory.
-    /// A new worker helps. With a worker of its own (the rule in Safari: <see cref="SharedWorkerInSafari"/>) a page gets one by being loaded again. A shared worker outlives that in Safari (Worf, iPhone 17, 2026-12-31): there the
-    /// reloaded page also has to set another <see cref="SharedWorkerName"/> before <see cref="InitAsync"/>, and keep it for its other tabs.
+    /// The browser took the graphics device away from the shared worker and gives it no new one: every request of this worker fails from now on. Safari 26 does that when a page needed too much memory.
+    /// A new worker helps. A page with a worker of its own (the rule in Safari: <see cref="SharedWorkerInSafari"/>) gets it by itself, with <see cref="OnWorkerGone"/>, and this stays false. A shared worker outlives the page in Safari
+    /// (Worf, iPhone 17, 2026-12-31): there the app loads the page again, sets another <see cref="SharedWorkerName"/> before <see cref="InitAsync"/>, and keeps it for its other tabs.
     /// Set before the failed request's error frame is passed on.
     /// </summary>
     public bool DeviceGone { get; private set; }
@@ -138,11 +157,18 @@ public sealed class AiWorkerClient : IAiFrameChannel
                     _worker = await _workers.GetSharedWebWorker(SharedWorkerName);
                     if (_worker == null) Console.WriteLine("[worker] shared worker unavailable, using a dedicated one");
                     else await LendReadersAsync(_worker);
+                    _own = false;
                 }
-                _worker ??= await _workers.GetWebWorker()
-                    ?? throw new NotSupportedException("Web workers are not available in this browser.");
+                if (_worker == null)
+                {
+                    _worker = await _workers.GetWebWorker() ?? throw new NotSupportedException("Web workers are not available in this browser.");
+                    _own = true;
+                }
             }
-            Status = await _worker.Run<IAiWorkerApi, string>(s => s.GetStatusAsync());
+            var worker = _worker;
+            try { Status = await worker.Run<IAiWorkerApi, string>(s => s.GetStatusAsync()); }
+            catch (ObjectDisposedException) when (!ReferenceEquals(worker, _worker)) { throw new AiWorkerGoneException(); }
+            catch (Exception ex) when (SaysDeviceGone(ex)) { throw Without(worker, Told(ex)); }
             // ⚠️ Which ADAPTER the worker actually got. A worker can be handed a different (or software)
             // WebGPU adapter than the page, and that alone would explain a large per-dispatch gap - the
             // same trap as Playwright chromium exposing SwiftShader. MEASURED 2026-09-03: an identical
@@ -233,19 +259,31 @@ public sealed class AiWorkerClient : IAiFrameChannel
         // CancellationToken argument by sending a token id and registering a callback that posts a
         // separate `cancelToken` message to the worker; a captured token is invisible to it and cancels
         // nothing on the far side.
-        bool ended = false; var pass = new Action<string>(frameJson => { var frame = AiWireFrame.FromJson(frameJson); ended |= frame.T == "end"; Pass(frame, onFrame); });
-        try { await AskAsync(async w => { await w.Run<IAiWorkerApi>(s => s.HandleRequestAsync(method, path, bodyJson, pass, ct)); return true; }); }
+        bool ended = false, lost = false; ServiceCallDispatcher? worker = null;
+        var pass = new Action<string>(frameJson =>
+        {
+            var frame = AiWireFrame.FromJson(frameJson);
+            if (frame is { T: "error", Name: AiWireFrame.DeviceGone })
+            {
+                if (_own) lost = true;      // below, when the worker has nothing more to say: its page gets a new one
+                else if (worker != null) Without(worker, "");
+            }
+            if (lost) return;
+            ended |= frame.T == "end"; onFrame(frame);
+        });
+        try
+        {
+            await AskAsync(async w =>
+            {
+                worker = w; await w.Run<IAiWorkerApi>(s => s.HandleRequestAsync(method, path, bodyJson, pass, ct));
+                return lost ? throw Without(w, "") : true;
+            });
+        }
         catch (AiWorkerGoneException ex) when (!ct.IsCancellationRequested)
         {
             if (ended) return;
             onFrame(new AiWireFrame { T = "error", Status = 500, Data = ex.Message, Name = AiWireFrame.WorkerGone }); onFrame(new AiWireFrame { T = "end" });
         }
-    }
-
-    private void Pass(AiWireFrame frame, Action<AiWireFrame> onFrame)
-    {
-        if (frame.T == "error" && frame.Name == AiWireFrame.DeviceGone && !DeviceGone) { DeviceGone = true; OnDeviceGone?.Invoke(); }
-        onFrame(frame);
     }
 
     /// <summary>Buffered JSON request: returns the response body, throws on protocol error status.</summary>

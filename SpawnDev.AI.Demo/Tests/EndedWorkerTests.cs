@@ -1,4 +1,5 @@
 using SpawnDev.AI.Server;
+using SpawnDev.ILGPU.WebGPU;
 using SpawnDev.SpawnJS;
 using SpawnDev.SpawnJS.WebWorkers;
 
@@ -32,6 +33,38 @@ public sealed class EndedWorkerTests(WebWorkerService workers)
         var next = await client.RequestJsonAsync("POST", "/api/chat", Body.Replace("\"stream\":true", "\"stream\":false").Replace("400", "20"));
         if (!next.Contains("\"content\"") || !client.Ready) throw new Exception("no answer from the new worker: " + next);
         using var third = await workers.GetSharedWebWorker(client.SharedWorkerName); _ = third?.Run(() => End()); await Task.Delay(500);      // (it still answers the connection)
+    }
+
+    /// <summary>Runs in the worker: as in Safari 26 its graphics device is taken, and it gets none any more.</summary>
+    public static void TakeTheDevice([FromServices] IAiWorkerApi server)
+    {
+        SpawnJSRuntime.Instance.CallVoid("eval", "GPU.prototype.requestAdapter = () => Promise.resolve(null); 0"); AiWorkerServer.NewDevicePatience = TimeSpan.FromSeconds(1);
+        ((WebGPUAccelerator)((AiWorkerServer)server).Inside!.Value.Device).NativeAccelerator.NativeDevice!.Destroy();
+    }
+
+    /// <summary>A worker of the page's own that lost its device for good is replaced: the question says so, the next one is answered, and the app has nothing to do. So with calls that are no requests.</summary>
+    [AiTest(Heavy = true, Timeout = 600_000)]
+    public async Task AWorkerWithoutADeviceIsReplaced()
+    {
+        using var client = new Own(workers); int gone = 0, device = 0; client.It.OnWorkerGone += () => gone++; client.It.OnDeviceGone += () => device++;
+        const string Body = """{"model":"smollm2:360m-instruct-q8_0","stream":false,"options":{"num_predict":20,"temperature":0},"messages":[{"role":"user","content":"Once upon a time"}]}""";
+        string first = await client.It.RequestJsonAsync("POST", "/api/chat", Body);
+        for (int round = 1; round <= 2; round++)
+        {
+            await client.It.Worker!.Run(() => TakeTheDevice(default!)); var frames = new List<AiWireFrame>(); string direct = "";
+            if (round == 1) await client.It.SendAsync("POST", "/api/chat", Body, frames.Add);
+            else try { await client.It.TranscribeAsync(new float[16_000], 16_000, new AiTranscribeOptions()); } catch (AiWorkerGoneException) { direct = "gone"; } catch (Exception ex) { direct = $"{ex.GetType().Name}: {ex.Message}"; }
+            if (round == 1 ? frames is not [{ T: "error", Name: AiWireFrame.WorkerGone }, { T: "end" }] : direct != "gone") throw new Exception($"round {round}: {direct} " + string.Join("; ", frames.Select(f => f.ToJson())));
+            if (gone != round || device != 0 || client.It.Ready || client.It.DeviceGone) throw new Exception($"round {round}: told of {gone} ended workers and {device} lost devices, ready: {client.It.Ready}");
+            string next = await client.It.RequestJsonAsync("POST", "/api/chat", Body); static string Said(string json) => System.Text.Json.JsonDocument.Parse(json).RootElement.GetProperty("message").GetProperty("content").GetString()!;
+            if (Said(next) != Said(first) || Said(first).Length == 0) throw new Exception($"round {round}: '{Said(next)}' after it, '{Said(first)}' before");
+        }
+    }
+
+    private sealed class Own(WebWorkerService workers) : IDisposable
+    {
+        public AiWorkerClient It { get; } = new(workers) { PreferSharedWorker = false };
+        public void Dispose() => It.Worker?.Dispose();
     }
 
     /// <summary>Which browsers give every page a worker of its own.</summary>

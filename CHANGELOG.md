@@ -9,6 +9,8 @@ Notable changes per release. Stable from 1.1.0.
   twice; `AiWorkerClient.SharedWorkerInSafari` asks for the shared one. Found by Worf (BrainSpawn). Measured with `tools/browser-probes/worker_memory.js`.
 - **Fixed: a page waited for ever when the browser had ended its worker.** What was asked of it now ends with an error (`worker-gone`, `AiWorkerGoneException`), `AiWorkerClient.OnWorkerGone` tells the app, and the next request starts a new
   worker. Gated by `EndedWorkerTests`.
+- **A page goes on after Safari 26 took its graphics device for good, without being loaded again:** its own worker is replaced in the same way (`worker-gone`). `DeviceGone` is for shared workers only now. Calls that are no requests (`DrawAsync`,
+  `TranscribeAsync` and others) report a lost device as `AiWorkerGoneException` or `AiDeviceGoneException`, no longer as a plain `Exception`. Gated by `EndedWorkerTests.AWorkerWithoutADeviceIsReplaced`.
 - **Speech to text says when each sentence was said,** for subtitles: `"times": true` in `/api/transcribe`, `AiTranscribeOptions.Times` in C# and in the page. A call can also name the model, `whisper-tiny` or `parakeet-tdt-0.6b-v3`.
   Gated by `speech-long-test` and `AiSpeechTests`.
 - **Embeddings in the browser:** `AiWorkerClient.EmbedAsync` turns texts into numbers that are close together when the texts mean something similar, with all-MiniLM-L6-v2 (46 MB) in the page's worker. The chat model stays loaded
