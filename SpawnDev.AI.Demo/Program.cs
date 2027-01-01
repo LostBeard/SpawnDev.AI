@@ -148,6 +148,8 @@ builder.Services.AddSpawnDevAI(options =>
                    + "with the VRAM to match, and MEASURED ~7.4 minutes to become resident (twice, with "
                    + "the weights already cached) then ~1.8 tok/s. Load it once and keep it - not a model "
                    + "to switch to mid-conversation. Text-only in this demo so far."));
+    // Texts as numbers (AiWorkerClient.EmbedAsync). Not in the picker: it cannot chat.
+    options.Models.Add(AiEmbeddingEngine.AllMiniLm);
 });
 
 // RunAsync's callback runs after auto-starting services are up. The test suite runs ONLY in the window

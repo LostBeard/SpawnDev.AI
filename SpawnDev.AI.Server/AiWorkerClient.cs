@@ -732,7 +732,7 @@ public sealed class AiWorkerClient : IAiFrameChannel
                         m.TryGetProperty("sizeBytes", out var sz) && sz.TryGetInt64(out var bytes) ? bytes : 0,
                         m.TryGetProperty("description", out var d) ? d.GetString() ?? "" : "",
                         m.TryGetProperty("cachedFraction", out var cf) && cf.ValueKind == JsonValueKind.Number
-                            ? cf.GetDouble() : null));
+                            ? cf.GetDouble() : null) { CanChat = !m.TryGetProperty("canChat", out var chats) || chats.ValueKind != JsonValueKind.False });
                 }
             }
             catch (JsonException)
@@ -782,6 +782,26 @@ public sealed class AiWorkerClient : IAiFrameChannel
         });
         ct.ThrowIfCancellationRequested();
         return done ? update : throw new AiRequestException(path, refused, status);
+    }
+
+    /// <summary>
+    /// Texts as numbers of length 1 that are close together when the texts mean something similar: multiply two of them number by number and add that up. For a model with <see cref="HubModelOption.Embedding"/> in
+    /// <see cref="AiWorkerServerOptions.Models"/>, such as <see cref="AiEmbeddingEngine.AllMiniLm"/>. It stays beside the chat model, and never takes the place of that one.
+    /// </summary>
+    /// <param name="model">Its name. It has to be on this device: nothing is downloaded here.</param>
+    /// <param name="texts">Each is read on its own. Of one that is too long, the beginning counts.</param>
+    /// <param name="ct">Stops it.</param>
+    /// <returns>One for each text, in their order.</returns>
+    /// <exception cref="AiRequestException">404: the model is not on this device. <see cref="AiRequestException.NoRoom"/>: there is no room for it beside the chat model. 400: it makes no embeddings.</exception>
+    public async Task<IReadOnlyList<float[]>> EmbedAsync(string model, IReadOnlyList<string> texts, CancellationToken ct = default)
+    {
+        const string path = "/api/embed";
+        string? said = null; int status = 0;
+        await SendAsync("POST", path, JsonSerializer.Serialize(new { model, input = texts }, J), ct: ct, onFrame: f => { if (f.T is "json" or "text" or "error") (said, status) = (f.Data, f.Status); });
+        ct.ThrowIfCancellationRequested();
+        if (status is < 200 or >= 300 || said == null) throw new AiRequestException(path, said, status);
+        using var doc = JsonDocument.Parse(said);
+        return doc.RootElement.GetProperty("embeddings").Deserialize<float[][]>() ?? [];
     }
 
     /// <summary>

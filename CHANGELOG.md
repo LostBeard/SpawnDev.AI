@@ -2,6 +2,13 @@
 
 Notable changes per release. Stable from 1.1.0.
 
+## 1.8.2 (unreleased)
+
+- **Embeddings in the browser:** `AiWorkerClient.EmbedAsync` turns texts into numbers that are close together when the texts mean something similar, with all-MiniLM-L6-v2 (90 MB) in the page's worker. The chat model stays loaded
+  beside it, always: where the room is short, the embeddings are refused (`model_room`). Nothing is downloaded without a pull. [Embeddings](Docs/protocols.md#embeddings). `AiApiRouter.InstalledEmbeddingsOnly` and
+  `AiEmbeddingEngine.MayDrop` give other hosts the same; `AiModelChoice.CanChat` tells such a model from one to chat with. Gated by `WorkerEmbeddingTests`.
+- **Fixed: a deleted model for embeddings stayed in the device's memory** until something else needed the room.
+
 ## 1.8.1 (2026-12-31)
 
 - **Answers in JSON, and in the JSON of a schema:** `format` in Ollama's routes, `response_format` and `text.format` in OpenAI's, `output_config.format` in Anthropic's, `AiGenerationOptions.Format` in C#. The model is held to it while it

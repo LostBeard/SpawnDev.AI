@@ -179,6 +179,7 @@ public sealed partial class AiApiRouter
                         sizeBytes = m.SizeBytes,
                         description = m.Description,
                         cachedFraction = m.CachedFraction,
+                        canChat = HubModels.Models.FirstOrDefault(o => o.Name == m.Name)?.Embedding == null,
                     }),
                 });
                 return true;
@@ -910,6 +911,7 @@ public sealed partial class AiApiRouter
         if (name.Length == 0) { await OllamaError(t, "model is required", 400); return; }
         if (Offers != null && await ServedAsync(name, t.Aborted) == null) { await OllamaError(t, $"model '{name}' not found", 404); return; }
         await _engine.Registry.EvictAsync(name, t.Aborted);
+        if (Embeddings?.Find(name) is { } silent) await Embeddings.ReleaseAsync(silent);
         bool deleted;
         try { deleted = await _engine.Registry.Provider.DeleteAsync(name, t.Aborted); }
         // being downloaded, or loaded again by another request since the line above (the file is open)

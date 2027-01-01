@@ -105,6 +105,10 @@ For models that see ([engines.md](engines.md#pictures-in-a-chat)); `/api/show` n
 into the `HubModelProvider`'s list like any model, so it is listed, pulled and deleted like one; `/api/show` names the capability `embedding`. It shares the device's memory with the
 chat models, and gives way when it is idle.
 
+In a browser the worker has the routes when the model is in `AiWorkerServerOptions.Models`, and `AiWorkerClient.EmbedAsync(model, texts)` returns the numbers. Two things differ there. Nothing is downloaded by a request:
+a model that is not on the device is a 404, and `/api/pull` brings it. And the model takes only room that is left beside the models for chat, speech and voice: without it the answer is a 409 with the code `model_room`,
+and the chat model stays loaded. Another host gets the same with `AiApiRouter.InstalledEmbeddingsOnly` and `AiEmbeddingEngine.MayDrop`. In `/ai/models` such a model has `canChat: false`.
+
 - It reads 256 tokens of a text, about 190 words. The rest is left out, or with `truncate: false` (`/api/embed` only) answered with 400.
 - `dimensions` takes the first so many numbers and brings them to length 1 again.
 - Only texts: lists of token numbers, which some OpenAI clients send, belong to OpenAI's models and get 400. (LangChain: `check_embedding_ctx_length=False`.)

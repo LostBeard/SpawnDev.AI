@@ -57,6 +57,15 @@ public sealed class AiEmbeddingEngine
         return _models.FirstOrDefault(m => string.Equals(m.Name, name, StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>
+    /// Says of each idle model, by its key in the <see cref="ModelResidency"/>, whether it may go when room is needed for a model of this engine. Null: any, the one that was used least recently first.
+    /// When too little may go, <see cref="EmbedAsync"/> throws a <see cref="ModelNoRoomException"/> and everything stays as it was.
+    /// </summary>
+    public Func<string, bool>? MayDrop { get; set; }
+
+    /// <summary>What the largest model of this engine holds on the device while it works, as a guess before it was there: its file, and half of that for what it computes.</summary>
+    internal long MostBytes => _models.Count == 0 ? 0 : _models.Max(m => m.ApproxSizeBytes) * 3 / 2;
+
     /// <summary>What is in the device's memory now.</summary>
     public IEnumerable<(HubModelOption Model, long Bytes)> Loaded() =>
         from resident in _residency.Resident join model in _models on resident.Key equals Key(model) select (model, resident.Bytes);
@@ -71,17 +80,25 @@ public sealed class AiEmbeddingEngine
     /// <param name="texts">Each is read on its own.</param>
     /// <param name="truncate">Read only the beginning of a text that is too long. False: throws an <see cref="AiPromptTooLongException"/> before anything is read.</param>
     /// <param name="ct">Checked between texts.</param>
+    /// <exception cref="ModelNoRoomException">There is not enough memory for the model.</exception>
     public async Task<AiEmbeddings> EmbedAsync(HubModelOption model, IReadOnlyList<string> texts, bool truncate = true, CancellationToken ct = default)
     {
         var how = model.Embedding ?? throw new ArgumentException($"{model.Name} makes no embeddings", nameof(model));
         var clock = Stopwatch.StartNew();
         var loading = TimeSpan.Zero;
-        await using var lease = await _residency.AcquireAsync(Key(model), async () =>
+        async Task<Encoder> Load()
         {
             var loaded = await Encoder.LoadAsync(_source, _accelerator, model, how, ct).ConfigureAwait(false);
             loading = clock.Elapsed;
             return loaded;
-        }, model.ApproxSizeBytes, Key(model)).ConfigureAwait(false);
+        }
+        ModelLease<Encoder> held;
+        try
+        {
+            held = await (MayDrop is { } mayDrop ? _residency.AcquireAsync(Key(model), Load, model.ApproxSizeBytes, Key(model), mayDrop) : _residency.AcquireAsync(Key(model), Load, model.ApproxSizeBytes, Key(model))).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is ModelRoomException || ModelNoRoomException.Is(ex)) { throw new ModelNoRoomException(model.Name, ex); }
+        await using var lease = held;
         var (vectors, tokens) = await lease.Model.EmbedAsync(texts, truncate, ct).ConfigureAwait(false);
         return new(vectors, tokens, loading, clock.Elapsed);
     }

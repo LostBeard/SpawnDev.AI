@@ -38,7 +38,7 @@ public partial class Home
     async Task LoadCatalogueAsync()
     {
         await Consent.LoadAsync();
-        try { _catalogue = await Ai.GetModelCatalogueAsync(); }
+        try { _catalogue = [.. (await Ai.GetModelCatalogueAsync()).Where(m => m.CanChat)]; }
         catch (Exception ex) { Console.WriteLine($"[models] catalogue unavailable: {ex.Message}"); }
     }
 

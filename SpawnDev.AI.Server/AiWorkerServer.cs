@@ -242,6 +242,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     private readonly ModelSettingsTable _settings = new();
     private readonly SemaphoreSlim _measuring = new(1, 1);
     private bool _measured;      // the budget is no longer the one it began with
+    private bool _full;          // and it is all that the device has
 
     /// <summary>What all models may hold on the GPU together now, in bytes: <see cref="AiWorkerServerOptions.VramBudgetBytes"/> at first, and what was measured after a model needed more. Null before the server has started.</summary>
     public long? VramBudget => _residency?.BudgetBytes;
@@ -262,12 +263,25 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             await _residency.EnsureRoomForAsync("chat", need).ConfigureAwait(false);
             _accelerator!.ReclaimDeviceMemory(long.MaxValue);
             _residency.BudgetBytes = null;
-            var found = await SpawnDev.ILGPU.ML.DeviceRoom.LimitAsync(_accelerator, need + _residency.ReserveBytes, ct).ConfigureAwait(false);
-            before = found is { Full: true } && _accelerator.DeviceMemoryBudgetBytes is long there ? there : Math.Max(budget, _accelerator.AllocatedDeviceBytes + need + _residency.ReserveBytes);
-            _measured = true;
+            long all = need + _residency.ReserveBytes + (_embeddings?.MostBytes ?? 0);     // (the model for embeddings works beside the chat's: a budget for the chat alone would shut it out)
+            var found = await SpawnDev.ILGPU.ML.DeviceRoom.LimitAsync(_accelerator, all, ct).ConfigureAwait(false);
+            before = found is { Full: true } && _accelerator.DeviceMemoryBudgetBytes is long there ? there : Math.Max(budget, _accelerator.AllocatedDeviceBytes + all);
+            (_measured, _full) = (true, found is { Full: true });
             Console.WriteLine($"[AiWorkerServer] {model} needs {need >> 20} MB; the budget was {budget >> 20} MB and is {before >> 20} MB now, {_accelerator.AllocatedDeviceBytes >> 20} MB of it in use");
         }
         finally { _residency.BudgetBytes = before; _measuring.Release(); }
+    }
+
+    private void Loaded(string model, ModelRunInfo run, long bytes)
+    {
+        LogLoaded(model, run, bytes);
+        // A model that was downloaded only now was announced with the size of its file, and the device measured for that and for the embeddings. It holds more, with the memory of its chat: what was meant for the embeddings would be gone,
+        // and theirs may not push this one out. (Not where the measuring came to the end of the device.)
+        if (_measured && !_full && _embeddings is { MostBytes: > 0 and var beside } && _residency is { BudgetBytes: long budget } residency && _accelerator is { } device && device.AllocatedDeviceBytes + residency.ReserveBytes + beside is var all && all > budget)
+        {
+            residency.BudgetBytes = all;
+            Console.WriteLine($"[AiWorkerServer] {model} holds more than it was announced with: the budget is {all >> 20} MB now instead of {budget >> 20}");
+        }
     }
 
     private static void LogLoaded(string model, ModelRunInfo run, long bytes) => Console.WriteLine($"[AiWorkerServer] {model} is loaded: {bytes >> 20} MB on the device, engine {run.Engine}, context {run.ContextLength}"
@@ -285,6 +299,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     private AiSpeechEngine? _speech;
     private AiVoiceEngine? _voice;
     private AiVadEngine? _vad;
+    private AiEmbeddingEngine? _embeddings;
     private SpawnDev.ILGPU.ML.ModelResidency? _residency;
     private AiToolRegistry? _tools;
     private AiProgressTracker? _progress;
@@ -807,8 +822,8 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     // What is on a lost device cannot be used again. Its engines end behind the new one's back: a request that still waits for the old device may never let go of them.
     private void LeaveDevice()
     {
-        var (images, videos, meshes, registry, speech, voice, vad, device) = (_images, _videos, _meshes, _registry, _speech, _voice, _vad, _accelerator);
-        _router = null; _registry = null; _residency = null; _accelerator = null; _lostDevice = null; _measured = false;
+        var (images, videos, meshes, registry, speech, voice, vad, residency, device) = (_images, _videos, _meshes, _registry, _speech, _voice, _vad, _residency, _accelerator);
+        _router = null; _registry = null; _residency = null; _embeddings = null; _accelerator = null; _lostDevice = null; _measured = false;
         _lost = new(TaskCreationOptions.RunContinuationsAsynchronously);
         DevicesReplaced++;
         _ = EndAsync();
@@ -816,6 +831,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
         {
             foreach (var part in new IDisposable?[] { images, videos, meshes, speech, voice, vad }) try { part?.Dispose(); } catch (Exception) { }
             try { if (registry != null) await registry.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            try { if (residency != null) await residency.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }     // (the model for embeddings)
             try { device?.Dispose(); } catch (Exception) { }
         }
     }
@@ -867,7 +883,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
                 _progress.ReportStage(provider.LoadingModel, stage, pct);
                 Console.WriteLine($"[model-load] {loadClock.Elapsed.TotalSeconds,7:F1}s {stage} {pct}%");
             };
-            _registry = new ModelRegistry(provider, _accelerator, _options.MaxSeqLen) { SettingsFor = name => _settings[name] ?? _options.SettingsFor?.Invoke(name), BeforeLoad = MeasureRoomAsync, AfterLoad = LogLoaded, GrowsWithTheChat = true, Growing = (_, tokens) => _progress.ReportGrowing(tokens) };
+            _registry = new ModelRegistry(provider, _accelerator, _options.MaxSeqLen) { SettingsFor = name => _settings[name] ?? _options.SettingsFor?.Invoke(name), BeforeLoad = MeasureRoomAsync, AfterLoad = Loaded, GrowsWithTheChat = true, Growing = (_, tokens) => _progress.ReportGrowing(tokens) };
             var engine = new AiChatEngine(_registry) { MaxOutputTokens = _options.MaxOutputTokens, PopularExpertsFrom = _options.PopularExpertsFrom, PerfLog = line => Console.WriteLine($"[AiWorkerServer] {line}") };     // (counts and times, no text of a chat)
             // Image generation + the agentic tool loop IN THE BROWSER: SD-Turbo streams from the
             // hub onto the same WebGPU device (E2E-gated path); generate_image registers once and
@@ -938,6 +954,9 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             _speech.EvictOtherKind = () => _residency.EnsureRoomForAsync("speech");
             _voice.EvictOtherKind = () => _residency.EnsureRoomForAsync("voice");
 
+            // Embeddings are help for another model, often for every question of a chat. So theirs comes only where it has room beside what a conversation uses: loading those again would cost far more than the help is worth.
+            _embeddings = new AiEmbeddingEngine(_source, _accelerator, _residency, provider.Models) { MayDrop = key => key is not ("chat" or "speech" or "voice") };
+
             // ⚠️ These were declared and never subscribed, so a cold model load was SILENT. ZipVoice pulls
             // two int8 graphs, a token table and a 54 MB vocoder out of a remote archive; with nothing
             // reporting stages, the hands-free loop simply stopped talking for minutes and there was no way
@@ -978,6 +997,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
                 Progress = _progress,
                 // Only the hub provider knows a model's download size and whether this device already
                 // has it - the desktop Ollama-cache provider has everything locally by definition.
+                Embeddings = _embeddings, InstalledEmbeddingsOnly = true,     // (the page asks its user before a download)
                 HubModels = provider, Settings = _settings, Budget = () => (VramBudget, _measured),
                 // The worker serves the page it belongs to and nobody else: the page may add models, download them ahead of a chat and delete them.
                 // Requests of other hive members come through the page, which lets only HivePeerRoutes pass (HiveAiServerHost.Allows).
@@ -997,6 +1017,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
         _speech?.Dispose();
         _voice?.Dispose();
         _vad?.Dispose();
+        if (_residency != null) await _residency.DisposeAsync().ConfigureAwait(false);     // (the model for embeddings)
         _accelerator?.Dispose();
     }
 

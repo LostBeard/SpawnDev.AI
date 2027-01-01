@@ -211,4 +211,8 @@ public sealed record AiChatUsage(int PromptTokens, int GeneratedTokens, AiChatTi
 /// file. Show it; do not decide anything on it. Whether the user AGREED to a download is a separate fact,
 /// and one a host can actually persist.
 /// </remarks>
-public sealed record AiModelChoice(string Name, long SizeBytes, string Description, double? CachedFraction);
+public sealed record AiModelChoice(string Name, long SizeBytes, string Description, double? CachedFraction)
+{
+    /// <summary>False for a model that answers no chat, such as one for embeddings: a list to choose a chat model from leaves it out.</summary>
+    public bool CanChat { get; init; } = true;
+}
