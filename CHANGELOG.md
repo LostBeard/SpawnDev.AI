@@ -8,6 +8,7 @@ Notable changes per release. Stable from 1.1.0.
   beside it, always: where the room is short, the embeddings are refused (`model_room`). Nothing is downloaded without a pull. [Embeddings](Docs/protocols.md#embeddings). `AiApiRouter.InstalledEmbeddingsOnly` and
   `AiEmbeddingEngine.MayDrop` give other hosts the same; `AiModelChoice.CanChat` tells such a model from one to chat with. Gated by `WorkerEmbeddingTests`.
 - **Fixed: a deleted model for embeddings stayed in the device's memory** until something else needed the room.
+- SpawnDev.AI.Hive: on SpawnDev.Hive 0.3.20, SpawnDev.Swarm 0.3.28 and SpawnDev.RTC 2.5.31. In Safari and on iPhones, connections made at the same moment hold, and a peer that left goes from the list.
 
 ## 1.8.1 (2026-12-31)
 

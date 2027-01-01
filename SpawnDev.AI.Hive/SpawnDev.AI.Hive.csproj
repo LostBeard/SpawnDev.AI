@@ -23,8 +23,8 @@
 		     This project is the ONLY place in SpawnDev.AI that references Swarm and Hive; SpawnDev.AI and SpawnDev.AI.Server stay free of them.
 		     The peers of one hive have to speak the same handshake and wire (Swarm 0.2.0 and Swarm 0.2.5 each broke it): raise the versions below for all peers together. -->
 		<IsPackable>true</IsPackable>
-		<Version>1.8.1</Version>
-		<PackageReleaseNotes>v1.8.1 - On SpawnDev.AI.Server 1.8.1. Full history: CHANGELOG.md</PackageReleaseNotes>
+		<Version>1.8.2</Version>
+		<PackageReleaseNotes>v1.8.2 - On SpawnDev.Hive 0.3.20: connections in Safari and on iPhones. Full history: CHANGELOG.md</PackageReleaseNotes>
 		<Description>SpawnDev.AI as a hive peer over SpawnDev.Swarm: binds a HiveAiServerHost (serve) and a HiveAiClient (call) to an authenticated SwarmSession.</Description>
 	</PropertyGroup>
 
@@ -40,12 +40,12 @@
 
 	<ItemGroup>
 		<!-- PackageReference only (never a ProjectReference to the Swarm repo). -->
-		<PackageReference Include="SpawnDev.Swarm" Version="0.3.27" />
+		<PackageReference Include="SpawnDev.Swarm" Version="0.3.28" />
 		<!-- Pinned to the version Swarm was built against (its nuspec): its handshake needs RTC's verified DTLS fingerprint. -->
-		<PackageReference Include="SpawnDev.RTC" Version="2.5.30" />
+		<PackageReference Include="SpawnDev.RTC" Version="2.5.31" />
 		<!-- The hive planner, coordinator and router (SpawnDevAiHiveHost implements its IHiveSkillHost; HiveChatRouter's hive mode routes by its
 		     placement). Its nuspec asks for the Swarm above. -->
-		<PackageReference Include="SpawnDev.Hive" Version="0.3.19" />
+		<PackageReference Include="SpawnDev.Hive" Version="0.3.20" />
 	</ItemGroup>
 
 </Project>
