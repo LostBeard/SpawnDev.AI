@@ -178,8 +178,8 @@ public sealed class LocalModelProvider(Func<IReadOnlyList<LocalModel>> find) : I
         var (family, context, can) = ("gguf", 0L, GgufFiles.Capabilities);
         try
         {
-            var header = await GgufFiles.HeaderAsync(m, ct).ConfigureAwait(false);
-            (family, context, can) = (header.Architecture, header.ContextLength, GgufFiles.With(can, header, m.VisionFiles.Count > 0));
+            var says = await GgufFiles.SaysAsync(m.Parts, ct).ConfigureAwait(false);
+            (family, context, can) = (says.Family, says.ContextLength, GgufFiles.With(can, says, m.VisionFiles.Count > 0));
         }
         catch (Exception ex) when (ex is not OperationCanceledException) { }   // the load says what is wrong with the file
         return new AiModelInfo(m.Name, m.SizeBytes, family, OllamaCacheModelProvider.QuantOf(m.Name), context, can) { DefaultOptionsJson = m.DefaultOptionsJson };
@@ -228,12 +228,38 @@ internal static class GgufFiles
 
     /// <summary>"thinking" as well when the model's chat template says that it reasons first (<see cref="AiChatRequest.Think"/>).</summary>
     /// <param name="sees">The part that sees is there. It counts for a model that takes pictures here ("vision", <see cref="AiChatMessage.Pictures"/>).</param>
-    public static IReadOnlyList<string> With(IReadOnlyList<string> capabilities, GGUFModel header, bool sees)
+    public static IReadOnlyList<string> With(IReadOnlyList<string> capabilities, GGUFModel header, bool sees) => With(capabilities, Says(header), sees);
+
+    /// <inheritdoc cref="With(IReadOnlyList{string}, GGUFModel, bool)"/>
+    public static IReadOnlyList<string> With(IReadOnlyList<string> capabilities, HeaderSays says, bool sees)
     {
         List<string> all = [.. capabilities.Where(c => c != "vision")];
-        if (sees && GGUFGraphBuilder.TakesPictures(header)) all.Add("vision");
-        if (ModelRegistry.CanThink(header) && !all.Contains("thinking")) all.Add("thinking");
+        if (sees && says.TakesPictures) all.Add("vision");
+        if (says.CanThink && !all.Contains("thinking")) all.Add("thinking");
         return all;
+    }
+
+    /// <summary>What a request wants to know of a model's header.</summary>
+    public readonly record struct HeaderSays(string Family, long ContextLength, bool TakesPictures, bool CanThink);
+    private static HeaderSays Says(GGUFModel header) => new(header.Architecture, header.ContextLength, GGUFGraphBuilder.TakesPictures(header), ModelRegistry.CanThink(header));
+
+    // By the files of a model: their lengths and times when they were read. A header holds the whole vocabulary, and reading it took 8 to 15 ms of every chat request (measured by Tuvok, Qwen3 4B, 2027-01-01).
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Files, HeaderSays Says)> _says = new(StringComparer.Ordinal);
+    /// <summary>How often <see cref="SaysAsync"/> had to read a file. For the checks.</summary>
+    internal static int HeadersRead;
+
+    /// <summary>What the header of a model says, read again only when one of its files has another length or time than before. Throws when it cannot be read.</summary>
+    /// <param name="parts">All files of the model, in order.</param>
+    public static async Task<HeaderSays> SaysAsync(IReadOnlyList<string> parts, CancellationToken ct)
+    {
+        string name = string.Join('|', parts), files = string.Join('|', parts.Select(Stamp));
+        if (_says.TryGetValue(name, out var known) && known.Files == files) return known.Says;
+        Interlocked.Increment(ref HeadersRead); HeaderSays says;
+        await using (var file = Open(parts)) says = Says(await GGUFParser.ParseHeaderAsync(file, ct).ConfigureAwait(false));
+        _says[name] = (files, says); return says;       // stamped before it was read: a file that changed meanwhile is read again
+
+        // Hugging Face's cache holds links, whose own length and time say nothing about the file
+        static string Stamp(string path) { var file = new FileInfo(path); if (file.LinkTarget != null && file.ResolveLinkTarget(true) is FileInfo to) file = to; return $"{file.FullName} {file.Length} {file.LastWriteTimeUtc.Ticks}"; }
     }
 
     /// <summary>Of the file that would be tried first.</summary>

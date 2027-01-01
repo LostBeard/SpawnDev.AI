@@ -132,6 +132,14 @@ static class LocalModelChecks
                 var shown = await registry.Provider.ShowAsync(model.Name);
                 Check(shown is { Family: "llama", ContextLength: > 0 } && shown.QuantizationLevel == format && shown.SizeBytes == model.SizeBytes && await registry.Provider.EstimateDeviceBytesAsync(model.Name, 512) > model.SizeBytes, $"show reads the header: {shown}");
             }
+            // The header is read once for all requests, and again when the file is another one
+            var headerRouter = new AiApiRouter(engine); var headerAsk = new { model = hf[0].Name, stream = false, messages = new[] { new { role = "user", content = "Once upon a time" } }, options = new { num_predict = 2 } };
+            async Task<int> ReadsOf(Func<Task> what) { int reads = GgufFiles.HeadersRead; await what(); return GgufFiles.HeadersRead - reads; }
+            async Task ChatAsync() { var headerSaid = new Recorder(); await headerRouter.TryHandleAsync("POST", "/api/chat", System.Text.Json.JsonSerializer.SerializeToElement(headerAsk), headerSaid); Check(headerSaid.Status == 200, $"a chat request: {headerSaid.Status} {headerSaid.Body}"); }
+            await ChatAsync(); Check(await ReadsOf(async () => { await ChatAsync(); await ChatAsync(); }) == 0, "two more chat requests do not read the header again");
+            var anotherFile = Path.Combine(folder, "another.gguf"); File.Copy(hf[0].Path, anotherFile); var alone = new LocalModelProvider(() => [new LocalModel("another", anotherFile, new FileInfo(anotherFile).Length, File.GetLastWriteTimeUtc(anotherFile), "a check")]);
+            int firstReads = await ReadsOf(() => alone.ShowAsync("another")), againReads = await ReadsOf(() => alone.ShowAsync("another")); File.SetLastWriteTimeUtc(anotherFile, File.GetLastWriteTimeUtc(anotherFile).AddMinutes(1)); int changedReads = await ReadsOf(() => alone.ShowAsync("another"));
+            File.WriteAllText(anotherFile, "no model"); var brokenFile = await alone.ShowAsync("another"); Check((firstReads, againReads, changedReads) == (1, 0, 1) && brokenFile is { Family: "gguf", ContextLength: 0 }, $"a file is read once ({firstReads}, {againReads}), again after a change ({changedReads}), and what is broken is not remembered: {brokenFile}"); File.Delete(anotherFile);
             var listed = await registry.Provider.ListAsync();
             Check(listed.Count == 1 + local.Models.Count && listed[0].Name == Toy, $"all are listed, ours first: {listed.Count}");
 

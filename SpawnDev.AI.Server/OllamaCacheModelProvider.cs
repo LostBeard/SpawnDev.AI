@@ -32,11 +32,10 @@ public sealed class OllamaCacheModelProvider : IAiModelProvider
         string arch = "gguf"; long ctxLen = 0; var can = Capabilities(m);
         try
         {
-            await using var hs = File.OpenRead(m.GgufPath);
-            var gm = await GGUFParser.ParseHeaderAsync(hs, ct).ConfigureAwait(false);
-            if (!string.IsNullOrEmpty(gm.Architecture)) arch = gm.Architecture;
-            ctxLen = gm.ContextLength;
-            can = GgufFiles.With(can, gm, m.MmprojPath != null);
+            var says = await GgufFiles.SaysAsync([m.GgufPath], ct).ConfigureAwait(false);
+            if (!string.IsNullOrEmpty(says.Family)) arch = says.Family;
+            ctxLen = says.ContextLength;
+            can = GgufFiles.With(can, says, m.MmprojPath != null);
         }
         catch { /* header unreadable - fall back to shallow metadata */ }
         return new AiModelInfo(m.Name, m.GgufSize, arch, QuantOf(m.Name), ctxLen, can) { DefaultOptionsJson = m.ParamsJson };
