@@ -46,6 +46,7 @@ Collected on 2026-12-28 from `todo.md`, from TJ's messages to Data since 2026-10
 
 | Date | Wish | State |
 |---|---|---|
+| 2027-01-01 | One release of the whole stack together with a new BrainSpawn, when everyone is at a good point, as on 12-31; matching or beating llama.cpp in BrainSpawn is its milestone | **Open.** SpawnDev.AI 1.8.2 waits for it and is not released alone. Next: everyone names their state; final packages with gates and phones; TJ hears before anything goes to nuget.org |
 | before 11-27 (`todo.md`) | Hands-free voice chat: speech to text, text to speech | Built: endpointer, recogniser and voices are in the worker and the demo |
 | 11-06 | Demo: after a reply the message box has the focus again, no click needed | in, with a check of its own (`tools/check-composer-focus.cs`) |
 | 12-21 | Check that we support RAG at some point (said to Tuvok, about ML) | **Open.** Embeddings are served (`/api/embed`, `/v1/embeddings`); storing and finding documents is not there |

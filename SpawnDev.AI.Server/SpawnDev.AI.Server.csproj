@@ -52,7 +52,7 @@
 		<PackageReference Include="SpawnDev.ILGPU" Version="5.4.104" />
 		<PackageReference Include="SpawnDev.SpawnJS.WebWorkers" Version="2.2.11" />
 		<!-- newer than the one that WebWorkers brings: a page lends its workers to the shared worker (OPFSRangeReader) -->
-		<PackageReference Include="SpawnDev.SpawnJS" Version="3.0.24" />
+		<PackageReference Include="SpawnDev.SpawnJS" Version="3.0.25" />
 	</ItemGroup>
 
 </Project>
