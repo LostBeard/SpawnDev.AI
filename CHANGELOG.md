@@ -33,7 +33,7 @@ Notable changes per release. Stable from 1.1.0.
 - **On an iPhone the model for embeddings finds room beside the chat model.** The budget there is what is safe on every iPhone (980 MB), and a chat model with its memory can already hold more; the small model may go past it, up to the 1,152 MB that every iPhone held that was measured.
   `/ai/models/settings` says what is allocated now (`budget.allocated`).
 - **Fixed: a deleted model for embeddings stayed in the device's memory** until something else needed the room.
-- SpawnDev.AI.Hive: on SpawnDev.Hive 0.3.20, SpawnDev.Swarm 0.3.28 and SpawnDev.RTC 2.5.31. In Safari and on iPhones, connections made at the same moment hold, and a peer that left goes from the list.
+- SpawnDev.AI.Hive: on SpawnDev.Hive 0.3.21, SpawnDev.Swarm 0.3.29 and SpawnDev.RTC 2.5.32. Devices that start together find each other faster and do not lose their first message. In Safari and on iPhones, connections made at the same moment hold, and a peer that left goes from the list.
 
 ## 1.8.1 (2026-12-31)
 
