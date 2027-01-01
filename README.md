@@ -110,6 +110,8 @@ host (LLM chat + SD-Turbo image generation on WebGPU), the agentic tool loop, MC
 
 SpawnDev.AI is 100% MIT licensed and developed in public: anyone can use it, fork it and build on it. If it saves you time, you can [sponsor its development](https://github.com/sponsors/LostBeard).
 
+One package brings in a part with other terms: SpawnDev.AI.Hive uses SpawnDev.RTC, which contains SIPSorcery on the desktop. [Its licence](https://github.com/LostBeard/sipsorcery/blob/HEAD/LICENSE.md) is BSD-3-Clause with additional restrictions, on where and for what it may be used. Our own MIT code will replace it. SpawnDev.AI and SpawnDev.AI.Server do not contain it.
+
 ## The SpawnDev Crew
 
 - **LostBeard** (Todd Tanner) - Captain, library author, keeper of the vision

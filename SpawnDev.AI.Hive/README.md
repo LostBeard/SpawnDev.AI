@@ -12,3 +12,7 @@ together, with the hive deciding which peer holds which model.
 
 SpawnDev.AI.Server itself has no hive dependencies; this package adds them. See the
 [SpawnDev.AI repository](https://github.com/LostBeard/SpawnDev.AI) for the gates (`SpawnDev.AI.Hive.Gate`) and the multi-machine setup.
+
+## Licence
+
+MIT. It depends on SpawnDev.RTC, which contains SIPSorcery on the desktop: [its licence](https://github.com/LostBeard/sipsorcery/blob/HEAD/LICENSE.md) is BSD-3-Clause with additional restrictions, on where and for what it may be used. Please read them before you ship an app with this package.
