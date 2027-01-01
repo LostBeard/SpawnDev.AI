@@ -18,6 +18,9 @@ public sealed class ReplyStreamer(ChatReplyReader reader, Func<string, Task>? on
     readonly StringBuilder _answer = new();
     int _passed;
 
+    /// <summary>After <see cref="FinishAsync"/>: what was a call of a tool and cannot be read, where tools were offered. It is the end of the answer, too.</summary>
+    public string? UnreadCall { get; private set; }
+
     /// <summary>The next text of the reply.</summary>
     public Task PushAsync(string delta) => PassAsync(reader.Push(delta));
 
@@ -27,6 +30,7 @@ public sealed class ReplyStreamer(ChatReplyReader reader, Func<string, Task>? on
         var (reply, last) = reader.Finish();
         await PassAsync(last).ConfigureAwait(false);
         // A call nobody can read (the length limit cut it, mostly) is no call. The caller gets to see it, not an empty answer.
+        if (tools && reply.UnreadCalls.Length > 0) UnreadCall = reply.UnreadCalls;
         if (reply.Calls.Count == 0 && reply.UnreadCalls.Length > 0) reply = reply with { Answer = reply.Answer.Length > 0 ? reply.Answer + "\n" + reply.UnreadCalls : reply.UnreadCalls };
         if (!tools && reply.Calls.Count > 0) reply = reply with { Answer = WithCalls(reply.Answer, reply.Calls), Calls = [] };
         // What was held back and is no call. When the end took back something that is out already, there is nothing to add to it.

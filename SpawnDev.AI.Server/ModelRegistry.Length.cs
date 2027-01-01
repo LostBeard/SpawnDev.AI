@@ -39,6 +39,22 @@ public sealed partial class ModelRegistry
     /// <summary>A chat never starts shorter than this by itself. A model that has no room even so is loaded with it.</summary>
     internal const int ShortestStart = 2048;
 
+    /// <summary>
+    /// What one chat model may hold at the very most, where that is known without measuring and more ends the page without an error (an iPhone). A model never grows past it, and one that cannot run with less is refused
+    /// (<see cref="ModelNoRoomException"/>), both before anything is dropped. Null: not known.
+    /// </summary>
+    internal Func<long?>? MostBytes { get; init; }
+
+    // Refuses a model that the device cannot hold however short the chat is, while everything that is loaded stays.
+    private async Task CheckMostAsync(string canonical, CancellationToken ct)
+    {
+        if (MostBytes?.Invoke() is not long most || await _provider.ReadHeaderAsync(canonical, ct).ConfigureAwait(false) is not var (model, file)) return;
+        var settings = SettingsFor?.Invoke(canonical);
+        int length = settings?.ContextLength is int chosen and > 0 ? chosen : GrowsWithTheChat ? Math.Min(ShortestStart, SettingsOf(canonical).ContextLength!.Value) : SettingsOf(canonical).ContextLength!.Value;
+        long least = ModelSize.Certain(model, file, length, settings);
+        if (least > most) throw new ModelNoRoomException(canonical, new OutOfMemoryException($"it needs at least {least >> 20} MB of graphics memory with a chat of {length:N0} tokens, and this device gives a page {most >> 20} MB."));
+    }
+
     // Nobody chose a length, there is a budget to compare it with, and none was found before
     private bool StartsByItself(string canonical) => GrowsWithTheChat && Mode != ResidencyMode.Managed && _residency.BudgetBytes != null
         && SettingsFor?.Invoke(canonical) is var settings && settings?.ContextLength is not > 0 && GrownTo(canonical, settings) == null && SettingsOf(canonical).ContextLength > ShortestStart;
@@ -49,11 +65,12 @@ public sealed partial class ModelRegistry
     /// </summary>
     private async Task ChooseStartAsync(string canonical, long expected, (SpawnDev.ILGPU.ML.GGUF.GGUFModel Header, long FileBytes)? header, CancellationToken ct)
     {
-        if (!StartsByItself(canonical) || _residency.BudgetBytes is not long budget || header == null && expected + _residency.ReserveBytes <= budget) return;
+        if (!StartsByItself(canonical) || (MostBytes?.Invoke() + _residency.ReserveBytes ?? _residency.BudgetBytes) is not long budget || header == null && expected + _residency.ReserveBytes <= budget) return;
         if ((header ?? await _provider.ReadHeaderAsync(canonical, ct).ConfigureAwait(false)) is not var (model, file)) return;
         var settings = SettingsFor?.Invoke(canonical);
         int usual = SettingsOf(canonical).ContextLength!.Value, start = model.ContextLength > 0 ? (int)Math.Min(model.ContextLength, usual) : usual, longer = 0;
-        while (start > ShortestStart && ModelSize.Least(model, file, start, settings) + _residency.ReserveBytes > budget) (longer, start) = (start, Math.Max(ShortestStart, start / 2));
+        bool known = MostBytes?.Invoke() != null;
+        while (start > ShortestStart && (known ? ModelSize.Certain(model, file, start, settings) : ModelSize.Least(model, file, start, settings)) + _residency.ReserveBytes > budget) (longer, start) = (start, Math.Max(ShortestStart, start / 2));
         if (longer == 0) return;
         long bytes = ModelSize.Estimate(model, file, start, settings), missing = Math.Max(1, ModelSize.Estimate(model, file, longer, settings) - bytes);
         _grown[canonical] = new(start, bytes, (settings ?? new()) with { ContextLength = null }, (System.Diagnostics.Stopwatch.GetTimestamp(), OthersHold(canonical), missing)) { Short = true };
@@ -122,8 +139,24 @@ public sealed partial class ModelRegistry
             lengths.Add((length, bytes, Math.Min(bytes, ModelSize.Least(model.Gguf, info.SizeBytes, length, settings))));
         }
 
-        await held.DisposeAsync().ConfigureAwait(false);     // measuring drops idle models, this one too
         var with = (settings ?? new()) with { ContextLength = null };
+        var before = new Grown(now, there, with, null) { Short = now < usual };
+        Grown Full(Grown length, long longer) => length with { Full = (System.Diagnostics.Stopwatch.GetTimestamp(), OthersHold(canonical), Math.Max(1, longer - length.Bytes)) };
+        // What the device can never hold is not tried: the model that works would be gone for it, and on an iPhone the page. Nor is it loaded again for a little more only, that close to the edge.
+        long? tooLong = null;
+        if (MostBytes?.Invoke() is long most)
+        {
+            lengths.RemoveAll(l => l.Length < Math.Min(now * 3L / 2, limit));
+            for (; lengths.Count > 0 && lengths[0].Bytes > most; lengths.RemoveAt(0)) tooLong = lengths[0].Bytes;
+        }
+        if (lengths.Count == 0)
+        {
+            _grown[canonical] = Full(before, tooLong!.Value);
+            Console.WriteLine($"[SpawnDev.AI] {canonical}: a chat needs {tokens} tokens, and this device has no room for more than the {now} the model has");
+            return held;
+        }
+
+        await held.DisposeAsync().ConfigureAwait(false);     // measuring drops idle models, this one too
         Growing?.Invoke(canonical, lengths[0].Length);
         try
         {
@@ -134,10 +167,8 @@ public sealed partial class ModelRegistry
                 finally { _loading.Release(); }
             }
             int fits = lengths.FindIndex(l => _residency.BudgetBytes is not long budget || l.Least + _residency.ReserveBytes <= budget);
-            var before = new Grown(now, there, with, null) { Short = now < usual };
-            Grown Full(Grown length, long longer) => length with { Full = (System.Diagnostics.Stopwatch.GetTimestamp(), OthersHold(canonical), Math.Max(1, longer - length.Bytes)) };
             var grown = fits < 0 ? before : new Grown(lengths[fits].Length, lengths[fits].Bytes, with, null) { Short = lengths[fits].Length < usual };
-            _grown[canonical] = fits == 0 ? grown : Full(grown, lengths[fits < 0 ? ^1 : fits - 1].Bytes);
+            _grown[canonical] = (fits == 0 ? tooLong : lengths[fits < 0 ? ^1 : fits - 1].Bytes) is long longer ? Full(grown, longer) : grown;
             Console.WriteLine($"[SpawnDev.AI] {canonical}: a chat needs {tokens} tokens, the model had {now}; "
                 + (fits == 0 ? $"it is loaded again with {lengths[0].Length}" : $"no room for {lengths[0].Length} ({lengths[0].Bytes >> 20} MB), it is loaded with {grown.Length}"));
             if (fits > 0) Growing?.Invoke(canonical, lengths[fits].Length);

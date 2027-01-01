@@ -95,6 +95,17 @@ internal static class ModelSize
         catch (Exception ex) when (ex is not OutOfMemoryException) { return Alone(header, fileBytes, maxSeqLen, settings); }
     }
 
+    /// <summary>
+    /// What it holds for certain: the weights that cannot stay out, and the memory for the chat. <see cref="Least"/> also counts what it may work with, which is more than the batch engine takes (Qwen3 0.6B Q8_0 with 4,096 tokens: 1,332 MB
+    /// expected, 1,074 certain, 1,091 held on an iPhone after many questions). For a device with a fixed limit, where a model that runs must not be turned away.
+    /// </summary>
+    public static long Certain(GGUFModel header, long fileBytes, int maxSeqLen, ModelSettings? settings)
+    {
+        long store = ModelRegistry.EstimateKvBytes(header, maxSeqLen) * (settings?.KvPrecision == KVCachePrecision.F32 ? 2 : 1);
+        try { var needs = SpawnDev.ILGPU.ML.ModelNeeds.Of(header, fileBytes, ModelRegistry.ShortestStart); return needs.LeastDeviceBytes - needs.WorkBytes + store; }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return fileBytes + store; }
+    }
+
     private static long Alone(GGUFModel header, long fileBytes, int maxSeqLen, ModelSettings? settings)
     {
         int length = header.ContextLength > 0 ? (int)Math.Min(header.ContextLength, maxSeqLen) : maxSeqLen;

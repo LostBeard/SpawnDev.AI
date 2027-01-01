@@ -201,6 +201,13 @@ public sealed class AiWorkerServerOptions
     /// talk with pictures does not load both again for every turn; a third model has to trade against them.
     /// </remarks>
     public long VramBudgetBytes { get; set; } = 6_300_000_000;
+    /// <summary>
+    /// What a chat model may hold on an iPhone, its memory for the chat included, in bytes: 1,152 MB, the least that any iPhone held that was measured (iPhone 17; an iPhone 14 held 1,792). There a page that takes too much freezes or is
+    /// gone without an error, and nothing tells it which iPhone it runs on. So a model that needs more is refused (<see cref="ModelNoRoomException"/>, <c>model_room</c>), and a chat does not grow past it. More is a risk that an app can take.
+    /// </summary>
+    public long PhoneBytes { get; set; } = 1152L << 20;
+    /// <summary>Tests: takes this browser for one on an iPhone.</summary>
+    internal bool LikeAPhone { get; init; }
     /// <summary>When making a mixture of experts ready brings the experts that most texts use: <see cref="AiChatEngine.PopularExpertsFrom"/>.</summary>
     public double PopularExpertsFrom { get; set; } = 0.45;
     /// <summary>Server-wide output-token clamp.</summary>
@@ -245,11 +252,8 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     private bool _full;          // and it is all that the device has
     private bool _phone;         // an iPhone: the budget is what is safe on every one of them, nothing measured
 
-    /// <summary>
-    /// What may be on an iPhone when a small model comes beside the one that chats: the least that any iPhone held in Lore's measurement (SpawnDev.ILGPU.ML's WebKitDevices, memory written with noise; the page was gone 128 MB later). The budget is 15%
-    /// below that, to plan with, and Qwen3 0.6B with a chat of 4,096 tokens already holds more (1,091 MB, clean on an iPhone 17).
-    /// </summary>
-    internal const long PhoneMost = 1152L << 20;
+    // The budget on an iPhone is 15% below the 1,152 MB of AiWorkerServerOptions.PhoneBytes, to plan with (SpawnDev.ILGPU.ML's WebKitDevices, memory written with noise; the page was gone 128 MB later). Qwen3 0.6B with a chat of 4,096
+    // tokens holds more than the budget already (1,091 MB, clean on an iPhone 17), and a small model may come beside it.
 
     /// <summary>What all models may hold on the GPU together now, in bytes: <see cref="AiWorkerServerOptions.VramBudgetBytes"/> at first, and what was measured after a model needed more. Null before the server has started.</summary>
     public long? VramBudget => _residency?.BudgetBytes;
@@ -265,6 +269,13 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
         try
         {
             if (before is not long budget || need + _residency.ReserveBytes <= budget) return;
+            if (_phone)
+            {
+                // Known, not measured. What does not fit at all was refused before, and a chat that is too long for it starts shorter (ModelRegistry.MostBytes).
+                before = Math.Max(budget, Math.Min(need, _options.PhoneBytes) + _residency.ReserveBytes);
+                Console.WriteLine($"[AiWorkerServer] {model} needs {need >> 20} MB; the budget was {budget >> 20} MB and is {before >> 20} MB now, of the {_options.PhoneBytes >> 20} that an iPhone gives");
+                return;
+            }
             // Idle models would make the measured room smaller than it is. (The budget stays until they are gone: it also bounds every allocation, those of a picture in work too)
             await _registry!.EvictAsync().ConfigureAwait(false);     // (the next chat model takes the place of this one)
             await _residency.EnsureRoomForAsync("chat", need).ConfigureAwait(false);
@@ -296,7 +307,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     {
         if (!_phone || _residency is not { BudgetBytes: long budget } residency || _accelerator is not { } device) return;
         long all = device.AllocatedDeviceBytes + bytes;
-        if (all + residency.ReserveBytes <= budget || all > PhoneMost) return;
+        if (all + residency.ReserveBytes <= budget || all > _options.PhoneBytes) return;
         all += residency.ReserveBytes;
         residency.BudgetBytes = all;
         Console.WriteLine($"[AiWorkerServer] the budget is {all >> 20} MB now instead of {budget >> 20}, for {bytes >> 20} MB beside the chat model");
@@ -308,6 +319,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     /// <summary>The first budget. In Safari ML knows what is safe without measuring, and more than that ends the page.</summary>
     private async Task<long> FirstBudgetAsync(Accelerator accelerator)
     {
+        if (_options.LikeAPhone) { _phone = true; return _options.VramBudgetBytes; }
         if (!OperatingSystem.IsBrowser() || SpawnDev.SpawnJS.SpawnJSRuntime.Instance.Get<string?>("navigator.userAgent") is not string agent || !AiWorkerClient.InSafari(agent)) return _options.VramBudgetBytes;
         _phone = agent.Contains("(iPhone");
         await SpawnDev.ILGPU.ML.DeviceRoom.LimitAsync(accelerator, _options.VramBudgetBytes).ConfigureAwait(false);     // (nothing is allocated there)
@@ -878,7 +890,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
                 _progress.ReportStage(provider.LoadingModel, stage, pct);
                 Console.WriteLine($"[model-load] {loadClock.Elapsed.TotalSeconds,7:F1}s {stage} {pct}%");
             };
-            _registry = new ModelRegistry(provider, _accelerator, _options.MaxSeqLen) { SettingsFor = name => _settings[name] ?? _options.SettingsFor?.Invoke(name), BeforeLoad = MeasureRoomAsync, AfterLoad = Loaded, GrowsWithTheChat = true, Growing = (_, tokens) => _progress.ReportGrowing(tokens) };
+            _registry = new ModelRegistry(provider, _accelerator, _options.MaxSeqLen) { SettingsFor = name => _settings[name] ?? _options.SettingsFor?.Invoke(name), BeforeLoad = MeasureRoomAsync, MostBytes = () => _phone ? _options.PhoneBytes : null, AfterLoad = Loaded, GrowsWithTheChat = true, Growing = (_, tokens) => _progress.ReportGrowing(tokens) };
             var engine = new AiChatEngine(_registry) { MaxOutputTokens = _options.MaxOutputTokens, PopularExpertsFrom = _options.PopularExpertsFrom, PerfLog = line => Console.WriteLine($"[AiWorkerServer] {line}") };     // (counts and times, no text of a chat)
             // Image generation + the agentic tool loop IN THE BROWSER: SD-Turbo streams from the
             // hub onto the same WebGPU device (E2E-gated path); generate_image registers once and

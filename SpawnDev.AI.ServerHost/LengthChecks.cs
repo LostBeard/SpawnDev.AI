@@ -155,6 +155,38 @@ internal static class LengthChecks
             Check((await engine.ChatAsync(Chat(2500))).PromptTokens > 2500, "and one that fits is answered");
         }
 
+        // ── A device that holds so much and no more, known without measuring: what works is never dropped for what cannot ──
+        {
+            var provider = new Watched(ollama);
+            long most = 0; int asked = 0;
+            await using var residency = new ModelResidency(acc);
+            await using var registry = new ModelRegistry(provider, acc, First, residency) { GrowsWithTheChat = true, MostBytes = () => most, BeforeLoad = (_, _, _) => { asked++; return Task.CompletedTask; } };
+            var engine = new AiChatEngine(registry);
+            var (header, file) = (await ollama.ReadHeaderAsync(model))!.Value;
+            most = ModelSize.Certain(header, file, First, null) - 1;
+            try { await engine.ChatAsync(Chat(100)); Check(false, "a model that it cannot hold is refused"); }
+            catch (ModelNoRoomException ex) { Check(provider.Loads.Count == 0 && asked == 0, $"a model that it cannot hold is refused, and nothing was done for it: {ex.Message}"); }
+            most++;
+            await engine.ChatAsync(Chat(100));
+            most = residency.Resident.Single().Bytes + perToken * First * 3 / 8;       // (it holds less than it was expected to)
+            asked = 0;
+            try { await engine.ChatAsync(Chat(2500)); Check(false, "a chat without room is refused"); }
+            catch (AiPromptTooLongException ex) { Check(ex.Maximum < First && provider.Loads.SequenceEqual([First]) && asked == 0 && registry.IsLoaded, $"a chat without room is refused, and the model stays: {ex.Message}"); }
+            Check(await registry.LengthAsync(model) == new ChatLength(true, First, First, true), $"it says so: {await registry.LengthAsync(model)}");
+            Check((await engine.ChatAsync(Chat(100))).PromptTokens > 100 && provider.Loads.Count == 1, "and a short one is answered as before");
+        }
+        {
+            var provider = new Watched(ollama);
+            long most = long.MaxValue;
+            await using var residency = new ModelResidency(acc);
+            await using var registry = new ModelRegistry(provider, acc, First, residency) { GrowsWithTheChat = true, MostBytes = () => most };
+            var engine = new AiChatEngine(registry);
+            await engine.ChatAsync(Chat(100));
+            most = residency.Resident.Single().Bytes + perToken * First * 3 / 2;
+            try { await engine.ChatAsync(Chat(2500)); Check(false, "room for a part: refused"); } catch (AiPromptTooLongException) { }
+            Check(provider.Loads.SequenceEqual([First, First * 2]) && (await registry.LengthAsync(model)).NoRoomForMore, $"it grows as far as that goes, in one step: {string.Join(", ", provider.Loads)}");
+        }
+
         // ── It tries again when others have given memory back, or after some time ──
         foreach (bool given in new[] { true, false })
         {

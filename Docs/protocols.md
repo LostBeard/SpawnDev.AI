@@ -239,4 +239,7 @@ model's tool calls out of the generated text (ChatML `<tool_call>`, bare JSON, a
 fences are all handled), executes them server-side, and continues the conversation with the results
 (bounded by `MaxToolRounds`). See [tools.md](tools.md).
 
+Small models write calls that are not quite JSON. What is clear is mended (missing or misplaced brackets, doubled braces, line ends in a string). A call that cannot be read, also one that the length limit cut off, comes as text at the
+end of the answer. In `/api/chat` the last frame then has the same text as `unread_tool_call`, and `AiChatResult` as `UnreadToolCall`, so that an app can take it off and have the model try again.
+
 `"tool_choice": "none"` (OpenAI) and `{ "type": "none" }` (Anthropic) rule out both kinds, the client's and the server's. Any other `tool_choice` counts as `auto`: no model is forced to call.

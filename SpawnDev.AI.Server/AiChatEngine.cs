@@ -771,6 +771,7 @@ public sealed partial class AiChatEngine : IAiChatService
             Timings = timings,
             Thinking = think && reply.Reasoning.Length > 0 ? reply.Reasoning : null,
             TextWithoutToolCalls = reply.Answer,
+            UnreadToolCall = calls.Count == 0 && formed is not { Begun: true } ? replying.UnreadCall : null,
             Written = res.Text,
         };
     }

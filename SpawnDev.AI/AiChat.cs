@@ -158,6 +158,12 @@ public sealed record AiChatResult(
     /// <summary><see cref="Text"/> without the calls.</summary>
     public string TextWithoutToolCalls { get; init; } = Text;
 
+    /// <summary>
+    /// A call of an offered tool that cannot be read, as the model wrote it, else null: cut off by the length limit, or no valid JSON. Without it an app would show the call as the answer: it also stands at the end of <see cref="Text"/>, for clients
+    /// that know nothing of this, so take it off there. An app can tell the model so, as the result of a call, and let it try again.
+    /// </summary>
+    public string? UnreadToolCall { get; init; }
+
     /// <summary>What the model reasoned before it answered (<see cref="AiChatRequest.Think"/>), else null. Only <see cref="Written"/> has it, too.</summary>
     public string? Thinking { get; init; }
 

@@ -87,6 +87,40 @@ public sealed class ChatLengthTests
     }
 
     /// <summary>
+    /// The numbers of an iPhone (Worf, 2027-01-01: its page froze when a chat outgrew 4,096 tokens, and when a model of 1.7B was loaded). There it is known what a page gets, so nothing is given up for a length that has no room: the model stays
+    /// loaded, and the chat goes on without its oldest messages. A model that needs more is refused with an error that an app can show, while the one that works stays.
+    /// </summary>
+    [AiTest(Heavy = true, Timeout = 1_800_000)]
+    public async Task OnAPhoneTheModelThatWorksStays()
+    {
+        var options = new AiWorkerServerOptions { VramBudgetBytes = 980L << 20, LikeAPhone = true };
+        options.Models.Add(new(Model, "Qwen/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q8_0.gguf", 639_000_000));
+        await using var server = new AiWorkerServer(_source, _http, options);
+        var shortOne = await Send(server, "POST", "/api/chat", Chat(20));
+        if (!Said(shortOne).Contains(Secret, StringComparison.OrdinalIgnoreCase)) throw new Exception($"the short chat already fails, so the long one proves nothing: {Said(shortOne)}");
+        if (await Length(server) is not { Automatic: true, Tokens: 4096 }) throw new Exception($"it does not start with 4,096 tokens: {(await Length(server)).All}");
+        var (device, models) = server.Inside!.Value; var loaded = models.Loaded().Single(); long held = device.AllocatedDeviceBytes;
+
+        var refused = await Send(server, "POST", "/api/chat", Chat(5000, truncate: false));
+        if (refused.Status is < 400 or > 499 || !refused.Body.ToString().Contains("too long")) throw new Exception($"5,000 tokens: {refused.Status} {refused.Body}");
+        var cut = await Send(server, "POST", "/api/chat", Chat(5000));
+        var after = await Length(server);
+        if (after is not { Automatic: true, Tokens: 4096, MayGrowTo: 4096, NoRoom: true }) throw new Exception($"after a long chat: {after.All}");
+        if (cut.Body.GetProperty("prompt_eval_count").GetInt32() is var read && read > 4096) throw new Exception($"{read} tokens read");
+        if (!Said(await Send(server, "POST", "/api/chat", Chat(20))).Contains(Secret, StringComparison.OrdinalIgnoreCase)) throw new Exception("and a short chat is no longer answered");
+        Console.WriteLine($"[ChatLengthTests] like an iPhone: {held >> 20} MB held after a short chat, {device.AllocatedDeviceBytes >> 20} at the end; the long one {read} tokens; {after.All}");
+        if (models.Loaded().Single().Id != loaded.Id || device.AllocatedDeviceBytes > options.PhoneBytes) throw new Exception($"{device.AllocatedDeviceBytes >> 20} MB at the end");
+
+        options.PhoneBytes = 700L << 20;      // (its weights are 604, and the shortest chat is 235)
+        var kept = await Send(server, "POST", "/api/chat", Chat(20));
+        if (kept.Status != 200) throw new Exception($"the model that is loaded is asked about its size again: {kept.Body}");
+        await models.EvictAsync();
+        var big = await Send(server, "POST", "/api/chat", Chat(20));
+        if (big.Status != 409 || !big.Body.ToString().Contains(AiRequestException.NoRoom) || models.IsLoaded) throw new Exception($"a model that an iPhone cannot hold: {big.Status} {big.Body}");
+        Console.WriteLine($"[ChatLengthTests] refused: {big.Body}");
+    }
+
+    /// <summary>
     /// An old chat of some 10,000 tokens, as an app sends it since it no longer shortens it itself (BrainSpawn, 2026-12-29). It is read while the user types the first words: the model gets its longer length then, and the question waits for
     /// its own words only. Says, too, what it costs to make the tokens of such a chat, which the browser's interpreter does for every question.
     /// </summary>

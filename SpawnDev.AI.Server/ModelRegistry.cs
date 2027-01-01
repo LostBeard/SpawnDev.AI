@@ -277,6 +277,7 @@ public sealed partial class ModelRegistry : IAsyncDisposable
                 loads = true;
                 if (!IsHere())
                 {
+                    await CheckMostAsync(canonical, ct).ConfigureAwait(false);
                     // Of a model that is not here only the file's size is known, and a chat needs more than that.
                     var header = StartsByItself(canonical) && await _provider.InstalledAsync(canonical, ct).ConfigureAwait(false) == null ? await _provider.ReadHeaderAsync(canonical, ct).ConfigureAwait(false) : null;
                     long expected = await ExpectedBytesAsync(key, canonical, ct).ConfigureAwait(false);

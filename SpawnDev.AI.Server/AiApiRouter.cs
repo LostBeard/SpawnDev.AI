@@ -1988,6 +1988,7 @@ public sealed partial class AiApiRouter
             ["model"] = model, ["created_at"] = created, [bodyKey] = body, ["done"] = true, ["done_reason"] = doneReason,
             ["prompt_eval_count"] = r.PromptTokens, ["eval_count"] = r.GeneratedTokens,
         };
+        if (r.UnreadToolCall != null) f["unread_tool_call"] = r.UnreadToolCall;     // not Ollama's: other clients skip it
         static long Ns(double ms) => (long)Math.Round(ms * 1_000_000);
         if (r.Timings is { } tm)
         {

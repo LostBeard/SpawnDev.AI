@@ -7,6 +7,11 @@ Notable changes per release. Stable from 1.1.0.
 - **Fixed: in Safari a model of 1.7B never finished loading, nor did the second load of a smaller one (a chat that outgrew 4,096 tokens, another model and back).** Safari gives a page that was reached from another site a
   shared worker in a process of its own, and ends that without a word at about 1.5 GB of graphics memory; the page waited for ever. In Safari each page now gets a worker of its own, which may hold several times that. Two tabs then load a model
   twice; `AiWorkerClient.SharedWorkerInSafari` asks for the shared one. Found by Worf (BrainSpawn). Measured with `tools/browser-probes/worker_memory.js`.
+- **Fixed: on iPhones the page froze when a chat outgrew 4,096 tokens, and when a model of 1.7B was loaded.** What an iPhone cannot hold is no longer tried: such a model is refused with an error (`model_room`), and a chat stays at the length
+  that has room, without loading its model again (`LongPrompt` says what happens to older messages). `AiWorkerServerOptions.PhoneBytes`, 1,152 MB. With SpawnDev.ILGPU 5.4.104 the memory of a model that goes is free before the next one comes;
+  Safari kept it, so that a phone held both. Found by Worf (BrainSpawn).
+- **A tool call that cannot be read is told as such:** `AiChatResult.UnreadToolCall`, and `unread_tool_call` in the last frame of `/api/chat`. It was only text at the end of the answer. Calls whose brackets close in the wrong order are
+  mended now (SpawnDev.ILGPU.ML 5.8.90). Asked for by Worf (BrainSpawn).
 - **Fixed: a page waited for ever when the browser had ended its worker.** What was asked of it now ends with an error (`worker-gone`, `AiWorkerGoneException`), `AiWorkerClient.OnWorkerGone` tells the app, and the next request starts a new
   worker. Gated by `EndedWorkerTests`.
 - **A page goes on after Safari 26 took its graphics device for good, without being loaded again:** its own worker is replaced in the same way (`worker-gone`). `DeviceGone` is for shared workers only now. Calls that are no requests (`DrawAsync`,

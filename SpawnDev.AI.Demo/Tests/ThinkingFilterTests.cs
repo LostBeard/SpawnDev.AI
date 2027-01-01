@@ -151,6 +151,17 @@ public sealed class ThinkingFilterTests
         foreach (var c in "I should show it.</think>Like this:\n```\na\n```\nDone.") await taken.PushAsync(c.ToString());
         var whole = (await taken.FinishAsync()).Answer;
         if (whole != "Like this:\n```\na\n```\nDone." || !late.EndsWith(whole)) throw new Exception($"after a reasoning without a beginning: streamed \"{late}\", said \"{whole}\"");
+        // A call that nobody can read is text at the end of the answer, and told as what it is when tools were offered. One with its brackets in the wrong order can be read.
+        foreach (var (written, offered, calls, unread) in new[]
+        {
+            ("<tool_call>{\"name\": \"weather\", \"arguments\": {\"city\": \"Par", true, 0, true), ("<tool_call>{\"name\": \"weather\", \"arguments\": {\"city\": \"Par", false, 0, false),
+            ("<tool_call>{\"name\": \"weather\", \"arguments\": {\"city\": [\"Paris\"}]}</tool_call>", true, 1, false), ("It rains.", true, 0, false),
+        })
+        {
+            var said = ""; var streamer = new ReplyStreamer(new ChatReplyReader(offered ? weather : null), d => { said += d; return Task.CompletedTask; }, tools: offered);
+            await streamer.PushAsync(written); var reply = await streamer.FinishAsync();
+            if (reply.Calls.Count != calls || (streamer.UnreadCall != null) != unread || unread && (!reply.Answer.EndsWith(streamer.UnreadCall!) || said != reply.Answer)) throw new Exception($"\"{written}\", tools {offered}: {reply.Calls.Count} calls, unread \"{streamer.UnreadCall}\", said \"{said}\"");
+        }
         foreach (var (text, tools, answer, calls) in cases)
         {
             for (int cut = 0; cut <= text.Length; cut++) await Assert([text[..cut], text[cut..]], $"split at {cut}");
