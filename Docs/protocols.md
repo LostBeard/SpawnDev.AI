@@ -101,7 +101,7 @@ For models that see ([engines.md](engines.md#pictures-in-a-chat)); `/api/show` n
 
 ## Embeddings
 
-`AiApiRouter.Embeddings` turns the routes on. `AiEmbeddingEngine.AllMiniLm` is `all-minilm`, the name Ollama has for all-MiniLM-L6-v2: 384 numbers of length 1, 90 MB, English. It goes
+`AiApiRouter.Embeddings` turns the routes on. `AiEmbeddingEngine.AllMiniLm` is `all-minilm`, the name Ollama has for all-MiniLM-L6-v2: 384 numbers of length 1, 46 MB (the same file as Ollama's), English. It goes
 into the `HubModelProvider`'s list like any model, so it is listed, pulled and deleted like one; `/api/show` names the capability `embedding`. It shares the device's memory with the
 chat models, and gives way when it is idle.
 
@@ -154,7 +154,7 @@ GET `/ai/models/settings?name=...` tells about it, also before the model is load
 | `length.tokens` | The length it has, or would be loaded with. |
 | `length.mayGrowTo` | The longest it can get. A client that shortens chats itself does so above this only. `null`: not known before the model is here. |
 | `length.noRoomForMore` | `mayGrowTo` comes from the device, not from the model. |
-| `budget.bytes`, `budget.measured` | What all models may hold on the device together, and whether that was measured or is still the value the server began with. |
+| `budget.bytes`, `budget.measured`, `budget.allocated` | What all models may hold on the device together, whether that was measured or is still the value the server began with, and what is allocated there now. |
 
 While the model is loaded again, GET `/ai/progress` has the new length in `forTokens`.
 

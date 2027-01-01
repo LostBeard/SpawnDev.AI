@@ -238,7 +238,7 @@ public sealed partial class AiApiRouter
             settings = new { contextLength = own.ContextLength, kvPrecision = own.KvPrecision?.ToString(), expertCacheBytes = own.ExpertCacheBytes, drafts = own.Drafts, pictures = own.Pictures },
             // how long a chat can get: a client that shortens chats itself does so above mayGrowTo only (null: not known before the model is here)
             length = new { automatic = length.Automatic, tokens = length.Tokens, mayGrowTo = length.MayGrowTo, noRoomForMore = length.NoRoomForMore },
-            budget = budget is long bytes ? new { bytes, measured } : null,
+            budget = budget is long bytes ? new { bytes, measured, allocated = _engine.Registry.AllocatedDeviceBytes } : null,
             running = run == null ? null : new
             {
                 engine = run.Engine.ToString(), contextLength = run.ContextLength, kvPrecision = run.KvPrecision?.ToString(), drafts = run.Drafts,

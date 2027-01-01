@@ -7,7 +7,7 @@ using SpawnDev.ILGPU.ML;
 using SpawnDev.ILGPU.ML.Hub;
 
 /// <summary>
-/// `embedding-test [cpu|cuda|opencl]` - texts as numbers over HTTP, by Ollama's and OpenAI's routes. Real: Kestrel, all-MiniLM-L6-v2 (90 MB, pulled through the server) and the 1 MB
+/// `embedding-test [cpu|cuda|opencl]` - texts as numbers over HTTP, by Ollama's and OpenAI's routes. Real: Kestrel, all-MiniLM-L6-v2 (46 MB, pulled through the server) and the 1 MB
 /// toy, which cannot do it and answers a chat meanwhile. The three similarities are those Hugging Face shows for this model.
 /// </summary>
 internal static class EmbeddingChecks
@@ -117,7 +117,7 @@ internal static class EmbeddingChecks
         Check((await chat).Said.GetProperty("response").GetString() is { Length: > 100 } story && story == alone.Said.GetProperty("response").GetString(), "and the chat says what it says alone");
 
         var ps = (await Ask("/api/ps", null, "GET")).Said.GetProperty("models").EnumerateArray().ToDictionary(m => m.GetProperty("name").GetString()!, m => m.GetProperty("size").GetInt64());
-        Check(ps.ContainsKey(Toy) && ps.GetValueOrDefault(Mini) > 50_000_000, $"/api/ps: {string.Join(", ", ps.Select(p => $"{p.Key} {p.Value / 1e6:F0} MB"))}");
+        Check(ps.ContainsKey(Toy) && ps.GetValueOrDefault(Mini) is > 40_000_000 and < 69_000_000, $"/api/ps: {string.Join(", ", ps.Select(p => $"{p.Key} {p.Value / 1e6:F0} MB"))}");
         await Ask("/api/embed", new { model = Mini, input = "Hello", keep_alive = 0 });
         Check(!(await Ask("/api/ps", null, "GET")).Raw.Contains(Mini), "keep_alive 0 lets go of it");
         var gone = await Ask("/api/delete", new { model = Mini }, "DELETE");

@@ -91,7 +91,7 @@ public sealed record HubModelOption(string Name, string Repo, string File, long 
     /// <summary>The size of <see cref="DraftFile"/>.</summary>
     public long DraftBytes { get; init; }
 
-    internal IEnumerable<(string Repo, string File)> Others => (Embedding is { } made ? MoreFiles.Append(made.TokenizerFile) : MoreFiles).Concat(Parts.Where(p => p != File)).Select(file => (Repo, file)).Concat(FilesElsewhere);
+    internal IEnumerable<(string Repo, string File)> Others => (Embedding?.TokenizerFile is { } words ? MoreFiles.Append(words) : MoreFiles).Concat(Parts.Where(p => p != File)).Select(file => (Repo, file)).Concat(FilesElsewhere);
 
     /// <summary>True when this model comes from the ollama registry rather than Hugging Face.</summary>
     public bool IsOllama => !string.IsNullOrEmpty(OllamaModel);

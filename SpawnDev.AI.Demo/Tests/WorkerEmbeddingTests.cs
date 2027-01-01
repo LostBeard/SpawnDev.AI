@@ -5,7 +5,7 @@ using SpawnDev.ILGPU.ML.Hub;
 
 namespace SpawnDev.AI.Demo.Tests;
 
-/// <summary>Embeddings in the worker: the right numbers on a real browser's device, beside a chat model that stays loaded whatever happens. all-MiniLM-L6-v2 (90 MB) and Qwen3 0.6B.</summary>
+/// <summary>Embeddings in the worker: the right numbers on a real browser's device, beside a chat model that stays loaded whatever happens. all-MiniLM-L6-v2 (46 MB) and Qwen3 0.6B.</summary>
 public sealed class WorkerEmbeddingTests
 {
     private const string Model = "qwen3:0.6b-q8_0", Mini = "all-minilm";
@@ -82,7 +82,7 @@ public sealed class WorkerEmbeddingTests
         long both = device.AllocatedDeviceBytes;
         if ((await AskAsync(server, "DELETE", "/api/delete", new { model = Mini })).Status != 200) throw new Exception("the delete failed");
         device.ReclaimDeviceMemory(long.MaxValue);
-        if (device.AllocatedDeviceBytes > both - 80_000_000) throw new Exception($"deleted, but still on the device: {both >> 20} MB before, {device.AllocatedDeviceBytes >> 20} MB after");
+        if (device.AllocatedDeviceBytes > both - 40_000_000) throw new Exception($"deleted, but still on the device: {both >> 20} MB before, {device.AllocatedDeviceBytes >> 20} MB after");
         Console.WriteLine($"[WorkerEmbeddingTests] the chat model {chat >> 20} MB, both {both >> 20} MB, budget {budget >> 20} MB");
     }
 

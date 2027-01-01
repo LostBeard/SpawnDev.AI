@@ -4,9 +4,14 @@ Notable changes per release. Stable from 1.1.0.
 
 ## 1.8.2 (unreleased)
 
-- **Embeddings in the browser:** `AiWorkerClient.EmbedAsync` turns texts into numbers that are close together when the texts mean something similar, with all-MiniLM-L6-v2 (90 MB) in the page's worker. The chat model stays loaded
+- **Embeddings in the browser:** `AiWorkerClient.EmbedAsync` turns texts into numbers that are close together when the texts mean something similar, with all-MiniLM-L6-v2 (46 MB) in the page's worker. The chat model stays loaded
   beside it, always: where the room is short, the embeddings are refused (`model_room`). Nothing is downloaded without a pull. [Embeddings](Docs/protocols.md#embeddings). `AiApiRouter.InstalledEmbeddingsOnly` and
   `AiEmbeddingEngine.MayDrop` give other hosts the same; `AiModelChoice.CanChat` tells such a model from one to chat with. Gated by `WorkerEmbeddingTests`.
+- **`all-minilm` is the very file that Ollama has (GGUF, 16 bits, 46 MB) instead of an ONNX file of 90 MB:** half the download and the memory, so that it finds room on a phone. It has to be pulled once more; the old file (`onnx/model.onnx` of
+  `Xenova/all-MiniLM-L6-v2`) can be deleted. A `HubEmbedding` without a `TokenizerFile` is a GGUF file: every model for embeddings that SpawnDev.ILGPU.ML's `GgufEmbedder` reads can be added like this one.
+- **A chat model holds less memory (SpawnDev.ILGPU.ML 5.8.90):** the working memory of earlier, shorter prompts goes when a longer one comes. Qwen3 0.6B held about 320 MB of it on an iPhone after a few questions.
+- **On an iPhone the model for embeddings finds room beside the chat model.** The budget there is what is safe on every iPhone (980 MB), and a chat model with its memory can already hold more; the small model may go past it, up to the 1,152 MB that every iPhone held that was measured.
+  `/ai/models/settings` says what is allocated now (`budget.allocated`).
 - **Fixed: a deleted model for embeddings stayed in the device's memory** until something else needed the room.
 - SpawnDev.AI.Hive: on SpawnDev.Hive 0.3.20, SpawnDev.Swarm 0.3.28 and SpawnDev.RTC 2.5.31. In Safari and on iPhones, connections made at the same moment hold, and a peer that left goes from the list.
 

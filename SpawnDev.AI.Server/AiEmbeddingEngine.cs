@@ -9,11 +9,11 @@ using SpawnDev.ILGPU.ML.Preprocessing;
 
 namespace SpawnDev.AI.Server;
 
-/// <summary>What makes a <see cref="HubModelOption"/> a model for embeddings instead of one for chat: a sentence encoder of the BERT kind as an ONNX file.</summary>
-/// <param name="TokenizerFile">The <c>tokenizer.json</c> in the same repository.</param>
+/// <summary>What makes a <see cref="HubModelOption"/> a model for embeddings instead of one for chat: a GGUF file of a kind that <see cref="GgufEmbedder"/> reads, or a sentence encoder of the BERT kind as an ONNX file.</summary>
+/// <param name="TokenizerFile">For an ONNX file: the <c>tokenizer.json</c> in the same repository. Null: a GGUF file, its words are in it.</param>
 /// <param name="Dimension">How many numbers an embedding has.</param>
 /// <param name="MaxTokens">The longest text it reads, the two marks around it included.</param>
-public sealed record HubEmbedding(string TokenizerFile, int Dimension, int MaxTokens);
+public sealed record HubEmbedding(string? TokenizerFile, int Dimension, int MaxTokens);
 
 /// <summary>Embeddings of several texts, each of unit length.</summary>
 /// <param name="Vectors">One per text, in the order of the texts.</param>
@@ -34,10 +34,10 @@ public sealed class AiEmbeddingEngine
     private readonly ModelResidency _residency;
     private readonly IReadOnlyList<HubModelOption> _models;
 
-    /// <summary><c>all-minilm</c>, as Ollama calls it: all-MiniLM-L6-v2, 384 numbers, Apache 2.0. Small enough for every device.</summary>
-    public static HubModelOption AllMiniLm { get; } = new("all-minilm", ModelHub.KnownModels.AllMiniLmL6V2, "onnx/model.onnx", 91_099_267, "Finds texts with a similar meaning, in English.")
+    /// <summary><c>all-minilm</c>, as Ollama calls it: all-MiniLM-L6-v2, 384 numbers, Apache 2.0. Ollama's own file, in 16 bits (the same bytes, 797b70c4edf8): half the memory of the ONNX file, for which an iPhone has no room beside a chat model (Worf, 2027-01-01).</summary>
+    public static HubModelOption AllMiniLm { get; } = new("all-minilm", "leliuga/all-MiniLM-L6-v2-GGUF", "all-MiniLM-L6-v2.F16.gguf", 45_949_216, "Finds texts with a similar meaning, in English.")
     {
-        Embedding = new("tokenizer.json", 384, 256),
+        Embedding = new(null, 384, 256),
     };
 
     /// <param name="source">Where the models come from.</param>
@@ -63,6 +63,9 @@ public sealed class AiEmbeddingEngine
     /// </summary>
     public Func<string, bool>? MayDrop { get; set; }
 
+    /// <summary>Told how many bytes a model will take, before it is loaded.</summary>
+    internal Action<long>? BeforeLoad { get; set; }
+
     /// <summary>What the largest model of this engine holds on the device while it works, as a guess before it was there: its file, and half of that for what it computes.</summary>
     internal long MostBytes => _models.Count == 0 ? 0 : _models.Max(m => m.ApproxSizeBytes) * 3 / 2;
 
@@ -86,15 +89,16 @@ public sealed class AiEmbeddingEngine
         var how = model.Embedding ?? throw new ArgumentException($"{model.Name} makes no embeddings", nameof(model));
         var clock = Stopwatch.StartNew();
         var loading = TimeSpan.Zero;
-        async Task<Encoder> Load()
+        async Task<IEncoder> Load()
         {
-            var loaded = await Encoder.LoadAsync(_source, _accelerator, model, how, ct).ConfigureAwait(false);
+            IEncoder loaded = how.TokenizerFile == null ? await GgufEncoder.LoadAsync(_source, _accelerator, model, how, ct).ConfigureAwait(false) : await OnnxEncoder.LoadAsync(_source, _accelerator, model, how.TokenizerFile, how, ct).ConfigureAwait(false);
             loading = clock.Elapsed;
             return loaded;
         }
-        ModelLease<Encoder> held;
+        ModelLease<IEncoder> held;
         try
         {
+            if (!_residency.Resident.Any(r => r.Key == Key(model))) BeforeLoad?.Invoke(model.ApproxSizeBytes * 9 / 8);      // (all-minilm: 50 MB of its file's 46)
             held = await (MayDrop is { } mayDrop ? _residency.AcquireAsync(Key(model), Load, model.ApproxSizeBytes, Key(model), mayDrop) : _residency.AcquireAsync(Key(model), Load, model.ApproxSizeBytes, Key(model))).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is ModelRoomException || ModelNoRoomException.Is(ex)) { throw new ModelNoRoomException(model.Name, ex); }
@@ -104,7 +108,38 @@ public sealed class AiEmbeddingEngine
     }
 
     /// <summary>One model on the device.</summary>
-    private sealed class Encoder(InferenceSession session, LoadedTokenizer tokenizer, Accelerator accelerator, HubEmbedding how) : IDisposable, IDeviceSized
+    private interface IEncoder : IDisposable, IDeviceSized
+    {
+        Task<(List<float[]> Vectors, int Tokens)> EmbedAsync(IReadOnlyList<string> texts, bool truncate, CancellationToken ct);
+    }
+
+    private sealed class GgufEncoder(GgufEmbedder embedder) : IEncoder
+    {
+        public long DeviceBytes => embedder.Session.DeviceBytes;
+
+        public static async Task<GgufEncoder> LoadAsync(IModelSource source, Accelerator accelerator, HubModelOption model, HubEmbedding how, CancellationToken ct)
+        {
+            await using var file = await source.OpenAsync(model.Repo, model.File, ct).ConfigureAwait(false);
+            var embedder = await GgufEmbedder.CreateAsync(accelerator, file, maxTokens: how.MaxTokens, ct: ct).ConfigureAwait(false);
+            if (embedder.Width == how.Dimension && !embedder.Ranks) return new(embedder);
+            var (width, ranks) = (embedder.Width, embedder.Ranks);
+            embedder.Dispose();
+            throw new InvalidDataException($"{model.Name}: the file makes {(ranks ? "scores" : $"{width} numbers")}, not {how.Dimension} numbers");
+        }
+
+        public async Task<(List<float[]> Vectors, int Tokens)> EmbedAsync(IReadOnlyList<string> texts, bool truncate, CancellationToken ct)
+        {
+            int[] lengths = [.. texts.Select(t => embedder.Tokenizer.Encode(t).Length)];
+            if (!truncate && lengths.FirstOrDefault(l => l > embedder.MaxTokens) is > 0 and var tooLong) throw new AiPromptTooLongException(tooLong, embedder.MaxTokens);
+            var vectors = new List<float[]>(texts.Count);
+            foreach (var some in texts.Chunk(AtOnce)) vectors.AddRange(await embedder.EmbedAsync(some, ct).ConfigureAwait(false));
+            return (vectors, lengths.Sum(l => Math.Min(l, embedder.MaxTokens)));
+        }
+
+        public void Dispose() => embedder.Dispose();
+    }
+
+    private sealed class OnnxEncoder(InferenceSession session, LoadedTokenizer tokenizer, Accelerator accelerator, HubEmbedding how) : IEncoder
     {
         private readonly FeatureExtractionPipeline _pipeline = new(session, accelerator, how.MaxTokens, how.Dimension);
         private readonly SemaphoreSlim _one = new(1, 1); // the pipeline keeps its buffers between runs
@@ -112,10 +147,10 @@ public sealed class AiEmbeddingEngine
 
         public long DeviceBytes => session.DeviceBytes;
 
-        public static async Task<Encoder> LoadAsync(IModelSource source, Accelerator accelerator, HubModelOption model, HubEmbedding how, CancellationToken ct)
+        public static async Task<OnnxEncoder> LoadAsync(IModelSource source, Accelerator accelerator, HubModelOption model, string tokenizerFile, HubEmbedding how, CancellationToken ct)
         {
             LoadedTokenizer tokenizer;
-            await using (var file = await source.OpenAsync(model.Repo, how.TokenizerFile, ct).ConfigureAwait(false))
+            await using (var file = await source.OpenAsync(model.Repo, tokenizerFile, ct).ConfigureAwait(false))
             using (var reader = new StreamReader(file))
                 tokenizer = TokenizerLoader.FromTokenizerJson(await reader.ReadToEndAsync(ct).ConfigureAwait(false));
             await using var weights = await source.OpenAsync(model.Repo, model.File, ct).ConfigureAwait(false);

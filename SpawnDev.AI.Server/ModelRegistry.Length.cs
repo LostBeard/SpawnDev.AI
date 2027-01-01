@@ -68,6 +68,9 @@ public sealed partial class ModelRegistry
     private bool StillFull(string canonical, Grown? grown) =>
         grown?.Full is var (at, others, missing) && System.Diagnostics.Stopwatch.GetElapsedTime(at) < TryLongerAgainAfter && OthersHold(canonical) > others - missing;
 
+    /// <summary>Everything this application holds on the device now.</summary>
+    internal long AllocatedDeviceBytes => _accelerator.AllocatedDeviceBytes;
+
     // Idle scratch is not counted, it goes when room is needed.
     private long OthersHold(string canonical) =>
         _accelerator.AllocatedDeviceBytes - _residency.CanFit(0).ReclaimableBytes - _residency.Resident.Where(r => r.Key == KeyPrefix + canonical).Sum(r => r.Bytes);

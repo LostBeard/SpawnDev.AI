@@ -243,6 +243,13 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     private readonly SemaphoreSlim _measuring = new(1, 1);
     private bool _measured;      // the budget is no longer the one it began with
     private bool _full;          // and it is all that the device has
+    private bool _phone;         // an iPhone: the budget is what is safe on every one of them, nothing measured
+
+    /// <summary>
+    /// What may be on an iPhone when a small model comes beside the one that chats: the least that any iPhone held in Lore's measurement (SpawnDev.ILGPU.ML's WebKitDevices, memory written with noise; the page was gone 128 MB later). The budget is 15%
+    /// below that, to plan with, and Qwen3 0.6B with a chat of 4,096 tokens already holds more (1,091 MB, clean on an iPhone 17).
+    /// </summary>
+    internal const long PhoneMost = 1152L << 20;
 
     /// <summary>What all models may hold on the GPU together now, in bytes: <see cref="AiWorkerServerOptions.VramBudgetBytes"/> at first, and what was measured after a model needed more. Null before the server has started.</summary>
     public long? VramBudget => _residency?.BudgetBytes;
@@ -284,6 +291,17 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
         }
     }
 
+    // The embeddings' model is small, and a chat asks for it again and again: on an iPhone it may go past the budget that was only assumed.
+    private void RoomBeside(long bytes)
+    {
+        if (!_phone || _residency is not { BudgetBytes: long budget } residency || _accelerator is not { } device) return;
+        long all = device.AllocatedDeviceBytes + bytes;
+        if (all + residency.ReserveBytes <= budget || all > PhoneMost) return;
+        all += residency.ReserveBytes;
+        residency.BudgetBytes = all;
+        Console.WriteLine($"[AiWorkerServer] the budget is {all >> 20} MB now instead of {budget >> 20}, for {bytes >> 20} MB beside the chat model");
+    }
+
     private static void LogLoaded(string model, ModelRunInfo run, long bytes) => Console.WriteLine($"[AiWorkerServer] {model} is loaded: {bytes >> 20} MB on the device, engine {run.Engine}, context {run.ContextLength}"
         + (run.ExpertMemoryBytes is long pool ? $", {pool >> 20} MB of it for experts (the others are read from {(run.ExpertsStayInFile ? "the file" : "the computer's memory")})" : ""));
 
@@ -292,6 +310,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     {
         if (!OperatingSystem.IsBrowser() || SpawnDev.SpawnJS.SpawnJSRuntime.Instance.Get<string?>("navigator.userAgent") is not string agent
             || !agent.Contains("AppleWebKit/") || agent.Contains("Chrome/") || agent.Contains("Chromium/")) return _options.VramBudgetBytes;
+        _phone = agent.Contains("(iPhone");
         await SpawnDev.ILGPU.ML.DeviceRoom.LimitAsync(accelerator, _options.VramBudgetBytes).ConfigureAwait(false);     // (nothing is allocated there)
         return Math.Min(_options.VramBudgetBytes, accelerator.DeviceMemoryBudgetBytes ?? long.MaxValue);
     }
@@ -955,7 +974,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             _voice.EvictOtherKind = () => _residency.EnsureRoomForAsync("voice");
 
             // Embeddings are help for another model, often for every question of a chat. So theirs comes only where it has room beside what a conversation uses: loading those again would cost far more than the help is worth.
-            _embeddings = new AiEmbeddingEngine(_source, _accelerator, _residency, provider.Models) { MayDrop = key => key is not ("chat" or "speech" or "voice") };
+            _embeddings = new AiEmbeddingEngine(_source, _accelerator, _residency, provider.Models) { MayDrop = key => key is not ("chat" or "speech" or "voice"), BeforeLoad = RoomBeside };
 
             // ⚠️ These were declared and never subscribed, so a cold model load was SILENT. ZipVoice pulls
             // two int8 graphs, a token table and a 54 MB vocoder out of a remote archive; with nothing
