@@ -28,10 +28,18 @@ public sealed class AiWorkerClient : IAiFrameChannel
     {
         _workers = workers;
         workers.OnInstanceLost += gone => { if (_worker is { } worker && worker.RemoteInfo?.InstanceId == gone.Info.InstanceId) Ended(worker, "the browser ended it"); };
+        if (SpawnDev.SpawnJS.SpawnJSRuntime.Instance.WindowThis is { } window) window.OnPageHide += PageHides;
+    }
+
+    // A page that was left by a link can stay in the browser's back/forward cache, its worker with model and heap too, beside the page that came after it. On an iPhone both share one limit: 16 of 19 loads of a model of 1.1 GB froze the new page, and none of 16
+    // behind a real reload (Worf, 2027-01-01). Whoever comes back finds the page as it was; the next request starts a worker.
+    private void PageHides(SpawnDev.SpawnJS.JSObjects.PageTransitionEvent e)
+    {
+        if (e.Persisted && _own && _worker is { } worker) Ended(worker, "the page was left, and the browser keeps it");
     }
 
     /// <summary>
-    /// The browser ended the worker, as it does with one that needs too much memory, or took its graphics device and gives no new one, and the worker belonged to this page alone. What was asked of it has failed (<see cref="AiWireFrame.WorkerGone"/>, <see cref="AiWorkerGoneException"/>); the next request starts a new one,
+    /// The browser ended the worker, as it does with one that needs too much memory, or took its graphics device and gives no new one, and the worker belonged to this page alone. Or the user left the page, and the browser keeps it for a return: its own worker is ended then, so that the next page has the memory. What was asked of it has failed (<see cref="AiWireFrame.WorkerGone"/>, <see cref="AiWorkerGoneException"/>); the next request starts a new one,
     /// which loads the model again.
     /// </summary>
     public event Action? OnWorkerGone;

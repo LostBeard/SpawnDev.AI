@@ -61,6 +61,23 @@ public sealed class EndedWorkerTests(WebWorkerService workers)
         }
     }
 
+    /// <summary>A page that the browser keeps for a return gives its own worker up, and after the return the next question is answered by a new one. A page that is not kept changes nothing (it is over), nor does a worker that all tabs share.</summary>
+    [AiTest(Heavy = true, Timeout = 600_000)]
+    public async Task APageThatIsKeptGivesItsWorkerUp()
+    {
+        static void Leave(bool kept) => SpawnJSRuntime.Instance.CallVoid("eval", $"dispatchEvent(new PageTransitionEvent('pagehide', {{ persisted: {(kept ? "true" : "false")} }})); 0");
+        using var client = new Own(workers); int gone = 0; client.It.OnWorkerGone += () => gone++;
+        const string Body = """{"model":"smollm2:360m-instruct-q8_0","stream":false,"options":{"num_predict":20,"temperature":0},"messages":[{"role":"user","content":"Once upon a time"}]}""";
+        string first = await client.It.RequestJsonAsync("POST", "/api/chat", Body); var worker = client.It.Worker; if (!first.Contains("\"content\"")) throw new Exception("no answer: " + first);
+        Leave(false); if (gone != 0 || !ReferenceEquals(worker, client.It.Worker)) throw new Exception("the worker of a page that is not kept was ended");
+        Leave(true); if (gone != 1 || client.It.Worker != null || client.It.Ready) throw new Exception($"the page is kept: told {gone} times, worker {(client.It.Worker == null ? "gone" : "there")}, ready: {client.It.Ready}");
+        string next = await client.It.RequestJsonAsync("POST", "/api/chat", Body); if (!next.Contains("\"content\"") || !client.It.Ready || ReferenceEquals(worker, client.It.Worker)) throw new Exception("no answer from a new worker: " + next);
+        var shared = new AiWorkerClient(workers) { SharedWorkerName = "kept-page-test", PreferSharedWorker = true, SharedWorkerInSafari = true }; if (!shared.UsesSharedWorker) return;
+        int lost = 0; shared.OnWorkerGone += () => lost++; await shared.InitAsync(); Leave(true); bool there = shared.Worker != null && lost == 0;
+        using var last = await workers.GetSharedWebWorker(shared.SharedWorkerName); _ = last?.Run(() => End()); await Task.Delay(500);
+        if (!there) throw new Exception("a worker that other tabs use was given up");
+    }
+
     private sealed class Own(WebWorkerService workers) : IDisposable
     {
         public AiWorkerClient It { get; } = new(workers) { PreferSharedWorker = false };

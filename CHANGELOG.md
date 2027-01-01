@@ -20,6 +20,8 @@ Notable changes per release. Stable from 1.1.0.
   mended now (SpawnDev.ILGPU.ML 5.8.90). Asked for by Worf (BrainSpawn).
 - **Fixed: a page waited for ever when the browser had ended its worker.** What was asked of it now ends with an error (`worker-gone`, `AiWorkerGoneException`), `AiWorkerClient.OnWorkerGone` tells the app, and the next request starts a new
   worker. Gated by `EndedWorkerTests`.
+- **Fixed: a page on an iPhone froze at its first question when it was opened from another page with a model.** Safari keeps a page that was left for a quick return, with its worker and the model in it, and both pages share one limit. `AiWorkerClient` now ends
+  the page's own worker when it is kept (`OnWorkerGone` tells the app); after a return the next request starts a new one. Shared workers stay. Found by Worf (BrainSpawn). Gated by `EndedWorkerTests.APageThatIsKeptGivesItsWorkerUp`.
 - **A page goes on after Safari 26 took its graphics device for good, without being loaded again:** its own worker is replaced in the same way (`worker-gone`). `DeviceGone` is for shared workers only now. Calls that are no requests (`DrawAsync`,
   `TranscribeAsync` and others) report a lost device as `AiWorkerGoneException` or `AiDeviceGoneException`, no longer as a plain `Exception`. Gated by `EndedWorkerTests.AWorkerWithoutADeviceIsReplaced`.
 - **Speech to text says when each sentence was said,** for subtitles: `"times": true` in `/api/transcribe`, `AiTranscribeOptions.Times` in C# and in the page. A call can also name the model, `whisper-tiny` or `parakeet-tdt-0.6b-v3`.

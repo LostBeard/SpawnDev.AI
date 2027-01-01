@@ -181,5 +181,5 @@ public abstract class AiWireFrameTransport : IAiServerTransport
 /// <summary>The browser took the graphics device away and gives this worker no new one. Only a new worker helps (<see cref="AiWorkerClient.DeviceGone"/>). Its error frame is named <see cref="AiWireFrame.DeviceGone"/>.</summary>
 public sealed class AiDeviceGoneException(string message) : IOException(message);
 
-/// <summary>The browser ended the page's AI worker in the middle of a request, as it does with one that needs too much memory (<see cref="AiWorkerClient.OnWorkerGone"/>). The next request starts a new one.</summary>
-public sealed class AiWorkerGoneException() : IOException("The browser ended the worker that runs the model, most likely because it needed too much memory. Ask again: a new one is started, and the model is loaded again. If it happens again, choose a smaller model or a shorter length.");
+/// <summary>The browser ended the page's AI worker in the middle of a request, as it does with one that needs too much memory, or the page was left and is kept for a return (<see cref="AiWorkerClient.OnWorkerGone"/>). The next request starts a new one.</summary>
+public sealed class AiWorkerGoneException() : IOException("The worker that runs the model has ended: the page was left and came back, or the browser ended it, most likely because it needed too much memory. Ask again: a new one is started, and the model is loaded again. If it happens again, choose a smaller model or a shorter length.");
