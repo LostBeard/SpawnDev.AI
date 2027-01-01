@@ -18,8 +18,10 @@ public sealed record AiWireFrame
     [JsonPropertyName("k")] public string? Kind { get; init; }
     /// <summary>The <see cref="Name"/> of an "error" frame when the browser took the graphics device away and gives the worker no new one: only a new worker helps.</summary>
     public const string DeviceGone = "device-gone";
+    /// <summary>The <see cref="Name"/> of an "error" frame when the browser ended the worker in the middle of a request (too much memory). The next request starts a new one.</summary>
+    public const string WorkerGone = "worker-gone";
 
-    /// <summary>SSE event name for "event" frames (null = plain data / NDJSON line). "error" frames: <see cref="DeviceGone"/>, or null.</summary>
+    /// <summary>SSE event name for "event" frames (null = plain data / NDJSON line). "error" frames: <see cref="DeviceGone"/>, <see cref="WorkerGone"/>, or null.</summary>
     [JsonPropertyName("n")] public string? Name { get; init; }
     /// <summary>Payload: response JSON, text, event JSON, or raw frame text.</summary>
     [JsonPropertyName("d")] public string? Data { get; init; }

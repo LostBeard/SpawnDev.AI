@@ -125,6 +125,27 @@ public sealed class AiSpeechTests
                 $"expected ~'{KnownTranscript}' got '{text}'");
     }
 
+    /// <summary>The worker says when each sentence was said, for subtitles: the clip, two seconds of nothing, the clip again. And a model that there is not is named in the error.</summary>
+    [AiTest(Heavy = true, Timeout = 900_000)]
+    public async Task TheTimesOfTheSentences()
+    {
+        await _client.InitAsync();
+        var (clip, rate) = await LoadFixtureAsync(); double length = clip.Length / (double)rate, second = length + 2;
+        float[] both = [.. clip, .. new float[2 * rate], .. clip];
+        if ((await _client.TranscribeAsync(both, rate, new AiTranscribeOptions())).Sentences.Count != 0) throw new Exception("times that nobody asked for");
+        var heard = await _client.TranscribeAsync(both, rate, new AiTranscribeOptions { Times = true, Model = "whisper-tiny" });
+        string said = string.Join("; ", heard.Sentences.Select(s => FormattableString.Invariant($"{s.Start:F2} to {s.End:F2} s '{s.Text}'"))); Console.WriteLine($"[AiSpeechTests] times: {said}");
+        if (heard.Sentences.Count != 2) throw new Exception($"{heard.Sentences.Count} sentences instead of 2: {said}");
+        for (int i = 0; i < 2; i++)
+        {
+            var s = heard.Sentences[i]; double from = i * second, to = from + length;
+            if (!s.Text.Contains("recordings are in the public domain", StringComparison.OrdinalIgnoreCase) || s.Start < from - 0.1 || s.Start > from + 0.6 || s.End < to - 0.9 || s.End > to + 0.2) throw new Exception($"sentence {i + 1}, said between {from:F2} and {to:F2} s: {said}");
+        }
+        try { await _client.TranscribeAsync(both, rate, new AiTranscribeOptions { Model = "no-such-model" }); }
+        catch (Exception ex) when (ex.Message.Contains("no-such-model") && ex.Message.Contains("whisper-tiny")) { return; }
+        throw new Exception("a model that does not exist was accepted");
+    }
+
     /// <summary>
     /// Transcribing TWICE gives the same transcript - the speech path is deterministic and its cache is
     /// reusable.

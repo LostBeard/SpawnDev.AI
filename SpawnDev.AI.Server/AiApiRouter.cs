@@ -1627,8 +1627,8 @@ public sealed partial class AiApiRouter
     }
 
     /// <summary>
-    /// POST /api/transcribe - speech to text. Body: <c>{ samples: number[], sample_rate: int, language?: "en" }</c>, mono
-    /// PCM in [-1, 1]. Responds <c>{ text, model, inference_ms }</c>.
+    /// POST /api/transcribe - speech to text. Body: <c>{ samples: number[], sample_rate: int, language?: "en", times?: true, model?: "whisper-tiny" }</c>, mono
+    /// PCM in [-1, 1]. Responds <c>{ text, model, inference_ms, segments }</c>; the last is <c>[{ start, end, text }]</c> in seconds where <c>times</c> asked for it.
     /// </summary>
     /// <remarks>
     /// ⚠️ PCM as a JSON number array is deliberately the FIRST cut, not the end state: it is the simplest
@@ -1660,40 +1660,15 @@ public sealed partial class AiApiRouter
 
         try
         {
-            var language = body.TryGetProperty("language", out var spoken) && spoken.ValueKind == JsonValueKind.String ? spoken.GetString() : null;
-            var result = await Speech!.TranscribeAsync(samples, sampleRate, t.Aborted, language).ConfigureAwait(false);
-            await t.WriteJsonAsync(200, new
+            var options = new AiTranscribeOptions
             {
-                text = result.Text,
-                model = result.Model,
-                inference_ms = result.InferenceMs,
-                // ⚠️ The engine runs in a shared worker, whose console is NOT the page console - so the
-                // split it prints there is invisible to the window, to DevTools on the page, and to the UI
-                // gate. Carrying it in the response is what makes it readable at all.
-                timing = result.Split == null ? null : new
-                {
-                    graph_runs = result.Split.GraphRuns,
-                    executor_ms = result.Split.ExecutorMs,
-                    readback_count = result.Split.ReadbackCount,
-                    readback_ms = result.Split.ReadbackMs,
-                    drain_count = result.Split.DrainCount,
-                    drain_ms = result.Split.DrainMs,
-                    residual_ms = result.Split.ResidualMs,
-                    outside_executor_ms = result.Split.OutsideExecutorMs,
-                    mel_ms = result.Split.MelMs,
-                    encoder_capture = result.Split.EncoderCaptureStatus,
-                    encoder_ms = result.Split.EncoderMs,
-                    prefill_ms = result.Split.PrefillMs,
-                    decode_steps_ms = result.Split.DecodeStepsMs,
-                    decode_steps = result.Split.DecodeSteps,
-                    encoder_nodes = result.Split.EncoderNodeCount,
-                    decoder_nodes = result.Split.DecoderNodeCount,
-                    decode_setup_ms = result.Split.DecodeSetupMs,
-                    decode_graph_ms = result.Split.DecodeGraphMs,
-                    decode_argmax_ms = result.Split.DecodeArgmaxMs,
-                },
-            });
+                Language = body.TryGetProperty("language", out var spoken) && spoken.ValueKind == JsonValueKind.String ? spoken.GetString() : null,
+                Times = body.TryGetProperty("times", out var times) && times.ValueKind == JsonValueKind.True,
+                Model = body.TryGetProperty("model", out var named) && named.ValueKind == JsonValueKind.String ? named.GetString() : null,
+            };
+            await t.WriteJsonAsync(200, (await Speech!.TranscribeAsync(samples, sampleRate, options, t.Aborted).ConfigureAwait(false)).Wire(options.Times));
         }
+        catch (AiUnknownModelException ex) { await t.WriteJsonAsync(404, new { error = ex.Message }); }
         catch (Exception ex)
         {
             // Report the failure rather than an empty transcript: "" is indistinguishable from silence, and

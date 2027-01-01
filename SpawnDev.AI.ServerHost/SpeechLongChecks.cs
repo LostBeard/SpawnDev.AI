@@ -5,7 +5,7 @@ using SpawnDev.ILGPU.ML;
 /// <summary>
 /// `speech-long-test [cuda|opencl|cpu]`: Whisper hears 30 s at a time and drops the rest without a word, so <see cref="AiSpeechEngine"/> cuts longer audio in pauses. Kokoro reads
 /// seven sentences of a week (about 36 s), and every day has to be in the transcript, in order, with few other words wrong: a cut in the middle of a word would cost some.
-/// Also: the language reaches the model, and one it does not know is an error and not English in silence.
+/// Also: the sentences come with the times at which they are in the audio (`speech-long-test cuda parakeet` asks Parakeet too), the language reaches the model, and one it does not know is an error and not English in silence.
 /// </summary>
 internal static class SpeechLongChecks
 {
@@ -39,6 +39,7 @@ internal static class SpeechLongChecks
         var source = new SpawnDev.ILGPU.ML.Hub.HttpClientModelSource(http, folder is { Length: > 0 } ? new(folder) : SpawnDev.ILGPU.ML.Hub.FileModelStore.Default());
 
         var samples = new List<float>();
+        var spoken = new List<(double Start, double End)>();
         var rate = 0;
         using (var voice = new AiVoiceEngine(source, http, acc))
         {
@@ -46,6 +47,9 @@ internal static class SpeechLongChecks
             {
                 var said = await voice.SpeakWithVoiceAsync(sentence, AiVoiceEngine.DefaultKokoroVoiceId);
                 rate = said.SampleRate;
+                // When it is really heard: the voice leaves some silence before and after the words.
+                var loud = said.Samples.Max(Math.Abs) / 50;
+                spoken.Add(((samples.Count + Array.FindIndex(said.Samples, v => Math.Abs(v) > loud)) / (double)rate, (samples.Count + Array.FindLastIndex(said.Samples, v => Math.Abs(v) > loud)) / (double)rate));
                 samples.AddRange(said.Samples);
                 samples.AddRange(new float[rate]); // so that the last sentence begins after the first 30 s
             }
@@ -53,6 +57,9 @@ internal static class SpeechLongChecks
         }
         var seconds = samples.Count / (double)rate;
         Check(seconds > 32, $"the audio is longer than one window ({seconds:F1} s)");
+
+        if (args.FirstOrDefault(a => a.EndsWith(".wav", StringComparison.OrdinalIgnoreCase)) is { } wav) // to ask another program about the same audio
+            File.WriteAllBytes(wav, Wav16(samples, rate));
 
         using var engine = new AiSpeechEngine(source, http, acc);
         var heard = await engine.TranscribeAsync([.. samples], rate);
@@ -70,7 +77,43 @@ internal static class SpeechLongChecks
         try { await engine.TranscribeAsync(first, rate, language: "xx"); Check(false, "an unknown language is an error"); }
         catch (Exception ex) { Check(ex.Message.Contains("xx"), $"an unknown language is an error ({ex.Message})"); }
 
+        // The times: sentences of their own, each at most half a second from where it is in the audio, also after the cut at 30 s. Parakeet is asked where its files are (2.6 GB).
+        string[] named = args.Contains("parakeet") ? [AiSpeechEngine.WhisperTiny.Name, AiSpeechEngine.Parakeet.Name, AiSpeechEngine.WhisperTiny.Name] : [AiSpeechEngine.WhisperTiny.Name];
+        foreach (var name in named)
+        {
+            var timed = await engine.TranscribeAsync([.. samples], rate, new AiTranscribeOptions { Times = true, Model = name });
+            foreach (var s in timed.Sentences) Console.WriteLine($"  {s.Start,6:F2} - {s.End,6:F2} {s.Text}");
+            Check(timed.Model == name && timed.Sentences.Count >= Week.Length, $"{name}: the sentences come with times ({timed.Sentences.Count}, model {timed.Model}, {timed.InferenceMs:F0} ms)");
+            Check(timed.Sentences.All(s => s.End > s.Start) && timed.Sentences.Zip(timed.Sentences.Skip(1)).All(p => p.Second.Start >= p.First.End - 0.01), $"{name}: one after another");
+            var off = new List<double>();
+            foreach (var (day, at) in days.Zip(spoken))
+            {
+                var with = timed.Sentences.FirstOrDefault(s => SpeechMergedChecks.Normalize(s.Text).Split(' ').Contains(day));
+                // A long sentence can come in two parts: its end is then that of the last part before the next day.
+                var end = timed.Sentences.Where(s => with != null && s.Start >= with.Start && s.Start < at.End).Select(s => s.End).DefaultIfEmpty(-99).Last();
+                off.Add(Math.Max(Math.Abs((with?.Start ?? -99) - at.Start), Math.Abs(end - at.End)));
+            }
+            Check(off.Max() <= 0.5, $"{name}: each begins and ends where it is heard (seconds off: {string.Join(", ", off.Select(o => o.ToString("F2")))})");
+            var timedWords = SpeechMergedChecks.Normalize(timed.Text).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            Check(timedWords.Where(days.Contains).SequenceEqual(days), $"{name}: and the text is whole");
+        }
+        Check((await engine.TranscribeAsync(first, rate)).Sentences.Count == 0, "without the option there are none");
+        try { await engine.TranscribeAsync(first, rate, new AiTranscribeOptions { Model = "nobody" }); Check(false, "an unknown model is an error"); }
+        catch (AiUnknownModelException ex) { Check(ex.Message.Contains("nobody") && ex.Message.Contains("whisper-tiny"), $"an unknown model is an error ({ex.Message})"); }
+        Check((await engine.TranscribeAsync(first, rate)).Model == engine.ModelName, "and the next call hears with the first model again");
+
         Console.WriteLine($"RESULTS: Failed: {failures}");
         return failures;
+    }
+
+    private static byte[] Wav16(List<float> samples, int rate)
+    {
+        using var all = new MemoryStream();
+        using var to = new BinaryWriter(all);
+        to.Write("RIFF"u8); to.Write(36 + samples.Count * 2); to.Write("WAVEfmt "u8); to.Write(16); to.Write((short)1); to.Write((short)1);
+        to.Write(rate); to.Write(rate * 2); to.Write((short)2); to.Write((short)16); to.Write("data"u8); to.Write(samples.Count * 2);
+        foreach (var v in samples) to.Write((short)Math.Clamp(Math.Round(v * 32767), -32768, 32767));
+        to.Flush();
+        return all.ToArray();
     }
 }

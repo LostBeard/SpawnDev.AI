@@ -23,6 +23,65 @@ public sealed record AiTranscription(string Text, string Model, double Inference
 
     /// <summary>The language the model was told to expect, as a short code ("en"). Null when it finds out by itself (Parakeet).</summary>
     public string? Language { get; init; }
+
+    /// <summary>When each sentence was said, where <see cref="AiTranscribeOptions.Times"/> asked for it. Else empty.</summary>
+    public IReadOnlyList<AiSpokenSentence> Sentences { get; init; } = [];
+
+    /// <summary>The answer of <c>POST /api/transcribe</c> and of the worker.</summary>
+    internal object Wire(bool times) => new
+    {
+        text = Text,
+        model = Model,
+        inference_ms = InferenceMs,
+        language = Language,
+        segments = times ? Sentences.Select(s => new { start = s.Start, end = s.End, text = s.Text }) : null,
+        // ⚠️ The engine runs in a shared worker, whose console is NOT the page console - so the split it prints there is invisible to the window, to DevTools on
+        // the page, and to the UI gate. Carrying it in the response is what makes it readable at all.
+        timing = Split == null ? null : new
+        {
+            graph_runs = Split.GraphRuns,
+            executor_ms = Split.ExecutorMs,
+            readback_count = Split.ReadbackCount,
+            readback_ms = Split.ReadbackMs,
+            drain_count = Split.DrainCount,
+            drain_ms = Split.DrainMs,
+            residual_ms = Split.ResidualMs,
+            outside_executor_ms = Split.OutsideExecutorMs,
+            mel_ms = Split.MelMs,
+            encoder_capture = Split.EncoderCaptureStatus,
+            encoder_ms = Split.EncoderMs,
+            prefill_ms = Split.PrefillMs,
+            decode_steps_ms = Split.DecodeStepsMs,
+            decode_steps = Split.DecodeSteps,
+            encoder_nodes = Split.EncoderNodeCount,
+            decoder_nodes = Split.DecoderNodeCount,
+            decode_setup_ms = Split.DecodeSetupMs,
+            decode_graph_ms = Split.DecodeGraphMs,
+            decode_argmax_ms = Split.DecodeArgmaxMs,
+        },
+    };
+}
+
+/// <summary>A sentence, or a part of one, and when it was said.</summary>
+/// <param name="Start">Seconds from the beginning of the audio.</param>
+/// <param name="End">Seconds from the beginning of the audio.</param>
+/// <param name="Text">What was said.</param>
+public sealed record AiSpokenSentence(double Start, double End, string Text);
+
+/// <summary>How <see cref="AiSpeechEngine"/> is to hear something.</summary>
+public sealed record AiTranscribeOptions
+{
+    /// <summary>What is spoken, as a short code ("en"). Null: <see cref="AiSpeechEngine.Language"/>. Parakeet finds out by itself.</summary>
+    public string? Language { get; init; }
+
+    /// <summary>
+    /// Also say when each sentence was said (<see cref="AiTranscription.Sentences"/>), for subtitles. Whisper then writes the times with the words, which can come out a little different. Its tiny
+    /// model often gives whole seconds; silence at the edges of a sentence is taken away. Parakeet knows the times anyway, to 80 ms.
+    /// </summary>
+    public bool Times { get; init; }
+
+    /// <summary>The name of one of <see cref="AiSpeechEngine.Models"/>. It takes the place of the one that is loaded. Null: <see cref="AiSpeechEngine.ModelRepo"/>.</summary>
+    public string? Model { get; init; }
 }
 
 /// <summary>Executor-internal attribution for one logical inference (which may be many graph runs).</summary>
@@ -105,6 +164,27 @@ public sealed class AiSpeechEngine : IDisposable
         Hears = true, MoreFiles = ["tokenizer.json", "onnx/encoder_model.onnx"],
     };
 
+    /// <summary>NVIDIA's Parakeet TDT 0.6B v3: 25 European languages, which it tells apart by itself, and a third of Whisper tiny's mistakes. 2.6 GB, and 3 GB of device memory.</summary>
+    public static readonly HubModelOption Parakeet = new("parakeet-tdt-0.6b-v3", "istupakov/parakeet-tdt-0.6b-v3-onnx", "encoder-model.onnx.data", 2_552_539_690, "Writes down what is said, with few mistakes.")
+    {
+        Hears = true, MoreFiles = ["vocab.txt", "nemo128.onnx", "decoder_joint-model.onnx", "encoder-model.onnx"],
+    };
+
+    /// <summary>The models that a call can name (<see cref="AiTranscribeOptions.Model"/>): Whisper or Parakeet exports with the files those two have.</summary>
+    public IReadOnlyList<HubModelOption> Models { get; set; } = [WhisperTiny, Parakeet];
+
+    private sealed record Hearing(string Name, string Repo, SpeechModelFamily Family);
+
+    private static SpeechModelFamily FamilyOf(string repo) => repo.Contains("parakeet", StringComparison.OrdinalIgnoreCase) ? SpeechModelFamily.ParakeetTdt : SpeechModelFamily.Whisper;
+
+    private Hearing Choose(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name == ModelName) return new(ModelName, ModelRepo, EffectiveFamily);
+        var model = Models.FirstOrDefault(m => string.Equals(m.Name, name, StringComparison.OrdinalIgnoreCase))
+            ?? throw new AiUnknownModelException(name, Models.Select(m => m.Name));
+        return new(model.Name, model.Repo, FamilyOf(model.Repo));
+    }
+
     private readonly IModelSource _source;
     private readonly HttpClient _http;
     private readonly Accelerator _accelerator;
@@ -127,7 +207,7 @@ public sealed class AiSpeechEngine : IDisposable
     private InferenceSession? _decoder;
     private InferenceSession? _decoderWithPast;
     private InferenceSession? _pre;
-    private string? _residentModel;
+    private Hearing? _resident, _loading;
 
     /// <summary>New instance.</summary>
     /// <param name="source">Model delivery - plain HTTP through the hub, cached in OPFS.</param>
@@ -166,7 +246,7 @@ public sealed class AiSpeechEngine : IDisposable
 
     /// <summary>The family in use: <see cref="Family"/>, or detected from <see cref="ModelRepo"/>.</summary>
     public SpeechModelFamily EffectiveFamily => Family
-        ?? (ModelRepo.Contains("parakeet", StringComparison.OrdinalIgnoreCase) ? SpeechModelFamily.ParakeetTdt : SpeechModelFamily.Whisper);
+        ?? FamilyOf(ModelRepo);
 
     /// <summary>
     /// Keep a Parakeet encoder's weights as fp16 on the device (compute stays fp32). MEASURED (RTX 4070, 60 LibriSpeech utterances): the same
@@ -180,7 +260,7 @@ public sealed class AiSpeechEngine : IDisposable
     /// Device memory a host has to make room for before this engine loads. Measured: whisper-tiny holds 485 MB when loaded and 490 at most (GeForce 940MX on CUDA and HD Graphics 620 on
     /// OpenCL, 12 s of speech), Parakeet TDT 0.6B 3,012 MiB, or 2,012 with <see cref="HalfWeights"/>. A larger Whisper takes more than this says.
     /// </summary>
-    public long NeededBytes => EffectiveFamily == SpeechModelFamily.ParakeetTdt ? (HalfWeights ? 2_012L : 3_012L) << 20 : 500_000_000;
+    public long NeededBytes => (_loading ?? _resident)?.Family is var family && (family ?? EffectiveFamily) == SpeechModelFamily.ParakeetTdt ? (HalfWeights ? 2_012L : 3_012L) << 20 : 500_000_000;
 
     /// <summary>Reports load progress as (stage, percent).</summary>
     public Action<string, int>? OnLoadProgress { get; set; }
@@ -221,6 +301,14 @@ public sealed class AiSpeechEngine : IDisposable
     /// </remarks>
     public Task<AiTranscription> TranscribeAsync(float[] samples, int sampleRate,
         CancellationToken ct = default, string? language = null)
+        => TranscribeAsync(samples, sampleRate, new AiTranscribeOptions { Language = language }, ct);
+
+    /// <summary>Transcribe PCM samples, with the times of the sentences or with another model if <paramref name="options"/> ask for it.</summary>
+    /// <param name="samples">Mono PCM in [-1, 1].</param>
+    /// <param name="sampleRate">Sample rate of <paramref name="samples"/>; resampled to 16 kHz internally.</param>
+    /// <param name="options">Language, times and model.</param>
+    /// <param name="ct">Cancellation token.</param>
+    public Task<AiTranscription> TranscribeAsync(float[] samples, int sampleRate, AiTranscribeOptions options, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(samples);
         if (samples.Length == 0)
@@ -231,7 +319,7 @@ public sealed class AiSpeechEngine : IDisposable
         return TranscribeCoreAsync(sampleRate, samples.Length,
             () => _parakeet != null ? _parakeet.TranscribeAsync(samples, sampleRate)
                 : InWindowsAsync(samples.Length, sampleRate, (start, count) => samples[start..(start + count)],
-                    (start, count) => _pipeline!.TranscribeAsync(count == samples.Length ? samples : samples[start..(start + count)], sampleRate), ct), language, ct);
+                    (start, count) => _pipeline!.TranscribeAsync(count == samples.Length ? samples : samples[start..(start + count)], sampleRate), ct), options, ct);
     }
 
     /// <summary>
@@ -243,6 +331,14 @@ public sealed class AiSpeechEngine : IDisposable
     /// </remarks>
     public Task<AiTranscription> TranscribeAsync(Float32Array samples, int sampleRate,
         CancellationToken ct = default, string? language = null)
+        => TranscribeAsync(samples, sampleRate, new AiTranscribeOptions { Language = language }, ct);
+
+    /// <summary>Browser path, with the times of the sentences or with another model if <paramref name="options"/> ask for it.</summary>
+    /// <param name="samples">Mono PCM in [-1, 1].</param>
+    /// <param name="sampleRate">Sample rate of <paramref name="samples"/>.</param>
+    /// <param name="options">Language, times and model.</param>
+    /// <param name="ct">Cancellation token.</param>
+    public Task<AiTranscription> TranscribeAsync(Float32Array samples, int sampleRate, AiTranscribeOptions options, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(samples);
         if (samples.Length == 0)
@@ -258,7 +354,7 @@ public sealed class AiSpeechEngine : IDisposable
                     if (count == length) return await _pipeline!.TranscribeAsync(samples, sampleRate).ConfigureAwait(false);
                     using var window = samples.Slice(start, start + count);
                     return await _pipeline!.TranscribeAsync(window, sampleRate).ConfigureAwait(false);
-                }, ct), language, ct);
+                }, ct), options, ct);
     }
 
     /// <summary>What Whisper hears at a time. Its preprocessing pads shorter audio to this, and DROPS what comes after it without a word.</summary>
@@ -291,20 +387,46 @@ public sealed class AiSpeechEngine : IDisposable
         return windows;
     }
 
+    /// <summary>
+    /// The times of a sentence from the beginning of the audio, without the silence at its edges. Whisper tiny writes times that are often whole seconds with no gap between two sentences (OpenAI's own program gives the
+    /// same), so that a subtitle would stay more than a second too long. Where it is never quiet (music, a loud room), the model's times stay.
+    /// </summary>
+    /// <param name="start">Where the window begins that the sentence's times count from, in samples.</param>
+    /// <param name="count">How many samples the window has.</param>
+    /// <param name="read">Copies (start, count) samples. It is asked for 10 ms out of every 50.</param>
+    internal static SpawnDev.ILGPU.ML.Preprocessing.TranscriptionSegment WhereItSounds(SpawnDev.ILGPU.ML.Preprocessing.TranscriptionSegment said, int start, int count, int sampleRate, Func<int, int, float[]> read)
+    {
+        const double Quiet = 0.02, Least = 0.25, Around = 0.1; // of the sentence's loudest 10 ms; seconds of silence that are taken away at all; seconds of it that stay, for soft sounds
+        int probe = Math.Max(1, sampleRate / 100), step = probe * 5;
+        int from = start + (int)Math.Min(said.StartTimeSeconds * sampleRate, count), to = start + (int)Math.Min(said.EndTimeSeconds * sampleRate, count);
+        var loud = new List<double>();
+        for (var at = from; at + probe <= to; at += step) loud.Add(Math.Sqrt(read(at, probe).Sum(v => (double)v * v) / probe));
+        var (begin, end) = (from / (double)sampleRate, to / (double)sampleRate);
+        if (loud.Count > 0 && loud.Max() is var most and > 0)
+        {
+            double first = (from + loud.FindIndex(l => l > most * Quiet) * step) / (double)sampleRate - Around, last = (from + loud.FindLastIndex(l => l > most * Quiet) * step + probe) / (double)sampleRate + Around;
+            if (first - begin >= Least) begin = first;
+            if (end - last >= Least) end = last;
+        }
+        return new() { Text = said.Text, StartTimeSeconds = Math.Round(begin, 2), EndTimeSeconds = Math.Round(end, 2) };
+    }
+
     private static async Task<SpawnDev.ILGPU.ML.Preprocessing.TranscriptionResult> InWindowsAsync(int length, int sampleRate, Func<int, int, float[]> read,
         Func<int, int, Task<SpawnDev.ILGPU.ML.Preprocessing.TranscriptionResult>> transcribe, CancellationToken ct)
     {
         var windows = Windows(length, sampleRate, read);
-        if (windows.Count == 1) return await transcribe(0, length).ConfigureAwait(false);
         var heard = new List<SpawnDev.ILGPU.ML.Preprocessing.TranscriptionResult>();
         foreach (var (start, count) in windows)
         {
             ct.ThrowIfCancellationRequested();
             heard.Add(await transcribe(start, count).ConfigureAwait(false));
         }
+        var said = heard.Zip(windows).SelectMany(h => h.First.Segments.Select(s => WhereItSounds(s, h.Second.Start, h.Second.Count, sampleRate, read))).ToArray();
+        if (heard.Count == 1 && said.Length == 0) return heard[0];
         return new()
         {
             Text = string.Join(' ', heard.Select(h => h.Text?.Trim()).Where(t => t is { Length: > 0 })),
+            Segments = said,
             Language = heard[0].Language, EncoderCaptureStatus = heard[^1].EncoderCaptureStatus,
             EncoderNodeCount = heard[^1].EncoderNodeCount, DecoderNodeCount = heard[^1].DecoderNodeCount,
             InferenceTimeMs = heard.Sum(h => h.InferenceTimeMs), MelTimeMs = heard.Sum(h => h.MelTimeMs), EncoderMs = heard.Sum(h => h.EncoderMs), PrefillMs = heard.Sum(h => h.PrefillMs),
@@ -317,9 +439,10 @@ public sealed class AiSpeechEngine : IDisposable
         int sampleRate,
         int sampleCount,
         Func<Task<SpawnDev.ILGPU.ML.Preprocessing.TranscriptionResult>> runPipeline,
-        string? language,
+        AiTranscribeOptions options,
         CancellationToken ct)
     {
+        var (model, language) = (Choose(options.Model), options.Language);
         // ⚠️ CUMULATIVE, not LastRun*. A transcription is ONE encoder pass plus N decoder steps, and every
         // LastRun* field is overwritten by the next RunAsync - so reading them afterwards reports the final
         // decode step and makes a 13-second transcription look like a 40 ms one. That is a measurement that
@@ -327,14 +450,14 @@ public sealed class AiSpeechEngine : IDisposable
         // One inference at a time - see _inferGate. The cumulative counters are static and per-process, so
         // this gate is ALSO what makes them meaningful: two overlapping runs would interleave their
         // readback and drain totals into one meaningless sum.
-        await EngineGates.EnterAsync(_inferGate, EnsureLoadedAsync, () => IsLoaded, ct).ConfigureAwait(false);
+        await EngineGates.EnterAsync(_inferGate, ct => EnsureLoadedAsync(model, ct), () => IsLoaded && _resident?.Repo == model.Repo, ct).ConfigureAwait(false);
         double inferenceMs;
         SpawnDev.ILGPU.ML.Preprocessing.TranscriptionResult result;
         try
         {
             SpawnDev.ILGPU.ML.Graph.GraphExecutor.CumulativeReset();
             var started = DateTime.UtcNow;
-            if (_pipeline != null) _pipeline.Language = string.IsNullOrWhiteSpace(language) ? Language : language; // inside the gate: the pipeline is shared
+            if (_pipeline != null) (_pipeline.Language, _pipeline.Timestamps) = (string.IsNullOrWhiteSpace(language) ? Language : language, options.Times); // inside the gate: the pipeline is shared
             result = await runPipeline().ConfigureAwait(false);
             inferenceMs = (DateTime.UtcNow - started).TotalMilliseconds;
         }
@@ -381,7 +504,11 @@ public sealed class AiSpeechEngine : IDisposable
         }
         catch { /* a diagnostic must never fail a request */ }
 
-        return new AiTranscription(result.Text ?? "", ModelName, inferenceMs) { Split = split, Language = result.Language };
+        return new AiTranscription(result.Text ?? "", model.Name, inferenceMs)
+        {
+            Split = split, Language = result.Language,
+            Sentences = options.Times ? [.. result.Segments.Select(s => new AiSpokenSentence(s.StartTimeSeconds, s.EndTimeSeconds, s.Text))] : [],
+        };
     }
 
     /// <summary>
@@ -410,7 +537,7 @@ public sealed class AiSpeechEngine : IDisposable
     /// </remarks>
     public async Task EnsureReadyAsync(CancellationToken ct = default)
     {
-        await EnsureLoadedAsync(ct).ConfigureAwait(false);
+        await EnsureLoadedAsync(Choose(null), ct).ConfigureAwait(false);
         if (_warmed) return;
         _warmed = true;
 
@@ -441,51 +568,52 @@ public sealed class AiSpeechEngine : IDisposable
 
     private bool _warmed;
 
-    private async Task EnsureLoadedAsync(CancellationToken ct)
+    private async Task EnsureLoadedAsync(Hearing model, CancellationToken ct)
     {
-        if (IsLoaded && _residentModel == ModelRepo) return;
+        if (IsLoaded && _resident?.Repo == model.Repo) return;
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (IsLoaded && _residentModel == ModelRepo) return;
+            if (IsLoaded && _resident?.Repo == model.Repo) return;
             // The one before goes first: while it is there, the kind counts as loaded, and no room would be made for a larger one
             await EngineGates.ReplaceAsync(_inferGate, DisposeSessions, ct).ConfigureAwait(false);
+            _loading = model; // the room that is asked for now is this one's
             if (EvictOtherKind != null) await EvictOtherKind().ConfigureAwait(false);
 
-            if (EffectiveFamily == SpeechModelFamily.ParakeetTdt)
+            if (model.Family == SpeechModelFamily.ParakeetTdt)
             {
-                await LoadParakeetAsync(ct).ConfigureAwait(false);
+                await LoadParakeetAsync(model, ct).ConfigureAwait(false);
                 return;
             }
 
             OnLoadProgress?.Invoke("encoder", 10);
-            _encoder = await LoadSessionAsync("onnx/encoder_model.onnx", ct).ConfigureAwait(false);
+            _encoder = await LoadSessionAsync(model.Repo, "onnx/encoder_model.onnx", ct).ConfigureAwait(false);
 
             // The merged decoder first: one download of the decoder weights instead of two (see the remarks).
             OnLoadProgress?.Invoke("decoder", 45);
-            _decoder = PreferMergedDecoder ? await TryLoadSessionAsync("onnx/decoder_model_merged.onnx", ct).ConfigureAwait(false) : null;
+            _decoder = PreferMergedDecoder ? await TryLoadSessionAsync(model.Repo, "onnx/decoder_model_merged.onnx", ct).ConfigureAwait(false) : null;
             if (_decoder == null)
             {
-                _decoder = await LoadSessionAsync("onnx/decoder_model.onnx", ct).ConfigureAwait(false);
+                _decoder = await LoadSessionAsync(model.Repo, "onnx/decoder_model.onnx", ct).ConfigureAwait(false);
 
                 // Optional: absence costs speed, not correctness, so a repo without it still works.
                 OnLoadProgress?.Invoke("decoder-with-past", 70);
-                _decoderWithPast = await TryLoadSessionAsync("onnx/decoder_with_past_model.onnx", ct).ConfigureAwait(false);
+                _decoderWithPast = await TryLoadSessionAsync(model.Repo, "onnx/decoder_with_past_model.onnx", ct).ConfigureAwait(false);
                 if (_decoderWithPast == null)
                     Console.WriteLine("[AiSpeechEngine] no merged or with-past decoder; decode will be quadratic. "
                                     + "This costs speed, not correctness.");
             }
 
             OnLoadProgress?.Invoke("tokenizer", 90);
-            var tokenizerJson = await LoadTextAsync("tokenizer.json", ct).ConfigureAwait(false);
+            var tokenizerJson = await LoadTextAsync(model.Repo, "tokenizer.json", ct).ConfigureAwait(false);
 
             var pipeline = new SpeechRecognitionPipeline(_encoder!, _decoder!, _accelerator, _decoderWithPast);
             pipeline.LoadTokenizer(tokenizerJson);
             _pipeline = pipeline;
-            _residentModel = ModelRepo;
+            _resident = model;
 
             OnLoadProgress?.Invoke("ready", 100);
-            Console.WriteLine($"[AiSpeechEngine] {ModelName} ready on {_accelerator.AcceleratorType} "
+            Console.WriteLine($"[AiSpeechEngine] {model.Name} ready on {_accelerator.AcceleratorType} "
                             + $"(kvcache: {(pipeline.UsesMergedDecoder ? "on, merged decoder" : pipeline.UsesKVCache ? "on, with-past decoder" : "off")})");
         }
         finally
@@ -493,6 +621,7 @@ public sealed class AiSpeechEngine : IDisposable
             // The end-of-load marker. Without it a load that THROWS leaves its last stage standing, and a
             // progress UI shows a frozen "decoder 45%" over a request that already failed - worse than the
             // silence the progress channel replaced.
+            _loading = null;
             OnLoadProgress?.Invoke("idle", 100);
             _gate.Release();
         }
@@ -502,42 +631,39 @@ public sealed class AiSpeechEngine : IDisposable
     /// Loads a Parakeet TDT export: the log-mel preprocessor, the FastConformer encoder (graph + external weights) and the
     /// transducer's prediction/joint network, then the vocabulary.
     /// </summary>
-    private async Task LoadParakeetAsync(CancellationToken ct)
+    private async Task LoadParakeetAsync(Hearing model, CancellationToken ct)
     {
         OnLoadProgress?.Invoke("preprocessor", 5);
-        _pre = await LoadSessionAsync("nemo128.onnx", ct).ConfigureAwait(false);
+        _pre = await LoadSessionAsync(model.Repo, "nemo128.onnx", ct).ConfigureAwait(false);
 
         OnLoadProgress?.Invoke("encoder", 15);
         // The encoder's weights live beside the graph in encoder-model.onnx.data (2.4 GB fp32): a SEEKABLE second stream.
-        await using (var graph = await OpenModelStreamAsync("encoder-model.onnx", ct).ConfigureAwait(false))
-        await using (var weights = await OpenModelStreamAsync("encoder-model.onnx.data", ct).ConfigureAwait(false))
+        await using (var graph = await OpenModelStreamAsync(model.Repo, "encoder-model.onnx", ct).ConfigureAwait(false))
+        await using (var weights = await OpenModelStreamAsync(model.Repo, "encoder-model.onnx.data", ct).ConfigureAwait(false))
             _encoder = await InferenceSession.CreateFromOnnxStreamAsync(_accelerator, graph, externalDataStream: weights, ct: ct,
                 weightStorage: HalfWeights ? WeightStorage.Half : WeightStorage.Source).ConfigureAwait(false);
 
         OnLoadProgress?.Invoke("decoder", 85);
-        _decoder = await LoadSessionAsync("decoder_joint-model.onnx", ct).ConfigureAwait(false);
+        _decoder = await LoadSessionAsync(model.Repo, "decoder_joint-model.onnx", ct).ConfigureAwait(false);
 
         OnLoadProgress?.Invoke("vocabulary", 95);
-        var vocabulary = ParakeetTdtPipeline.ParseVocabulary(await LoadTextAsync("vocab.txt", ct).ConfigureAwait(false));
+        var vocabulary = ParakeetTdtPipeline.ParseVocabulary(await LoadTextAsync(model.Repo, "vocab.txt", ct).ConfigureAwait(false));
 
         _parakeet = new ParakeetTdtPipeline(_pre!, _encoder!, _decoder!, _accelerator, vocabulary);
-        _residentModel = ModelRepo;
+        _resident = model;
         OnLoadProgress?.Invoke("ready", 100);
-        Console.WriteLine($"[AiSpeechEngine] {ModelName} (Parakeet TDT, {(HalfWeights ? "fp16" : "fp32")} weights) ready on {_accelerator.AcceleratorType}");
+        Console.WriteLine($"[AiSpeechEngine] {model.Name} (Parakeet TDT, {(HalfWeights ? "fp16" : "fp32")} weights) ready on {_accelerator.AcceleratorType}");
     }
 
-    /// <summary>
-    /// Open a repo file as a SEEKABLE stream and build a session from it.
-    /// </summary>
     /// <summary>
     /// Loads an OPTIONAL repo file: null when it cannot be loaded (a repo without it), with the reason logged. Cancellation
     /// still throws. Callers fall back to another file, so a missing optional file never fails the load.
     /// </summary>
-    private async Task<InferenceSession?> TryLoadSessionAsync(string filename, CancellationToken ct)
+    private async Task<InferenceSession?> TryLoadSessionAsync(string repo, string filename, CancellationToken ct)
     {
         try
         {
-            return await LoadSessionAsync(filename, ct).ConfigureAwait(false);
+            return await LoadSessionAsync(repo, filename, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -546,9 +672,9 @@ public sealed class AiSpeechEngine : IDisposable
         }
     }
 
-    private async Task<InferenceSession> LoadSessionAsync(string filename, CancellationToken ct)
+    private async Task<InferenceSession> LoadSessionAsync(string repo, string filename, CancellationToken ct)
     {
-        var stream = await OpenModelStreamAsync(filename, ct).ConfigureAwait(false);
+        var stream = await OpenModelStreamAsync(repo, filename, ct).ConfigureAwait(false);
         await using (stream)
             return await InferenceSession.CreateFromOnnxStreamAsync(_accelerator, stream, ct: ct)
                 .ConfigureAwait(false);
@@ -561,15 +687,16 @@ public sealed class AiSpeechEngine : IDisposable
     /// Plain HTTP into OPFS through <see cref="IModelSource"/>. Seekable is a hard requirement:
     /// <c>CreateFromOnnxStreamAsync</c> seeks to each weight.
     /// </remarks>
+    /// <param name="repo">The model's repo.</param>
     /// <param name="filename">Path within the repo, e.g. <c>onnx/encoder_model.onnx</c>.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>A seekable stream over the model file.</returns>
-    private async Task<Stream> OpenModelStreamAsync(string filename, CancellationToken ct)
+    private async Task<Stream> OpenModelStreamAsync(string repo, string filename, CancellationToken ct)
     {
         // Plain HTTP into OPFS. Seekable, resumable, cached across reloads.
-        var stream = await _source.OpenAsync(ModelRepo, filename, ct).ConfigureAwait(false);
+        var stream = await _source.OpenAsync(repo, filename, ct).ConfigureAwait(false);
         if (stream.Length <= 0)
-            throw new Exception($"hub returned a zero-length stream for {ModelRepo}/{filename}");
+            throw new Exception($"hub returned a zero-length stream for {repo}/{filename}");
         return stream;
     }
 
@@ -581,9 +708,9 @@ public sealed class AiSpeechEngine : IDisposable
     /// "bulk bytes stay out of the managed heap" rule is about model WEIGHTS. Going through the hub keeps
     /// one delivery path rather than two.
     /// </remarks>
-    private async Task<string> LoadTextAsync(string filename, CancellationToken ct)
+    private async Task<string> LoadTextAsync(string repo, string filename, CancellationToken ct)
     {
-        var stream = await OpenModelStreamAsync(filename, ct).ConfigureAwait(false);
+        var stream = await OpenModelStreamAsync(repo, filename, ct).ConfigureAwait(false);
         await using (stream)
         using (var reader = new StreamReader(stream))
             return await reader.ReadToEndAsync(ct).ConfigureAwait(false);
@@ -602,7 +729,7 @@ public sealed class AiSpeechEngine : IDisposable
         _encoder?.Dispose(); _encoder = null;
         _decoder?.Dispose(); _decoder = null;
         _decoderWithPast?.Dispose(); _decoderWithPast = null;
-        _residentModel = null;
+        _resident = null;
     }
 
     /// <summary>Disposes the resident sessions. Never disposes the accelerator - the app owns it.</summary>
@@ -612,6 +739,9 @@ public sealed class AiSpeechEngine : IDisposable
         _gate.Dispose();
     }
 }
+
+/// <summary>A call named a model that the engine does not have.</summary>
+public sealed class AiUnknownModelException(string name, IEnumerable<string> known) : ArgumentException($"model '{name}' not found; there are: {string.Join(", ", known)}");
 
 /// <summary>The kind of speech-to-text model <see cref="AiSpeechEngine"/> runs.</summary>
 public enum SpeechModelFamily

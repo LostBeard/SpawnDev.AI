@@ -113,7 +113,7 @@ public interface IAiWorkerApi
         CancellationToken ct = default);
 
     /// <summary>
-    /// Transcribe transferable float32 PCM. Meta JSON: <c>{ sample_rate: int, language?: "en" }</c>.
+    /// Transcribe transferable float32 PCM. Meta JSON: <c>{ sample_rate: int, language?: "en", times?: true, model?: "whisper-tiny" }</c>.
     /// Returns the same JSON shape as <c>POST /api/transcribe</c>.
     /// </summary>
     Task<string> TranscribePcmAsync([WorkerTransfer] ArrayBuffer samples, string metaJson,
@@ -308,8 +308,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     /// <summary>The first budget. In Safari ML knows what is safe without measuring, and more than that ends the page.</summary>
     private async Task<long> FirstBudgetAsync(Accelerator accelerator)
     {
-        if (!OperatingSystem.IsBrowser() || SpawnDev.SpawnJS.SpawnJSRuntime.Instance.Get<string?>("navigator.userAgent") is not string agent
-            || !agent.Contains("AppleWebKit/") || agent.Contains("Chrome/") || agent.Contains("Chromium/")) return _options.VramBudgetBytes;
+        if (!OperatingSystem.IsBrowser() || SpawnDev.SpawnJS.SpawnJSRuntime.Instance.Get<string?>("navigator.userAgent") is not string agent || !AiWorkerClient.InSafari(agent)) return _options.VramBudgetBytes;
         _phone = agent.Contains("(iPhone");
         await SpawnDev.ILGPU.ML.DeviceRoom.LimitAsync(accelerator, _options.VramBudgetBytes).ConfigureAwait(false);     // (nothing is allocated there)
         return Math.Min(_options.VramBudgetBytes, accelerator.DeviceMemoryBudgetBytes ?? long.MaxValue);
@@ -638,36 +637,13 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
 
         try
         {
-            var language = body.TryGetProperty("language", out var spoken) && spoken.ValueKind == JsonValueKind.String ? spoken.GetString() : null;
-            var result = await _speech.TranscribeAsync(view, sampleRate, ct, language).ConfigureAwait(false);
-            return JsonSerializer.Serialize(new
+            var options = new AiTranscribeOptions
             {
-                text = result.Text,
-                model = result.Model,
-                inference_ms = result.InferenceMs,
-                timing = result.Split == null ? null : new
-                {
-                    graph_runs = result.Split.GraphRuns,
-                    executor_ms = result.Split.ExecutorMs,
-                    readback_count = result.Split.ReadbackCount,
-                    readback_ms = result.Split.ReadbackMs,
-                    drain_count = result.Split.DrainCount,
-                    drain_ms = result.Split.DrainMs,
-                    residual_ms = result.Split.ResidualMs,
-                    outside_executor_ms = result.Split.OutsideExecutorMs,
-                    mel_ms = result.Split.MelMs,
-                    encoder_capture = result.Split.EncoderCaptureStatus,
-                    encoder_ms = result.Split.EncoderMs,
-                    prefill_ms = result.Split.PrefillMs,
-                    decode_steps_ms = result.Split.DecodeStepsMs,
-                    decode_steps = result.Split.DecodeSteps,
-                    encoder_nodes = result.Split.EncoderNodeCount,
-                    decoder_nodes = result.Split.DecoderNodeCount,
-                    decode_setup_ms = result.Split.DecodeSetupMs,
-                    decode_graph_ms = result.Split.DecodeGraphMs,
-                    decode_argmax_ms = result.Split.DecodeArgmaxMs,
-                },
-            });
+                Language = body.TryGetProperty("language", out var spoken) && spoken.ValueKind == JsonValueKind.String ? spoken.GetString() : null,
+                Times = body.TryGetProperty("times", out var times) && times.ValueKind == JsonValueKind.True,
+                Model = body.TryGetProperty("model", out var named) && named.ValueKind == JsonValueKind.String ? named.GetString() : null,
+            };
+            return JsonSerializer.Serialize((await _speech.TranscribeAsync(view, sampleRate, options, ct).ConfigureAwait(false)).Wire(options.Times));
         }
         catch (Exception ex)
         {

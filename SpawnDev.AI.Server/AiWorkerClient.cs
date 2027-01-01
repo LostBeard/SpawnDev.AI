@@ -17,20 +17,47 @@ public sealed class AiWorkerClient : IAiFrameChannel
 {
     private static readonly JsonSerializerOptions J = new(JsonSerializerDefaults.Web);
     private readonly WebWorkerService _workers;
-    private AsyncCallDispatcher? _worker;
+    private ServiceCallDispatcher? _worker;
     private readonly SemaphoreSlim _initGate = new(1, 1);
 
     /// <summary>Shared-worker name (tabs attaching the same name share the server instance).</summary>
     public string SharedWorkerName { get; set; } = "SpawnDevAI";
 
-    public AiWorkerClient(WebWorkerService workers) => _workers = workers;
+    public AiWorkerClient(WebWorkerService workers)
+    {
+        _workers = workers;
+        workers.OnInstanceLost += gone => { if (_worker is { } worker && worker.RemoteInfo?.InstanceId == gone.Info.InstanceId) Ended(worker); };
+    }
+
+    /// <summary>
+    /// The browser ended the worker, as it does with one that needs too much memory. What was asked of it has failed (<see cref="AiWireFrame.WorkerGone"/>, <see cref="AiWorkerGoneException"/>); the next request starts a new one,
+    /// which loads the model again.
+    /// </summary>
+    public event Action? OnWorkerGone;
+
+    private void Ended(ServiceCallDispatcher worker)
+    {
+        _worker = null; Ready = false; var readers = _readers; _readers = null;
+        Console.WriteLine("[worker] the browser ended it; the next request starts a new one");
+        try { OnWorkerGone?.Invoke(); }     // before the calls that wait for it end
+        finally { worker.Dispose(); readers?.Dispose(); }
+    }
+
+    /// <summary>Asks the worker, and starts one if there is none.</summary>
+    private async Task<T> AskAsync<T>(Func<ServiceCallDispatcher, Task<T>> ask)
+    {
+        if (_worker == null) await InitAsync();
+        var worker = _worker ?? throw new AiWorkerGoneException();
+        try { return await ask(worker); }
+        catch (ObjectDisposedException) when (!ReferenceEquals(worker, _worker)) { throw new AiWorkerGoneException(); }
+    }
 
     /// <summary>True once the worker is attached and its GPU/registry reported ready.</summary>
     public bool Ready { get; private set; }
 
     /// <summary>
     /// The browser took the graphics device away from the worker and gives it no new one: every request of this worker fails from now on. Safari 26 does that when a page needed too much memory.
-    /// A new worker helps. With a worker of its own (<see cref="PreferSharedWorker"/> false) a page gets one by being loaded again. A shared worker outlives that in Safari (Worf, iPhone 17, 2026-12-31): there the
+    /// A new worker helps. With a worker of its own (the rule in Safari: <see cref="SharedWorkerInSafari"/>) a page gets one by being loaded again. A shared worker outlives that in Safari (Worf, iPhone 17, 2026-12-31): there the
     /// reloaded page also has to set another <see cref="SharedWorkerName"/> before <see cref="InitAsync"/>, and keep it for its other tabs.
     /// Set before the failed request's error frame is passed on.
     /// </summary>
@@ -77,12 +104,26 @@ public sealed class AiWorkerClient : IAiFrameChannel
     public bool PreferSharedWorker { get; set; } = true;
 
     /// <summary>
+    /// A page that was reached from another site, as by a link, has its shared worker in a process of its own in Safari, and Safari ends that without a word as soon as it holds about 1.5 GB of graphics memory. That is one model of 1.7B, or a small one
+    /// whose chat grows. A worker that belongs to the page alone may hold as much as the page, several times that. MEASURED 2027-01-01 on Macs, Safari 26.4 and 27, with a worker that does nothing but fill buffers: ended at 1,536 to 1,612 MB every time,
+    /// and the page's own held 9,000 (tools/browser-probes/worker_memory.js; as the first page of its tab a page shares its process with its shared worker, and nothing happens, which is why tests did not see it).
+    /// So in Safari every page gets a worker of its own, whatever <see cref="PreferSharedWorker"/> says, and two tabs load a model twice. True: a shared one all the same, for models that are known to be small.
+    /// </summary>
+    public bool SharedWorkerInSafari { get; set; }
+
+    /// <summary>Whether <see cref="InitAsync"/> asks for a worker that all tabs share.</summary>
+    public bool UsesSharedWorker => PreferSharedWorker && _workers.SharedWebWorkerSupported && (SharedWorkerInSafari || !InSafari(SpawnDev.SpawnJS.SpawnJSRuntime.Instance.Get<string?>("navigator.userAgent")));
+
+    /// <summary>Safari, and every browser on an iPhone or iPad. Chrome names WebKit too, and itself after it.</summary>
+    internal static bool InSafari(string? userAgent) => userAgent != null && userAgent.Contains("AppleWebKit/") && !userAgent.Contains("Chrome/") && !userAgent.Contains("Chromium/");
+
+    /// <summary>
     /// Run the window-vs-worker cost benchmarks during <see cref="InitAsync"/>. Diagnostic; default OFF.
     /// </summary>
     /// <remarks>See <see cref="MeasureManagedGapAsync"/>. Turned on by <c>?bench=1</c> in the demo.</remarks>
     public bool RunStartupBenchmarks { get; set; }
 
-    /// <summary>Attach the worker (shared preferred, dedicated fallback) and warm the server.</summary>
+    /// <summary>Attach the worker (<see cref="UsesSharedWorker"/>; one of the page's own where there is no shared one) and warm the server.</summary>
     public async Task<string> InitAsync()
     {
         await _initGate.WaitAsync();
@@ -90,7 +131,7 @@ public sealed class AiWorkerClient : IAiFrameChannel
         {
             if (_worker == null)
             {
-                if (PreferSharedWorker && _workers.SharedWebWorkerSupported)
+                if (UsesSharedWorker)
                 {
                     // ⚠️ Returns null when a shared worker cannot be made. That used to fall through to an
                     // NRE on the first Run below instead of the dedicated fallback this method promises.
@@ -132,7 +173,7 @@ public sealed class AiWorkerClient : IAiFrameChannel
     }
 
     /// <summary>Attached worker: how long it takes to read what one token of a large mixture of experts can need (<see cref="IAiWorkerApi.BenchmarkReadsAsync"/>).</summary>
-    public async Task<double> MeasureReadsAsync(int rounds = 10) => await _worker!.Run<IAiWorkerApi, double>(s => s.BenchmarkReadsAsync(rounds));
+    public async Task<double> MeasureReadsAsync(int rounds = 10) => await AskAsync(w => w.Run<IAiWorkerApi, double>(s => s.BenchmarkReadsAsync(rounds)));
 
     /// <summary>
     /// Time the SAME pure-.NET workload in this window and in the worker, and print the ratio.
@@ -188,17 +229,21 @@ public sealed class AiWorkerClient : IAiFrameChannel
     public async Task SendAsync(string method, string path, string? bodyJson, Action<AiWireFrame> onFrame,
         CancellationToken ct = default)
     {
-        if (_worker == null) await InitAsync();
         // ⚠️ Pass `ct` as a real PARAMETER, never close over it. ServiceCallDispatcher marshals a
         // CancellationToken argument by sending a token id and registering a callback that posts a
         // separate `cancelToken` message to the worker; a captured token is invisible to it and cancels
         // nothing on the far side.
-        await _worker!.Run<IAiWorkerApi>(s => s.HandleRequestAsync(method, path, bodyJson, new Action<string>(frameJson => Pass(frameJson, onFrame)), ct));
+        bool ended = false; var pass = new Action<string>(frameJson => { var frame = AiWireFrame.FromJson(frameJson); ended |= frame.T == "end"; Pass(frame, onFrame); });
+        try { await AskAsync(async w => { await w.Run<IAiWorkerApi>(s => s.HandleRequestAsync(method, path, bodyJson, pass, ct)); return true; }); }
+        catch (AiWorkerGoneException ex) when (!ct.IsCancellationRequested)
+        {
+            if (ended) return;
+            onFrame(new AiWireFrame { T = "error", Status = 500, Data = ex.Message, Name = AiWireFrame.WorkerGone }); onFrame(new AiWireFrame { T = "end" });
+        }
     }
 
-    private void Pass(string frameJson, Action<AiWireFrame> onFrame)
+    private void Pass(AiWireFrame frame, Action<AiWireFrame> onFrame)
     {
-        var frame = AiWireFrame.FromJson(frameJson);
         if (frame.T == "error" && frame.Name == AiWireFrame.DeviceGone && !DeviceGone) { DeviceGone = true; OnDeviceGone?.Invoke(); }
         onFrame(frame);
     }
@@ -238,7 +283,6 @@ public sealed class AiWorkerClient : IAiFrameChannel
     /// <exception cref="OperationCanceledException">It was stopped with <paramref name="ct"/>.</exception>
     public async Task<(ArrayBuffer Rgba, int Width, int Height, int Seed, string Model, double InferenceMs)> DrawAsync(AiImageRequest request, ArrayBuffer? pictures = null, CancellationToken ct = default)
     {
-        if (_worker == null) await InitAsync();
         using var given = new Uint8Array(pictures is null ? [.. request.References.SelectMany(p => p.Rgba)] : []);
         using var sent = pictures ?? given.Buffer;
         var body = JsonSerializer.Serialize(request with { References = [.. request.References.Select(p => p with { Rgba = [] })] }, AiWorkerServer.Pictures);
@@ -250,7 +294,7 @@ public sealed class AiWorkerClient : IAiFrameChannel
             else made = said;
         };
         ArrayBuffer pixels;
-        try { pixels = await _worker!.Run<IAiWorkerApi, ArrayBuffer>(s => s.DrawAsync(sent, body, hear, ct)); }
+        try { pixels = await AskAsync(w => w.Run<IAiWorkerApi, ArrayBuffer>(s => s.DrawAsync(sent, body, hear, ct))); }
         catch (Exception) when (ct.IsCancellationRequested) { throw new OperationCanceledException(ct); }
         return (pixels, made.GetProperty("width").GetInt32(), made.GetProperty("height").GetInt32(), made.GetProperty("seed").GetInt32(), made.GetProperty("model").GetString()!, made.GetProperty("inferenceMs").GetDouble());
     }
@@ -261,7 +305,6 @@ public sealed class AiWorkerClient : IAiFrameChannel
     /// <param name="ct">Stops it.</param>
     public async Task<AiGeneratedVideo> MakeVideoAsync(AiVideoRequest request, ArrayBuffer? pictures = null, CancellationToken ct = default)
     {
-        if (_worker == null) await InitAsync();
         using var none = new Uint8Array(0);
         using var sent = pictures ?? none.Buffer;
         var body = JsonSerializer.Serialize(request with { First = request.First is { } first ? first with { Rgba = [] } : null, Last = request.Last is { } last ? last with { Rgba = [] } : null }, AiWorkerServer.Pictures);
@@ -273,7 +316,7 @@ public sealed class AiWorkerClient : IAiFrameChannel
             else made = said;
         };
         ArrayBuffer file;
-        try { file = await _worker!.Run<IAiWorkerApi, ArrayBuffer>(s => s.MakeVideoAsync(sent, body, hear, ct)); }
+        try { file = await AskAsync(w => w.Run<IAiWorkerApi, ArrayBuffer>(s => s.MakeVideoAsync(sent, body, hear, ct))); }
         catch (Exception) when (ct.IsCancellationRequested) { throw new OperationCanceledException(ct); }
         return new(new(made.GetProperty("mediaType").GetString()!, [], file), made.GetProperty("width").GetInt32(), made.GetProperty("height").GetInt32(), made.GetProperty("frames").GetInt32(), made.GetProperty("frameRate").GetInt32(),
             made.GetProperty("seed").GetInt32(), made.GetProperty("model").GetString()!, made.GetProperty("inferenceMs").GetDouble());
@@ -285,7 +328,6 @@ public sealed class AiWorkerClient : IAiFrameChannel
     /// <param name="ct">Stops it, at the latest when the next part of the model would be loaded.</param>
     public async Task<(ArrayBuffer Glb, int Seed, string Model, double InferenceMs)> MakeMeshAsync(AiMeshRequest request, ArrayBuffer picture, CancellationToken ct = default)
     {
-        if (_worker == null) await InitAsync();
         using var sent = picture;
         var body = JsonSerializer.Serialize(request with { Picture = request.Picture with { Rgba = [] } }, AiWorkerServer.Pictures);
         var made = default(JsonElement);
@@ -296,7 +338,7 @@ public sealed class AiWorkerClient : IAiFrameChannel
             else made = said;
         };
         ArrayBuffer file;
-        try { file = await _worker!.Run<IAiWorkerApi, ArrayBuffer>(s => s.MakeMeshAsync(sent, body, hear, ct)); }
+        try { file = await AskAsync(w => w.Run<IAiWorkerApi, ArrayBuffer>(s => s.MakeMeshAsync(sent, body, hear, ct))); }
         catch (Exception) when (ct.IsCancellationRequested) { throw new OperationCanceledException(ct); }
         return (file, made.GetProperty("seed").GetInt32(), made.GetProperty("model").GetString()!, made.GetProperty("inferenceMs").GetDouble());
     }
@@ -339,13 +381,32 @@ public sealed class AiWorkerClient : IAiFrameChannel
     public async Task<(string Text, string Model, double InferenceMs)> TranscribeAsync(
         Float32Array samples, int sampleRate, string? language = null)
     {
-        if (_worker == null) await InitAsync();
+        var heard = await TranscribeAsync(samples, sampleRate, new AiTranscribeOptions { Language = language }).ConfigureAwait(false);
+        return (heard.Text, heard.Model, heard.InferenceMs);
+    }
+
+    /// <summary>Transcribe mono PCM, with the times of the sentences (for subtitles) or with another model if <paramref name="options"/> ask for it.</summary>
+    /// <param name="samples">Mono PCM in [-1, 1].</param>
+    /// <param name="sampleRate">Sample rate of <paramref name="samples"/>.</param>
+    /// <param name="options">Language, times and model.</param>
+    public async Task<AiTranscription> TranscribeAsync(float[] samples, int sampleRate, AiTranscribeOptions options)
+    {
+        using var typed = new Float32Array(samples);
+        return await TranscribeAsync(typed, sampleRate, options).ConfigureAwait(false);
+    }
+
+    /// <summary>Transcribe transferable PCM, with the times of the sentences (for subtitles) or with another model if <paramref name="options"/> ask for it.</summary>
+    /// <param name="samples">Mono PCM in [-1, 1]. Its buffer moves to the worker and is empty afterwards.</param>
+    /// <param name="sampleRate">Sample rate of <paramref name="samples"/>.</param>
+    /// <param name="options">Language, times and model.</param>
+    public async Task<AiTranscription> TranscribeAsync(Float32Array samples, int sampleRate, AiTranscribeOptions options)
+    {
         ArgumentNullException.ThrowIfNull(samples);
-        var meta = JsonSerializer.Serialize(new { sample_rate = sampleRate, language }, J);
+        var meta = JsonSerializer.Serialize(new { sample_rate = sampleRate, language = options.Language, times = options.Times, model = options.Model }, J);
         // Transfer neuters the buffer; wrap ownership for the call.
         var buffer = samples.Buffer;
-        var json = await _worker!.Run<IAiWorkerApi, string>(
-            s => s.TranscribePcmAsync(buffer, meta));
+        var json = await AskAsync(w => w.Run<IAiWorkerApi, string>(
+            s => s.TranscribePcmAsync(buffer, meta)));
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
         if (root.TryGetProperty("error", out var err))
@@ -374,10 +435,15 @@ public sealed class AiWorkerClient : IAiFrameChannel
                 + $"graph {D("decode_graph_ms") / n:F1}ms + argmax {D("decode_argmax_ms") / n:F1}ms");
         }
 
-        return (
+        return new(
             root.TryGetProperty("text", out var t) ? t.GetString() ?? "" : "",
             root.TryGetProperty("model", out var m) ? m.GetString() ?? "" : "",
-            root.TryGetProperty("inference_ms", out var im) ? im.GetDouble() : 0);
+            root.TryGetProperty("inference_ms", out var im) ? im.GetDouble() : 0)
+        {
+            Language = root.TryGetProperty("language", out var l) ? l.GetString() : null,
+            Sentences = root.TryGetProperty("segments", out var said) && said.ValueKind == JsonValueKind.Array
+                ? [.. said.EnumerateArray().Select(s => new AiSpokenSentence(s.GetProperty("start").GetDouble(), s.GetProperty("end").GetDouble(), s.GetProperty("text").GetString() ?? ""))] : [],
+        };
     }
 
     /// <summary>
@@ -465,12 +531,11 @@ public sealed class AiWorkerClient : IAiFrameChannel
     public async Task<(bool SpeechActive, float Probability, (long Start, int Length)[] Spans,
         double MeanFrameMs)> VadAsync(Float32Array samples, bool reset = false, bool flush = false)
     {
-        if (_worker == null) await InitAsync();
         ArgumentNullException.ThrowIfNull(samples);
         var meta = JsonSerializer.Serialize(new { reset, flush }, J);
         var buffer = samples.Buffer;
-        var json = await _worker!.Run<IAiWorkerApi, string>(
-            s => s.VadPcmAsync(buffer, meta));
+        var json = await AskAsync(w => w.Run<IAiWorkerApi, string>(
+            s => s.VadPcmAsync(buffer, meta)));
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
         if (root.TryGetProperty("error", out var err))
@@ -523,7 +588,6 @@ public sealed class AiWorkerClient : IAiFrameChannel
         string text, string referenceText, float[] referenceSamples, int referenceSampleRate,
         int? maxSpokenCharacters = null, int? noiseSeed = null, CancellationToken ct = default)
     {
-        if (_worker == null) await InitAsync();
         var body = JsonSerializer.Serialize(new
         {
             text,
@@ -537,8 +601,8 @@ public sealed class AiWorkerClient : IAiFrameChannel
         // ⚠️ A List.Add, not `metaJson = m`. Run takes an EXPRESSION TREE, and an expression tree may not
         // contain an assignment - a method call is the way to get a value out of the callback.
         var meta = new List<string>(1);
-        var buffer = await _worker!.Run<IAiWorkerApi, ArrayBuffer>(
-            s => s.SpeakPcmAsync(body, new Action<string>(meta.Add), ct));
+        var buffer = await AskAsync(w => w.Run<IAiWorkerApi, ArrayBuffer>(
+            s => s.SpeakPcmAsync(body, new Action<string>(meta.Add), ct)));
         var metaJson = meta.Count > 0 ? meta[0] : null;
 
         using var view = new Float32Array(buffer);
@@ -899,10 +963,9 @@ public sealed class AiWorkerClient : IAiFrameChannel
     public async Task<(double Seconds, double SpeechSeconds)> PrepareVoiceAsync(string voiceId, string displayName, string referenceText, Float32Array samples, int sampleRate, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(samples);
-        if (_worker == null) await InitAsync();
         var meta = JsonSerializer.Serialize(new AiWorkerServer.VoiceToPrepare(voiceId, displayName, referenceText, sampleRate), AiWorkerServer.Voices);
         var buffer = samples.Buffer;
-        var json = await _worker!.Run<IAiWorkerApi, string>(s => s.PrepareVoicePcmAsync(buffer, meta, ct));
+        var json = await AskAsync(w => w.Run<IAiWorkerApi, string>(s => s.PrepareVoicePcmAsync(buffer, meta, ct)));
         var about = JsonSerializer.Deserialize<AiWorkerServer.PreparedAbout>(json, AiWorkerServer.Voices)!;
         return (about.ReferenceSeconds, about.ReferenceSpeechSeconds);
     }
@@ -910,8 +973,7 @@ public sealed class AiWorkerClient : IAiFrameChannel
     /// <summary>Forget a recorded voice. False: there was none of that id.</summary>
     public async Task<bool> ForgetVoiceAsync(string voiceId)
     {
-        if (_worker == null) await InitAsync();
-        return await _worker!.Run<IAiWorkerApi, bool>(s => s.ForgetVoiceAsync(voiceId));
+        return await AskAsync(w => w.Run<IAiWorkerApi, bool>(s => s.ForgetVoiceAsync(voiceId)));
     }
 
     /// <summary>The voices already prepared in the worker.</summary>
@@ -934,7 +996,6 @@ public sealed class AiWorkerClient : IAiFrameChannel
         SpeakInVoicePcmJsAsync(string text, string voiceId, int? maxSpokenCharacters = null,
         int? noiseSeed = null, bool listenBack = false, CancellationToken ct = default)
     {
-        if (_worker == null) await InitAsync();
         var body = JsonSerializer.Serialize(new
         {
             text,
@@ -945,8 +1006,8 @@ public sealed class AiWorkerClient : IAiFrameChannel
         }, J);
 
         var meta = new List<string>(1);
-        var buffer = await _worker!.Run<IAiWorkerApi, ArrayBuffer>(
-            s => s.SpeakPcmAsync(body, new Action<string>(meta.Add), ct));
+        var buffer = await AskAsync(w => w.Run<IAiWorkerApi, ArrayBuffer>(
+            s => s.SpeakPcmAsync(body, new Action<string>(meta.Add), ct)));
 
         var view = new Float32Array(buffer);
         if (meta.Count == 0) return (view, 24000, "", 0, text);

@@ -179,13 +179,13 @@ public partial class Home : IDisposable
         var location = JS.Get<string>("location.href");
         if (location.Contains("worker=dedicated", StringComparison.OrdinalIgnoreCase))
             Ai.PreferSharedWorker = false;
-        // ?worker=shared is now a no-op against the default, kept so the choice is explicit either way.
+        // ?worker=shared: also in Safari, where the default is a worker of the page's own (AiWorkerClient.SharedWorkerInSafari).
         if (location.Contains("worker=shared", StringComparison.OrdinalIgnoreCase))
-            Ai.PreferSharedWorker = true;
+            Ai.PreferSharedWorker = Ai.SharedWorkerInSafari = true;
         // ?bench=1 runs the window-vs-worker cost benchmarks once, before anything is loaded.
         if (location.Contains("bench=1", StringComparison.OrdinalIgnoreCase))
             Ai.RunStartupBenchmarks = true;
-        _status = Ai.PreferSharedWorker ? "Attaching shared worker, requesting WebGPU…" : "Attaching DEDICATED worker, requesting WebGPU…";
+        _status = Ai.UsesSharedWorker ? "Attaching shared worker, requesting WebGPU…" : "Attaching DEDICATED worker, requesting WebGPU…";
         StateHasChanged();
         try
         {

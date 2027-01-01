@@ -47,6 +47,7 @@ public static class AiTestSuiteRunner
         typeof(WorkerMemoryTests),
         typeof(WorkerEmbeddingTests),
         typeof(LostDeviceTests),
+        typeof(EndedWorkerTests),
         typeof(ChatPictureTests),
         typeof(ChatLengthTests),
         typeof(JsonAnswerTests),
@@ -217,7 +218,7 @@ public static class AiTestSuiteRunner
         }
         else if (worker.Equals("shared", StringComparison.OrdinalIgnoreCase))
         {
-            client.PreferSharedWorker = true;
+            client.PreferSharedWorker = client.SharedWorkerInSafari = true;
             Console.WriteLine("[AiTestSuiteRunner] worker=shared");
         }
     }

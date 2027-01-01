@@ -93,7 +93,7 @@ nowhere, and the registry can forget one person or everyone. Licences: YuNet MIT
 
 | Engine | Model | What it does | Licence of the model |
 |---|---|---|---|
-| `AiSpeechEngine` | Whisper (default `whisper-tiny`) or Parakeet TDT 0.6B v3 (set `ModelRepo`) | Transcribes a finished utterance. Parakeet: 3.75% WER on 60 LibriSpeech clips at a 168 ms median (Whisper tiny: 11.53%). | Whisper: Apache 2.0. Parakeet: CC BY 4.0 |
+| `AiSpeechEngine` | Whisper (default `whisper-tiny`) or Parakeet TDT 0.6B v3 (set `ModelRepo`, or name it in a call: `AiTranscribeOptions.Model`) | Transcribes a finished utterance, and says when each sentence was said (`AiTranscribeOptions.Times`; checked on speech of known times: Whisper tiny within 0.33 s, Parakeet within 0.48 s). Parakeet: 3.75% WER on 60 LibriSpeech clips at a 168 ms median (Whisper tiny: 11.53%). | Whisper: Apache 2.0. Parakeet: CC BY 4.0 |
 | `AiStreamingSpeechEngine` | NVIDIA Nemotron Speech Streaming 0.6B | Words while they are spoken: `BeginAsync()`, feed 16 kHz audio to the stream, `FinishAsync()`. 5.63% WER; a 160 ms chunk in ~70 ms. One stream at a time. | [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/) |
 | `AiVadEngine` | Silero | Where an utterance starts and stops; returns spans into the caller's own stream, not audio. | MIT |
 | `AiTurnEngine` | Smart Turn v3.2 | How likely the speaker is finished, judged from the last 8 s of audio. | BSD 2-Clause |

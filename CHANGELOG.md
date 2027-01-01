@@ -4,6 +4,13 @@ Notable changes per release. Stable from 1.1.0.
 
 ## 1.8.2 (unreleased)
 
+- **Fixed: in Safari a model of 1.7B never finished loading, nor did the second load of a smaller one (a chat that outgrew 4,096 tokens, another model and back).** Safari gives a page that was reached from another site a
+  shared worker in a process of its own, and ends that without a word at about 1.5 GB of graphics memory; the page waited for ever. In Safari each page now gets a worker of its own, which may hold several times that. Two tabs then load a model
+  twice; `AiWorkerClient.SharedWorkerInSafari` asks for the shared one. Found by Worf (BrainSpawn). Measured with `tools/browser-probes/worker_memory.js`.
+- **Fixed: a page waited for ever when the browser had ended its worker.** What was asked of it now ends with an error (`worker-gone`, `AiWorkerGoneException`), `AiWorkerClient.OnWorkerGone` tells the app, and the next request starts a new
+  worker. Gated by `EndedWorkerTests`.
+- **Speech to text says when each sentence was said,** for subtitles: `"times": true` in `/api/transcribe`, `AiTranscribeOptions.Times` in C# and in the page. A call can also name the model, `whisper-tiny` or `parakeet-tdt-0.6b-v3`.
+  Gated by `speech-long-test` and `AiSpeechTests`.
 - **Embeddings in the browser:** `AiWorkerClient.EmbedAsync` turns texts into numbers that are close together when the texts mean something similar, with all-MiniLM-L6-v2 (46 MB) in the page's worker. The chat model stays loaded
   beside it, always: where the room is short, the embeddings are refused (`model_room`). Nothing is downloaded without a pull. [Embeddings](Docs/protocols.md#embeddings). `AiApiRouter.InstalledEmbeddingsOnly` and
   `AiEmbeddingEngine.MayDrop` give other hosts the same; `AiModelChoice.CanChat` tells such a model from one to chat with. Gated by `WorkerEmbeddingTests`.

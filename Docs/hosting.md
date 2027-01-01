@@ -100,6 +100,11 @@ hub (HTTP + HuggingFace CDN) straight onto the GPU and cache in OPFS via `HubMod
 different kinds (LLM, SD-Turbo, speech, voice) share the device under SpawnDev.ILGPU.ML's `ModelResidency`, which evicts only when a
 new model does not fit (see [engines.md](engines.md#gpu-residency)).
 
+All tabs of a site share one worker, and so one model. In Safari, and in every browser on an iPhone or iPad, each tab has a worker of its own (1.8.2+): Safari ends a shared worker as soon as it holds about 1.5 GB of graphics memory,
+when the page was reached from another site. `AiWorkerClient.SharedWorkerInSafari` asks for a shared one all the same.
+
+A browser can end a worker that needs too much memory. The request it was working on then fails with an error frame named `worker-gone` (1.8.2+), `AiWorkerClient.OnWorkerGone` tells the app, and the next request starts a new worker.
+
 Register in DI in **all** scopes (the same `Program.cs` runs in window and worker; only the worker
 instance touches the GPU):
 
