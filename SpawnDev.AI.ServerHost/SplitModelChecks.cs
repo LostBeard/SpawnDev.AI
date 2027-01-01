@@ -394,14 +394,14 @@ static class SplitModelChecks
         }
         finally { Directory.Delete(folder, true); }
 
-        // The same choice on the local disk: beside the model, in the folder MTP under it, and in the folder above
+        // The same choice on the local disk: beside the model, in the folder MTP under it, in the folder above, and in the folder MTP of that one
         var disk = Directory.CreateTempSubdirectory("split-model-test-beside").FullName;
         try
         {
             void Put(string file) { var path = Path.Combine(disk, file); Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllBytes(path, Header("gemma4", 1)); }
-            foreach (var file in new[] { "a/one-Q4_K_M.gguf", "a/mtp-two-Q8_0.gguf", "a/mtp-one-BF16.gguf", "a/mtp-one-Q8_0.gguf", "b/three-Q4_K_M.gguf", "b/MTP/mtp-three-Q8_0.gguf", "c/Q4/four-Q4_K_M.gguf", "c/mtp-four.gguf", "d/five-Q4_K_M.gguf" }) Put(file);
+            foreach (var file in new[] { "a/one-Q4_K_M.gguf", "a/mtp-two-Q8_0.gguf", "a/mtp-one-BF16.gguf", "a/mtp-one-Q8_0.gguf", "b/three-Q4_K_M.gguf", "b/MTP/mtp-three-Q8_0.gguf", "c/Q4/four-Q4_K_M.gguf", "c/mtp-four.gguf", "d/five-Q4_K_M.gguf", "e/Q4/six-Q4_K_M.gguf", "e/MTP/mtp-six-Q8_0.gguf" }) Put(file);
             var found = LocalModels.FindFolder(disk).ToDictionary(m => m.Name, m => string.Join(", ", m.DraftFiles.Select(Path.GetFileName)));
-            check(found.Count == 4 && found.Values.Order(StringComparer.Ordinal).SequenceEqual(["", "mtp-four.gguf", "mtp-one-Q8_0.gguf, mtp-one-BF16.gguf, mtp-two-Q8_0.gguf", "mtp-three-Q8_0.gguf"]),
+            check(found.Count == 5 && found.Values.Order(StringComparer.Ordinal).SequenceEqual(["", "mtp-four.gguf", "mtp-one-Q8_0.gguf, mtp-one-BF16.gguf, mtp-two-Q8_0.gguf", "mtp-six-Q8_0.gguf", "mtp-three-Q8_0.gguf"]),
                 $"files beside a model on the disk: {string.Join("; ", found.Select(f => $"{f.Key}: {f.Value}"))}");
         }
         finally { Directory.Delete(disk, true); }

@@ -68,9 +68,11 @@ static class LocalModelChecks
             var bytes = Path.Combine(folder, "hf", "models--Big--Cut-GGUF", "blobs", "f" + (9 - no));
             if (linked) { Directory.CreateDirectory(Path.GetDirectoryName(bytes)!); File.Move(part, bytes); File.CreateSymbolicLink(part, bytes); }
         }
+        Copy("hf", "models--Big--Cut-GGUF", "snapshots", "1", "MTP", "mtp-cut-Q8_0.gguf");
         var hf = LocalModels.FindHuggingFace(Path.Combine(folder, "hf"));
         Check(hf is [{ Name: "hf.co/Big/Cut-GGUF:Q6_K", Parts.Count: 3, Owner: "Hugging Face" } cut, { Name: "hf.co/Some-One/Toy--Model-GGUF:Q4_K_M", SizeBytes: 1_185_376, Parts.Count: 1, Owner: "Hugging Face" }] && cut.SizeBytes == pieces.Sum(p => (long)p.Length) && cut.Path == cut.Parts[0],
             $"Hugging Face ({(linked ? "links" : "copies")}), without helpers and models with a missing file: {string.Join(", ", hf.Select(m => m.Name))}");
+        Check(hf.All(m => m.DraftFiles.Count == 1), $"the small model that drafts is found beside each, also from a quantization's own folder: {string.Join(", ", hf.Select(m => m.DraftFiles.Count))}");
 
         Copy("lms", "bartowski", "Toy-GGUF", "Toy-IQ3_XS.gguf"); Copy("lms", "bartowski", "Toy-GGUF", "Toy-bf16.gguf"); Copy("lms", "bartowski", "Toy-GGUF", "toy-of-qwen3.gguf");
         var lms = LocalModels.FindLmStudio(Path.Combine(folder, "lms"));

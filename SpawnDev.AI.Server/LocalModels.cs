@@ -90,8 +90,9 @@ public static partial class LocalModels
             var folder = System.IO.Path.GetDirectoryName(path)!;
             var beside = eyes[folder].Any() ? eyes[folder] : folder.Length > root.Length && System.IO.Path.GetDirectoryName(folder) is { } above ? eyes[above] : [];
             if (beside.Any()) model = model with { VisionFiles = [.. VisionPart.InOrder(beside, path).Select(Real).OfType<FileInfo>().Select(f => f.FullName)] };
-            // beside it, in a folder of their own under it (as in Unsloth's repositories), or in the folder above
-            var small = new[] { folder, System.IO.Path.Combine(folder, "MTP"), folder.Length > root.Length ? System.IO.Path.GetDirectoryName(folder) : null }.OfType<string>().Select(f => drafts[f]).FirstOrDefault(f => f.Any());
+            // beside it, in a folder of their own under it (as in Unsloth's repositories), or the same from the folder above: a large model in several files has a folder for each quantization
+            var upper = folder.Length > root.Length ? System.IO.Path.GetDirectoryName(folder) : null;
+            var small = new[] { folder, System.IO.Path.Combine(folder, "MTP"), upper, upper == null ? null : System.IO.Path.Combine(upper, "MTP") }.OfType<string>().Select(f => drafts[f]).FirstOrDefault(f => f.Any());
             if (small != null) model = model with { DraftFiles = [.. DraftPart.InOrder(small, path).Select(Real).OfType<FileInfo>().Select(f => f.FullName)] };
             if (!found.TryGetValue(name, out var other) || other.ModifiedUtc < model.ModifiedUtc) found[name] = model;
         }

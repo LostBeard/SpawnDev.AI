@@ -29,13 +29,18 @@ internal static class DraftPart
     /// <param name="files">Each opens one.</param>
     public static async Task<Stream?> OpenAsync(GGUFModel model, long modelBytes, IReadOnlyList<Func<CancellationToken, Task<Stream?>>> files, Accelerator accelerator, int maxSeqLen, ModelSettings? settings, bool withAdapter, CancellationToken ct)
     {
-        if (files.Count == 0 || withAdapter || settings?.Drafts == false || !HasUse(model)) return null;
         bool asked = settings?.Drafts == true;
-        if (!asked && !GgufGenerator.DraftModelServes(accelerator, model)) return null;
+        if (files.Count == 0) return Without("there is none beside it");
+        if (settings?.Drafts == false) return Without("the settings say so");
+        if (withAdapter) return Without("it does not know the adapter");
+        if (!HasUse(model)) return Without($"the engine has no use for one with {model.Architecture}");
+        if (!asked && !GgufGenerator.DraftModelServes(accelerator, model)) return Without("it brings nothing on this device");
+        bool any = false;
         foreach (var open in files)
         {
             var file = await open(ct).ConfigureAwait(false);
             if (file == null) continue;
+            any = true;
             string? why;
             try
             {
@@ -44,15 +49,23 @@ internal static class DraftPart
                 if (why == null)
                 {
                     file.Seek(0, SeekOrigin.Begin);
+                    Console.WriteLine($"[SpawnDev.AI] loaded with the small model that drafts for it ({file.Length >> 20:N0} MB)");
                     return file;
                 }
             }
             catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or EndOfStreamException or InvalidDataException) { why = ex.Message; }     // no GGUF file: the model is fine without it
             catch { await file.DisposeAsync().ConfigureAwait(false); throw; }
             await file.DisposeAsync().ConfigureAwait(false);
-            Console.WriteLine($"[SpawnDev.AI] loaded without the small model that drafts for it: {why}");
+            Without(why);
         }
-        return null;
+        return any ? null : Without("there is none here");
+
+        // one line for every load, so that a log says whether a speed was measured with drafts
+        static Stream? Without(string why)
+        {
+            Console.WriteLine($"[SpawnDev.AI] loaded without a small model that drafts for it: {why}");
+            return null;
+        }
     }
 
     private static string? WhyNoRoom(GGUFModel model, long modelBytes, long bytes, Accelerator accelerator, int maxSeqLen, ModelSettings? settings)
