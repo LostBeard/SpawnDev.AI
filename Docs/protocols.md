@@ -232,6 +232,11 @@ The final `/api/chat` and `/api/generate` frame carries Ollama's timing fields: 
 measure is omitted rather than sent as 0. Library callers get the same split as `AiChatResult.Timings` /
 `AiChatUsage` (see [engines.md](engines.md#chat-aichatengine-modelregistry)).
 
+## Streams while a model loads
+
+A stream begins when the model is loaded and the prompt fits, so that a refusal is a real 400 or 409. When that takes longer than `AiApiRouter.StreamStartsWithin` (30 seconds), the stream of an OpenAI or Anthropic route begins anyway,
+and a refusal is an error event in it. A stream that is silent gets a sign of life every 10 seconds (`AiApiRouter.StreamPulse`): a `ping` event for Anthropic, a comment line for OpenAI.
+
 ## Tool calling on every surface
 
 When a request carries no client tools, the engine injects the registered server tools, parses the

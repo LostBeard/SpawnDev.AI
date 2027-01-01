@@ -117,6 +117,12 @@ public sealed partial class AiApiRouter
     public TimeSpan StreamPulse { get; set; } = TimeSpan.FromSeconds(10);
 
     /// <summary>
+    /// When a stream begins at the latest, on the routes that <see cref="StreamPulse"/> is for. It begins when the model is loaded and the prompt fits, so that a refusal is a real 400 or 409. While a model loads for long, or another
+    /// request runs, a client would see nothing at all until then, and give up: after this time it gets the headers and the signs of life, and a refusal comes as an error event. Zero: it waits for the model.
+    /// </summary>
+    public TimeSpan StreamStartsWithin { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
     /// Route one request. Returns false when the (method, path) is not part of this API (the host
     /// decides what a miss means - 404 on HTTP, an error frame on a worker port).
     /// </summary>
@@ -1061,6 +1067,7 @@ public sealed partial class AiApiRouter
         await using var alive = new PulsingTransport(t, StreamPulse, quiet => quiet.WriteRawAsync(": still working\n\n"));
         t = alive;
         var start = Once(() => t.StartEventStreamAsync(AiEventStreamKind.Sse));
+        alive.StartWithin(StreamStartsWithin, start);
         bool first = true;
         async Task Say(string kind, string text)
         {
@@ -1332,6 +1339,7 @@ public sealed partial class AiApiRouter
             await t.WriteEventAsync("message_start", new { type = "message_start", message = new { id, type = "message", role = "assistant", model, content = Array.Empty<object>(), stop_reason = (string?)null, stop_sequence = (string?)null, usage = new { input_tokens = 0, output_tokens = 1 } } });
             if (request.Think != true) await Open("text");
         });
+        alive.StartWithin(StreamStartsWithin, start);
         request.OnThinking = async thought =>
         {
             await start();
@@ -1362,10 +1370,11 @@ public sealed partial class AiApiRouter
     }
 
     // The stream's beginning, which the engine asks for when it has taken the request, and the first delta if there was no prompt (AiChatEngine.ChatStreamAsync).
+    // A timer may ask for it at the same time (PulsingTransport.StartWithin): each caller waits until it is written.
     private static Func<Task> Once(Func<Task> action)
     {
-        bool done = false;
-        return () => { if (done) return Task.CompletedTask; done = true; return action(); };
+        var begun = new Lazy<Task>(action);
+        return () => begun.Value;
     }
 
     // ── Request parsing (protocol JSON → contracts) ──

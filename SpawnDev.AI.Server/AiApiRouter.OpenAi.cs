@@ -39,6 +39,7 @@ public sealed partial class AiApiRouter
         await using var alive = new PulsingTransport(t, StreamPulse, quiet => quiet.WriteRawAsync(": still working\n\n"));
         t = alive;
         var start = Once(() => t.StartEventStreamAsync(AiEventStreamKind.Sse));
+        alive.StartWithin(StreamStartsWithin, start);
         var streamed = await _engine.ChatStreamAsync(request, async delta => { await start(); await t.WriteEventAsync(null, Frame(delta, null)); }, start, t.Aborted);
         await start();
         await t.WriteEventAsync(null, Frame("", FinishReason(streamed)));
@@ -129,6 +130,7 @@ public sealed partial class AiApiRouter
             await Event("response.created", new() { ["response"] = Response("in_progress", [], null) });
             await Event("response.in_progress", new() { ["response"] = Response("in_progress", [], null) });
         });
+        alive.StartWithin(StreamStartsWithin, start);
         request.OnThinking = async part =>
         {
             await start();
@@ -190,9 +192,10 @@ public sealed partial class AiApiRouter
             await alive.DisposeAsync();
             await Event("response." + Status(res), new() { ["response"] = Response(Status(res), items, res) });
         }
-        catch (Exception ex) when (started && ex is NotSupportedException or ModelNotAssignedException or ModelDrainingException && !t.Aborted.IsCancellationRequested)
+        catch (Exception ex) when (started && ex is NotSupportedException or ModelNotAssignedException or ModelDrainingException or ModelNoRoomException && !t.Aborted.IsCancellationRequested)
         {
             // Before the start it is an error status (RefusalsAsBadRequest, ChatRoute). Now only this protocol's own last word is understood.
+            await start();      // a timer may be at it (StartWithin): its two events come first
             await Event("response.failed", new() { ["response"] = Response("failed", items, null, ex.Message) });
         }
     }

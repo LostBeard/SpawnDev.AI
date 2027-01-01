@@ -40,7 +40,8 @@ internal static class OllamaClientChecks
             new(Toy, "ggml-org/models", "tinyllamas/stories260K.gguf", 1_185_376, "A toy."),
             new(Other, "Qwen/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q8_0.gguf", 639_446_688, "Never downloaded here."),
         ]);
-        await using var registry = new ModelRegistry(provider, accelerator, 8192) { ContextLengthFor = name => name == Toy ? 1024 : 0 };
+        int loading = 0;   // ms that a load takes longer
+        await using var registry = new ModelRegistry(provider, accelerator, 8192) { ContextLengthFor = name => name == Toy ? 1024 : 0, BeforeLoad = (_, _, ct) => loading > 0 ? Task.Delay(loading, ct) : Task.CompletedTask };
         AiChatPass? pass = null;
         int silence = 0;   // ms between the last word and the end of the answer
         var engine = new AiChatEngine(registry) { PassObserver = p => { pass = p; if (silence > 0) Thread.Sleep(silence); }, PerfLog = Console.WriteLine };
@@ -250,8 +251,36 @@ internal static class OllamaClientChecks
                 .SequenceEqual(never.Select(e => e.Split('\n')[0]).Where(l => l.StartsWith("event")).Distinct()), $"{path}: {often.Length - rest.Length} signs of life between {rest.Length} events, first {often[0].Split('\n')[0][..12]}, last {often[^1].Split('\n')[0]}");
             Check(!never.Contains(sign), $"{path}: none when they are turned off");
         }
-        router.StreamPulse = TimeSpan.FromSeconds(10);
         silence = 0;
+
+        // A model that loads for long: the stream begins meanwhile, with signs of life, and ends as usual. What is refused after that is an error event; before that time it is a real 400.
+        router.StreamPulse = TimeSpan.FromMilliseconds(100);
+        foreach (var (path, sign, begins) in new[] { ("/v1/messages", "event: ping\ndata: {\"type\":\"ping\"}", "event: message_start"), ("/v1/chat/completions", ": still working", ": still working"), ("/v1/completions", ": still working", ": still working"), ("/v1/responses", ": still working", "event: response.created") })
+        {
+            async Task<(int Status, double Headers, double All, string[] Events)> Load(bool tooLong, double within)
+            {
+                await registry.EvictAsync(Toy); loading = 1500; router.StreamStartsWithin = TimeSpan.FromSeconds(within);
+                string said = tooLong ? string.Concat(Enumerable.Repeat("Once upon a time there was a dog. ", 600)) : "Once upon a time";
+                object body = path switch
+                {
+                    "/v1/completions" => new { model = Toy, max_tokens = 8, temperature = 0, stream = true, prompt = said },
+                    "/v1/responses" => new { model = Toy, max_output_tokens = 16, temperature = 0, stream = true, input = said },
+                    _ => new { model = Toy, max_tokens = 8, temperature = 0, stream = true, messages = new[] { new { role = "user", content = said } } },
+                };
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json") };
+                using var answer = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead); double headers = clock.Elapsed.TotalMilliseconds;
+                var events = (await answer.Content.ReadAsStringAsync()).Split("\n\n", StringSplitOptions.RemoveEmptyEntries); loading = 0;
+                return ((int)answer.StatusCode, headers, clock.Elapsed.TotalMilliseconds, events);
+            }
+            var (early, late) = (await Load(false, 0.2), await Load(false, 0));
+            Check(early.Status == 200 && early.Headers < 1200 && early.All >= 1400 && early.Events[0].StartsWith(begins) && early.Events.Count(e => e == sign) >= 5 && early.Events[^1] != sign && !early.Events.Any(e => e.Contains("\"error\":{")),
+                $"{path}: headers after {early.Headers:F0} ms of a load that took {early.All:F0}, {early.Events.Count(e => e == sign)} signs of life, last {early.Events[^1].Split('\n')[0]}");
+            Check(late.Status == 200 && late.Headers >= 1400, $"{path}: turned off, the headers come with the model, after {late.Headers:F0} ms");
+            var (soon, after) = (await Load(true, 30), await Load(true, 0.2));
+            Check(soon.Status == 400 && after.Status == 200 && after.Events[^1] != sign && after.Events.Any(e => e.Contains("error")), $"{path}, a prompt that is too long: {soon.Status} before the stream has begun, then {after.Status} with {after.Events[^1][..Math.Min(90, after.Events[^1].Length)].Replace('\n', ' ')}");
+        }
+        router.StreamPulse = TimeSpan.FromSeconds(10); router.StreamStartsWithin = TimeSpan.FromSeconds(30);
 
         // A program that passes tools and asks for a stream gets one. It was a JSON body, of which OpenAI's own library (2.15.0) reads nothing: no text, no call, no error.
         // The call itself needs a model that can make one; here is what surrounds it. The token counts come when they are asked for, as that library always does.

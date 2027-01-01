@@ -15,6 +15,7 @@ internal sealed class PulsingTransport : IAiServerTransport, IAsyncDisposable
     private long _last;
     private bool _over;
     private Task _beating = Task.CompletedTask;
+    private Task _late = Task.CompletedTask;
 
     /// <param name="every">How long a silence gets before a sign is written. Zero or less: never.</param>
     /// <param name="sign">Writes it, in the words of the protocol.</param>
@@ -35,6 +36,22 @@ internal sealed class PulsingTransport : IAiServerTransport, IAsyncDisposable
     {
         await WriteAsync(() => _inner.StartEventStreamAsync(kind)).ConfigureAwait(false);
         if (_every > TimeSpan.Zero) _beating = BeatAsync();
+    }
+
+    /// <summary>
+    /// Has the stream begin after this time if it has not by then: a model that loads for long, or a request before this one. A client sees no headers until then, and many give up. What is refused
+    /// later is an event of the stream and no status any more.
+    /// </summary>
+    /// <param name="after">Zero or less: never by itself.</param>
+    /// <param name="start">What begins the stream. It may be called by others too, and must then do so only once.</param>
+    public void StartWithin(TimeSpan after, Func<Task> start)
+    {
+        if (after > TimeSpan.Zero) _late = LateAsync();
+        async Task LateAsync()
+        {
+            try { await Task.Delay(after, _ended.Token).ConfigureAwait(false); await start().ConfigureAwait(false); }
+            catch (Exception) { }   // the answer is over, or the client is gone: whoever writes next finds that out
+        }
     }
 
     private async Task WriteAsync(Func<Task> write)
@@ -64,6 +81,7 @@ internal sealed class PulsingTransport : IAiServerTransport, IAsyncDisposable
         if (_over) return;
         _over = true;
         await _ended.CancelAsync().ConfigureAwait(false);
+        await _late.ConfigureAwait(false);      // first: it may begin the signs
         await _beating.ConfigureAwait(false);
         _ended.Dispose();
     }
