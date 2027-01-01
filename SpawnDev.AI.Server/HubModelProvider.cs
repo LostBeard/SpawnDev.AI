@@ -329,6 +329,12 @@ public sealed class HubModelProvider : IAiModelProvider
     /// </summary>
     public Func<HubModelOption, long, CancellationToken, Task<string?>>? RefusePull { get; set; }
 
+    /// <summary>Given a chat model's header before a pull downloads the rest: throws <see cref="ModelNoRoomException"/> when the device can never hold it (<see cref="ModelRegistry.MostBytes"/>).</summary>
+    internal Action<string, GGUFModel, long>? CheckRoom { get; set; }
+
+    /// <summary>Whether the device ends the page that holds more than its budget (an iPhone): prompts are then read in parts that fit in what is left.</summary>
+    internal Func<bool>? MemoryHasAnEnd { get; set; }
+
     /// <inheritdoc />
     public async Task PullAsync(string name, Func<AiPullProgress, Task> report, CancellationToken ct = default)
     {
@@ -354,6 +360,7 @@ public sealed class HubModelProvider : IAiModelProvider
         long started = 0;
         if (caching.Store is IResumableModelStore resumable)
             foreach (var part in KeysOf(opt, caching)) started += (await resumable.GetStateAsync(part, ct).ConfigureAwait(false)).BytesWritten;
+        if (here == null && opt.Chats && CheckRoom != null && await PeekAsync(opt, ct).ConfigureAwait(false) is var (peeked, length)) CheckRoom(opt.Name, peeked, length);
         if (RefusePull != null && await RefusePull(opt, (here != null ? 0 : Math.Max(0, opt.ApproxSizeBytes - started)) + helpers.Sum(h => h.Bytes), ct).ConfigureAwait(false) is { } refusal) throw new IOException(refusal);
 
         string digest = (opt.IsOllama ? null : await _source.GetContentIdAsync(opt.Repo, opt.File, ct).ConfigureAwait(false)) ?? opt.CacheFileHint;
@@ -661,6 +668,21 @@ public sealed class HubModelProvider : IAiModelProvider
         finally { LoadingModel = ""; OnLoadProgress?.Invoke("idle", 100); }
     }
 
+    public async Task<(GGUFModel Header, long FileBytes)?> PeekHeaderAsync(string name, CancellationToken ct = default)
+        => Find(name) is not { Chats: true } opt ? null : await InstalledAsync(opt.Name, ct).ConfigureAwait(false) != null ? await ReadHeaderAsync(opt.Name, ct).ConfigureAwait(false) : await PeekAsync(opt, ct).ConfigureAwait(false);
+
+    // Of a model that is not here. Only in a browser, from the places it reads from in parts; an Ollama model is looked at when it is here.
+    private async Task<(GGUFModel Header, long FileBytes)?> PeekAsync(HubModelOption opt, CancellationToken ct)
+    {
+        if (opt.IsOllama || _source is not HubModelSource hub) return null;
+        try
+        {
+            await using var file = await GGUFSplitStream.OpenAsync(opt.File, async part => await hub.OpenForInspectionAsync(opt.Repo, part, ct).ConfigureAwait(false)).ConfigureAwait(false);
+            return (await GGUFParser.ParseHeaderAsync(file, ct).ConfigureAwait(false), file.Length);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException) { return null; }   // offline, or a broken file: the download says so, in its own words
+    }
+
     // For a model that is here: its header says whether a part that sees, or a draft model, would be of any use. Null: it cannot be read.
     private async Task<GGUFModel?> HeaderAsync(HubModelOption opt, CancellationToken ct)
     {
@@ -748,6 +770,7 @@ public sealed class HubModelProvider : IAiModelProvider
                 engine: Engine, ownsStream: true, ct: ct, lora: lora, passes: opt.Passes,
                 expertCacheBytes: settings?.ExpertCacheBytes, drafts: settings?.Drafts, kvPrecision: settings?.KvPrecision ?? SpawnDev.ILGPU.ML.Kernels.KVCachePrecision.F16).ConfigureAwait(false);
             gen.EnableWebGPUDecodeCapture = enableWebGPUDecodeCapture;
+            if (MemoryHasAnEnd?.Invoke() == true && gen.BatchDecoder is { } reader) reader.PromptWithinBudget = true;
             Console.WriteLine($"[SpawnDev.AI] {opt.Name}: decoding with {gen.Engine}{(gen.EngineReason.Length > 0 ? " (" + gen.EngineReason + ")" : "")}");
             var can = GgufFiles.With(GgufFiles.Capabilities, gguf, again != null);
             _thinks[opt.Name] = can.Contains("thinking");

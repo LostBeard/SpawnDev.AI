@@ -73,6 +73,12 @@ public interface IAiModelProvider
     Task<(SpawnDev.ILGPU.ML.GGUF.GGUFModel Header, long FileBytes)?> ReadHeaderAsync(string name, CancellationToken ct = default) => Task.FromResult<(SpawnDev.ILGPU.ML.GGUF.GGUFModel, long)?>(null);
 
     /// <summary>
+    /// The same without a download: of a model that is not here only the header is fetched, some MB with its vocabulary. Null, the default: not without one. Asked where a device has a fixed limit
+    /// (<see cref="AiWorkerServerOptions.PhoneBytes"/>), so that nobody waits for a file that cannot run.
+    /// </summary>
+    Task<(SpawnDev.ILGPU.ML.GGUF.GGUFModel Header, long FileBytes)?> PeekHeaderAsync(string name, CancellationToken ct = default) => Task.FromResult<(SpawnDev.ILGPU.ML.GGUF.GGUFModel, long)?>(null);
+
+    /// <summary>
     /// The models this provider can load now WITHOUT a download, by canonical name (exactly what <see cref="ResolveAsync"/> returns for them, which is what
     /// <see cref="LoadAsync(string, Accelerator, int, bool, CancellationToken)"/> loads): the hive planner prefers a peer that has a model's weights already
     /// (<see cref="AiHiveState.Cached"/>). No weights are touched. The default is none (a provider that cannot tell claims nothing, so a planner never counts on a

@@ -10,6 +10,10 @@ Notable changes per release. Stable from 1.1.0.
 - **Fixed: on iPhones the page froze when a chat outgrew 4,096 tokens, and when a model of 1.7B was loaded.** What an iPhone cannot hold is no longer tried: such a model is refused with an error (`model_room`), and a chat stays at the length
   that has room, without loading its model again (`LongPrompt` says what happens to older messages). `AiWorkerServerOptions.PhoneBytes`, 1,152 MB. With SpawnDev.ILGPU 5.4.104 the memory of a model that goes is free before the next one comes;
   Safari kept it, so that a phone held both. Found by Worf (BrainSpawn).
+- **A model that an iPhone cannot hold is refused before its download**, in a chat and in a pull: only its header is fetched, some MB. `IAiModelProvider.PeekHeaderAsync`. Computers have no such limit, and a large model is tried there.
+- **Fixed: on iPhones a model that just fits froze the page at a longer question** (Qwen2.5 1.5B, found by Worf). Reading a prompt works with memory of its own, up to 180 MB, which nobody had counted. Such a model now starts with a chat of 2,048
+  tokens, and prompts are read in parts that fit what is left. `GET /ai/models/settings` tells the numbers there: `budget.highest`, `stillHeld`, `most` and `needs`.
+- **Fixed: in a browser a chat grew, or a model started, without regard to the memory that had been measured.** The worker measured the device, but what chooses the length of a chat never saw the result.
 - **A stream begins after 30 seconds at the latest** (`AiApiRouter.StreamStartsWithin`) on `/v1/messages`, `/v1/chat/completions`, `/v1/completions` and `/v1/responses`. While a model loaded for long, or another request ran, a client saw
   not even headers, and Claude Code gave up after 10 minutes. Now it gets them and a sign of life every 10 seconds. What is refused later than that is an error event of the stream. Asked for by Worf (BrainSpawn).
 - **A tool call that cannot be read is told as such:** `AiChatResult.UnreadToolCall`, and `unread_tool_call` in the last frame of `/api/chat`. It was only text at the end of the answer. Calls whose brackets close in the wrong order are

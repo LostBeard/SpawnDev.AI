@@ -120,6 +120,26 @@ public sealed class ChatLengthTests
         Console.WriteLine($"[ChatLengthTests] refused: {big.Body}");
     }
 
+    /// <summary>A model that an iPhone can never hold is refused before its download of 1.8 GB, in a chat and in a pull, with the numbers that a load would refuse it with.</summary>
+    [AiTest(Heavy = true, Timeout = 300_000)]
+    public async Task OnAPhoneATooLargeModelIsRefusedBeforeItsDownload()
+    {
+        const string repo = "Qwen/Qwen3-1.7B-GGUF", file = "Qwen3-1.7B-Q8_0.gguf";
+        if (_source is not HubModelSource hub) throw new Exception($"the page reads models with {_source.GetType().Name}");
+        var before = await hub.GetStoredAsync(repo, file);
+        var options = new AiWorkerServerOptions { VramBudgetBytes = 980L << 20, LikeAPhone = true };
+        options.Models.Add(new("too-large", repo, file, 1_834_000_000));
+        await using var server = new AiWorkerServer(_source, _http, options);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var chat = await Send(server, "POST", "/api/chat", new { model = "too-large", stream = false, messages = new[] { new { role = "user", content = "Hi" } } }); double first = clock.Elapsed.TotalSeconds;
+        var pull = await Send(server, "POST", "/api/pull", new { model = "too-large", stream = false });
+        foreach (var (what, (status, body)) in new[] { ("chat", chat), ("pull", pull) })
+            if (status != 409 || body.GetProperty("code").GetString() != AiRequestException.NoRoom || !body.GetProperty("error").GetString()!.Contains("at least 1967 MB") || !body.GetProperty("error").GetString()!.Contains("1152 MB")) throw new Exception($"{what}: {status} {body}");
+        var after = await hub.GetStoredAsync(repo, file);
+        if (after != before || server.Inside!.Value.Models.IsLoaded) throw new Exception($"{before.Bytes} bytes were stored before, {after.Bytes} after");
+        Console.WriteLine($"[ChatLengthTests] refused after {first:F1} s, {after.Bytes >> 20} MB stored: {chat.Body}");
+    }
+
     /// <summary>
     /// An old chat of some 10,000 tokens, as an app sends it since it no longer shortens it itself (BrainSpawn, 2026-12-29). It is read while the user types the first words: the model gets its longer length then, and the question waits for
     /// its own words only. Says, too, what it costs to make the tokens of such a chat, which the browser's interpreter does for every question.

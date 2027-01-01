@@ -49,7 +49,7 @@ public static class AiTestSuiteRunner
         typeof(LostDeviceTests),
         typeof(EndedWorkerTests),
         typeof(ChatPictureTests),
-        typeof(ChatLengthTests),
+        typeof(ChatLengthTests), typeof(PromptLoopTests), typeof(PhoneEdgeTests),
         typeof(JsonAnswerTests),
         typeof(SharedReadsTests),
         typeof(ToolDefinitionTests),

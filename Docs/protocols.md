@@ -155,6 +155,8 @@ GET `/ai/models/settings?name=...` tells about it, also before the model is load
 | `length.mayGrowTo` | The longest it can get. A client that shortens chats itself does so above this only. `null`: not known before the model is here. |
 | `length.noRoomForMore` | `mayGrowTo` comes from the device, not from the model. |
 | `budget.bytes`, `budget.measured`, `budget.allocated` | What all models may hold on the device together, whether that was measured or is still the value the server began with, and what is allocated there now. |
+| `budget.highest`, `budget.stillHeld` | In a browser (1.8.2+): the most that was held at one time, and what Safari still holds of memory that was given back. |
+| `budget.most`, `budget.needs` | On an iPhone (1.8.2+): what the phone gives a page, and what this model takes for certain with its present length. `null` elsewhere. |
 
 While the model is loaded again, GET `/ai/progress` has the new length in `forTokens`.
 
@@ -200,6 +202,9 @@ ask before it. DELETE answers 409 while the model is being downloaded, or when a
 
 A load for which the device or the computer has not enough memory is a 409 with the code `model_room` (`error.type` for Anthropic), or an error event with it when the stream has begun. Chrome on Windows often gives no such error:
 it moves memory of a full card to the computer's own, and everything gets slow.
+
+An iPhone ends the page that holds too much (`AiWorkerServerOptions.PhoneBytes`, 1,152 MB). There a model that can never fit is refused before its download, in a chat and in a pull (1.8.2+): only its header is fetched. One that just fits
+starts with a shorter chat, and reads long prompts in smaller parts.
 
 ## Sampling / options mapping
 

@@ -891,6 +891,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
                 Console.WriteLine($"[model-load] {loadClock.Elapsed.TotalSeconds,7:F1}s {stage} {pct}%");
             };
             _registry = new ModelRegistry(provider, _accelerator, _options.MaxSeqLen) { SettingsFor = name => _settings[name] ?? _options.SettingsFor?.Invoke(name), BeforeLoad = MeasureRoomAsync, MostBytes = () => _phone ? _options.PhoneBytes : null, AfterLoad = Loaded, GrowsWithTheChat = true, Growing = (_, tokens) => _progress.ReportGrowing(tokens) };
+            (provider.CheckRoom, provider.MemoryHasAnEnd) = (_registry.CheckMost, () => _phone);
             var engine = new AiChatEngine(_registry) { MaxOutputTokens = _options.MaxOutputTokens, PopularExpertsFrom = _options.PopularExpertsFrom, PerfLog = line => Console.WriteLine($"[AiWorkerServer] {line}") };     // (counts and times, no text of a chat)
             // Image generation + the agentic tool loop IN THE BROWSER: SD-Turbo streams from the
             // hub onto the same WebGPU device (E2E-gated path); generate_image registers once and

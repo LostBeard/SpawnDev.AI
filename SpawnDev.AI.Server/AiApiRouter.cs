@@ -244,7 +244,12 @@ public sealed partial class AiApiRouter
             settings = new { contextLength = own.ContextLength, kvPrecision = own.KvPrecision?.ToString(), expertCacheBytes = own.ExpertCacheBytes, drafts = own.Drafts, pictures = own.Pictures },
             // how long a chat can get: a client that shortens chats itself does so above mayGrowTo only (null: not known before the model is here)
             length = new { automatic = length.Automatic, tokens = length.Tokens, mayGrowTo = length.MayGrowTo, noRoomForMore = length.NoRoomForMore },
-            budget = budget is long bytes ? new { bytes, measured, allocated = _engine.Registry.AllocatedDeviceBytes } : null,
+            // highest: the most that was held at one time. stillHeld: of destroyed buffers, in WebKit. most and needs: where a device has a fixed limit (an iPhone), what it gives one model, and what this one takes for certain with its present length.
+            budget = budget is long bytes ? new
+            {
+                bytes, measured, allocated = _engine.Registry.AllocatedDeviceBytes, highest = OperatingSystem.IsBrowser() ? SpawnDev.ILGPU.WebGPU.WebGPUBufferAccounting.PeakBytes : (long?)null,
+                stillHeld = OperatingSystem.IsBrowser() ? SpawnDev.ILGPU.WebGPU.WebGPUBufferAccounting.DestroyedBytes : (long?)null, most = _engine.Registry.MostBytes?.Invoke(), needs = await _engine.Registry.CertainBytesAsync(canonical, length.Tokens, t.Aborted),
+            } : null,
             running = run == null ? null : new
             {
                 engine = run.Engine.ToString(), contextLength = run.ContextLength, kvPrecision = run.KvPrecision?.ToString(), drafts = run.Drafts,
@@ -890,6 +895,7 @@ public sealed partial class AiApiRouter
         if (!(GetBool(req, "stream") ?? true))
         {
             try { await PullAsync(_ => Task.CompletedTask); }
+            catch (ModelNoRoomException ex) { await t.WriteJsonAsync(409, new { error = ex.Message, code = AiRequestException.NoRoom }); return; }
             catch (Exception ex) when (ex is not OperationCanceledException) { await OllamaError(t, Why(ex), ex is FileNotFoundException ? 404 : 500); return; }
             await t.WriteJsonAsync(200, new { status = "success" });
             return;
@@ -905,6 +911,7 @@ public sealed partial class AiApiRouter
             });
         }
         // The answer has started with 200, so a failure is a frame, as with Ollama. A client that is gone gets none.
+        catch (ModelNoRoomException ex) when (!t.Aborted.IsCancellationRequested) { await t.WriteEventAsync(null, new { error = ex.Message, code = AiRequestException.NoRoom }); return; }
         catch (Exception ex) when (!t.Aborted.IsCancellationRequested) { await t.WriteEventAsync(null, new { error = Why(ex) }); return; }
         await t.WriteEventAsync(null, new { status = "success" });
     }
