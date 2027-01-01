@@ -740,7 +740,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     private static readonly TimeSpan s_answerPatience = TimeSpan.FromSeconds(10);
 
     // After a loss the browser may need a moment. Another backend in WebGPU's place would be far slower, and WebGL needs a worker, which a shared worker in Safari cannot start.
-    // Safari 26 gives no adapter ever again in a scope whose GPU process has ended (https://bugs.webkit.org/show_bug.cgi?id=331190, mended in WebKit on 2026-11-17): only a reload helps there, and the app is told so.
+    // Safari 26 gives no adapter ever again in a scope whose GPU process has ended (https://bugs.webkit.org/show_bug.cgi?id=331190, mended in WebKit on 2026-11-17): only a new worker helps there, and the app is told so.
     private async Task<Accelerator> CreateDeviceAsync()
     {
         if (!_webGpu) return await NewAsync().ConfigureAwait(false);
@@ -766,9 +766,9 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             catch (Exception ex) { why = ex.Message; }
             if (_none || System.Diagnostics.Stopwatch.GetElapsedTime(from) > NewDevicePatience)
             {
-                if (!_none) Console.WriteLine($"[AiWorkerServer] the browser gives no new graphics device ({why}): the page has to be reloaded");
+                if (!_none) Console.WriteLine($"[AiWorkerServer] the browser gives no new graphics device ({why}): only a new worker gets one");
                 _none = true;
-                throw new AiDeviceGoneException($"The browser took the graphics device away from this page and gives no new one ({why}). Reload the page.");
+                throw new AiDeviceGoneException($"The browser took the graphics device away from this page and gives no new one ({why}). Reload the page. If that does not help, close it in all tabs and open it again.");
             }
             await Task.Delay(wait).ConfigureAwait(false);
         }

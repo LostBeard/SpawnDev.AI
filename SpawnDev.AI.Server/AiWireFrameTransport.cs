@@ -178,5 +178,5 @@ public abstract class AiWireFrameTransport : IAiServerTransport
     }
 }
 
-/// <summary>The browser took the graphics device away and gives this worker no new one. Only a new page load helps. Its error frame is named <see cref="AiWireFrame.DeviceGone"/>.</summary>
+/// <summary>The browser took the graphics device away and gives this worker no new one. Only a new worker helps (<see cref="AiWorkerClient.DeviceGone"/>). Its error frame is named <see cref="AiWireFrame.DeviceGone"/>.</summary>
 public sealed class AiDeviceGoneException(string message) : IOException(message);

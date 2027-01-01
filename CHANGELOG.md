@@ -17,7 +17,7 @@ Notable changes per release. Stable from 1.1.0.
   `ModelRegistry.GrowsWithTheChat`, off for other hosts; [Conversations longer than the context](Docs/protocols.md#conversations-longer-than-the-context).
 - **Fixed: when a browser took the graphics device away from the page, every later question failed or never ended.** Safari on an iPhone does that when a page needs too much memory. The server now takes a new
   device, loads the model again and answers. Only a question that was in the middle of its answer ends with an error. Safari 26 gives a worker no second device
-  ([WebKit bug 331190](https://bugs.webkit.org/show_bug.cgi?id=331190)): there every request says so at once, and `AiWorkerClient.DeviceGone` and `OnDeviceGone` tell the app to reload the page. Gated by `LostDeviceTests`.
+  ([WebKit bug 331190](https://bugs.webkit.org/show_bug.cgi?id=331190)): there every request says so at once, and `AiWorkerClient.DeviceGone` and `OnDeviceGone` tell the app to load the page again, with another `SharedWorkerName` if its worker is shared, since that one outlives a reload. Gated by `LostDeviceTests`.
 - **In a browser a chat starts shorter where the usual length has no room beside the model:** with 2,048 tokens instead of 4,096. It gets longer when a chat needs that, as far as there is room. (Not in Safari, where the room cannot be measured.)
   A length the user chose stays. Gated by `length-test`.
 - **Gemma 4 writes faster on CUDA with the small model that Google made to draft for it** (`mtp-*.gguf`). A pull brings it, and it is found beside a model that is already here. The answers stay the same.

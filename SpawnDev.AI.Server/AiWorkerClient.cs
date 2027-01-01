@@ -29,12 +29,14 @@ public sealed class AiWorkerClient : IAiFrameChannel
     public bool Ready { get; private set; }
 
     /// <summary>
-    /// The browser took the graphics device away from the worker and gives it no new one: every request fails until the page is reloaded. Safari 26 does that when a page needed too much memory.
+    /// The browser took the graphics device away from the worker and gives it no new one: every request of this worker fails from now on. Safari 26 does that when a page needed too much memory.
+    /// A new worker helps. With a worker of its own (<see cref="PreferSharedWorker"/> false) a page gets one by being loaded again. A shared worker outlives that in Safari (Worf, iPhone 17, 2026-12-31): there the
+    /// reloaded page also has to set another <see cref="SharedWorkerName"/> before <see cref="InitAsync"/>, and keep it for its other tabs.
     /// Set before the failed request's error frame is passed on.
     /// </summary>
     public bool DeviceGone { get; private set; }
 
-    /// <summary>Once, when <see cref="DeviceGone"/> becomes true. An app that keeps its chat can reload the page here.</summary>
+    /// <summary>Once, when <see cref="DeviceGone"/> becomes true. An app that keeps its chat can choose the next <see cref="SharedWorkerName"/> and load the page again here.</summary>
     public event Action? OnDeviceGone;
 
     /// <summary>Worker status line from the last <see cref="InitAsync"/>.</summary>
