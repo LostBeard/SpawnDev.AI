@@ -530,7 +530,7 @@ public sealed class HubModelProvider : IAiModelProvider
     /// </summary>
     private async Task<HubModelOption> WithHelpersAsync(HubModelOption opt, CancellationToken ct, bool drafts = false)
     {
-        if (HuggingFace == null || opt.IsOllama || !opt.Chats || opt.FilesOf != null) return opt;
+        if (HuggingFace == null || opt.IsOllama || !opt.Chats || opt.FilesOf != null || HuggingFaceModels.IsUsersFile(opt.Repo)) return opt;
         var gone = _lookedFor.GetValueOrDefault((opt.Repo, opt.File));
         if ((opt.VisionFile != null || gone.NoVision) && (opt.DraftFile != null || gone.NoDraft || !(BringsDraftModels || drafts))) return opt;
         try

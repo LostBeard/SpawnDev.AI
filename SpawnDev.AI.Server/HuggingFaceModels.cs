@@ -353,7 +353,9 @@ public sealed class HuggingFaceModels(HttpClient http)
         return JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
     }
 
-    private static string RepoPath(string repo) => repo.Split('/') is [{ Length: > 0 } owner, { Length: > 0 } name] && owner != ".." && name != ".."
+    // Hugging Face has no name with a colon. SpawnDev.ILGPU.ML names files of the user that way ("user-file:..."), and those names must not leave the computer: no request, and not in the error either
+    internal static bool IsUsersFile(string repo) => repo.Contains(':');
+    private static string RepoPath(string repo) => IsUsersFile(repo) ? throw new ArgumentException("A file of the user is not a repository.") : repo.Split('/') is [{ Length: > 0 } owner, { Length: > 0 } name] && owner != ".." && name != ".."
         ? $"{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(name)}" : throw new ArgumentException($"'{repo}' is not a repository: owner/name.");
 
     private static bool Same(string one, string other) => string.Equals(one, other, StringComparison.OrdinalIgnoreCase);

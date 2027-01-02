@@ -35,6 +35,8 @@ static class HuggingFaceChecks
             $"a model cut into several files is one of them: {string.Join(", ", cut.Select(f => $"{f.Name[(f.Name.LastIndexOf(':') + 1)..]} {f.SizeBytes / 1e9:F1} GB in {f.Parts}"))}");
         async Task<string> Refused(string repo) { try { await hub.FilesAsync(repo); return "not refused"; } catch (Exception ex) when (ex is FileNotFoundException or ArgumentException) { return ex.Message; } }
         Check((await Refused("nobody-7f3a/nothing")).Contains("no such repository") && (await Refused("../../secrets")).Contains("is not a repository"), "a repository that is not there");
+        string own = await Refused("user-file:3f2a/private");
+        Check(own.Contains("is not a repository") && !own.Contains("3f2a") && await Refused("user-file:3f2a") == own, "a file of the user is asked about nowhere");
 
         const string Repo = "hf.co/bartowski/SmolLM2-360M-Instruct-GGUF";
         foreach (var (name, file) in new[] { (Repo, "SmolLM2-360M-Instruct-Q4_K_M.gguf"), (Repo + ":latest", "SmolLM2-360M-Instruct-Q4_K_M.gguf"), ("huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF:q8_0", "SmolLM2-360M-Instruct-Q8_0.gguf"),
