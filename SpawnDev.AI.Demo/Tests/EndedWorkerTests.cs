@@ -81,6 +81,7 @@ public sealed class EndedWorkerTests(WebWorkerService workers)
             var frames = new List<AiWireFrame>(); await client.SendAsync("POST", "/api/chat", Chat, frames.Add);
             if (!frames.Any(f => f.Data?.Contains("no graphics device") == true) || frames[^1].T != "end") throw new Exception("a question: " + string.Join("; ", frames.Select(f => f.ToJson())));
             string heard = ""; try { await client.TranscribeAsync(new float[16_000], 16_000, new AiTranscribeOptions()); } catch (Exception ex) { heard = ex.Message; } if (!heard.Contains("no graphics device")) throw new Exception("speech: " + heard);
+            frames.Clear(); await client.SendAsync("POST", "/api/chat", Chat, frames.Add); if (!frames.Any(f => f.Data?.Contains("no graphics device") == true)) throw new Exception("a second question: " + string.Join("; ", frames.Select(f => f.ToJson())));
             await worker.Run(() => Adapters(true)); string said = await client.RequestJsonAsync("POST", "/api/chat", Chat); if (!said.Contains("\"content\"")) throw new Exception("with a device again: " + said);
         }
         finally { _ = worker.Run(() => End()); await Task.Delay(500); }

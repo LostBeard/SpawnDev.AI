@@ -757,11 +757,11 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
 
     private bool _webGpu;       // this server had a WebGPU device
 
-    // Why this browser offers nothing to compute on. Then lists, downloads, deleting and the check for newer versions work all the same, and whatever needs a model on the device says this.
+    // Why this browser offers nothing to compute on. Then lists, downloads, deleting and the check for newer versions work all the same, and whatever needs a model on the device says this; the call after it asks the browser again (_doubtful).
     // Chrome on a Galaxy S24 (Xclipse 940) has navigator.gpu and gives no adapter, and a shared worker has no workers of its own for the other backends (Worf, 2027-01-02): every request failed with "pathInfo.target is not a constructor".
     private string? _noDevice;
-    private void NeedDevice() { if (_noDevice is { } why) throw new AiNoDeviceException($"This browser gives the page no graphics device, so no model can run here. Models can still be downloaded and deleted. ({why})"); }
-    private async Task EnsureDeviceAsync() { await EnsureInitializedAsync().ConfigureAwait(false); if (_noDevice != null) _doubtful = true; NeedDevice(); }     // the next call asks the browser again
+    private void NeedDevice() { if (_noDevice is not { } why) return; _doubtful = true; throw new AiNoDeviceException($"This browser gives the page no graphics device, so no model can run here. Models can still be downloaded and deleted. ({why})"); }
+    private async Task EnsureDeviceAsync() { await EnsureInitializedAsync().ConfigureAwait(false); NeedDevice(); }
 
     private bool _none;         // the browser gave no new device after a lost one: from then on one try for each request, without waiting
 
