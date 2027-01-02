@@ -780,7 +780,7 @@ public sealed partial class AiChatEngine : IAiChatService
         // caller's final frame reads as the uninterrupted request's would.
         return new AiChatResult(visible, res.PromptTokens - resumedTokens, res.GeneratedTokens + resumedTokens, ToStopKind(res.Stop), calls)
         {
-            Timings = timings,
+            Timings = timings, ReusedPromptTokens = Math.Clamp(lm.Generator.LastReusedPrefix, 0, res.PromptTokens - resumedTokens),
             Thinking = think && reply.Reasoning.Length > 0 ? reply.Reasoning : null,
             TextWithoutToolCalls = reply.Answer,
             UnreadToolCall = calls.Count == 0 && formed is not { Begun: true } ? replying.UnreadCall : null,

@@ -1101,7 +1101,9 @@ public sealed partial class AiApiRouter
 
     private static string OpenAiCallId(int index) => $"call_{index}_{Guid.NewGuid().ToString("N")[..8]}";
 
-    private static object OpenAiUsage(AiChatResult r) => new { prompt_tokens = r.PromptTokens, completion_tokens = r.GeneratedTokens, total_tokens = r.PromptTokens + r.GeneratedTokens };
+    private static object OpenAiUsage(AiChatResult r) => new { prompt_tokens = r.PromptTokens, completion_tokens = r.GeneratedTokens, total_tokens = r.PromptTokens + r.GeneratedTokens, prompt_tokens_details = new { cached_tokens = r.ReusedPromptTokens } };
+    // OpenAI's prompt tokens have the reused ones in them, Anthropic's do not: there the prompt's length is the sum of the three
+    private static object AnthropicUsage(AiChatResult r) => new { input_tokens = r.PromptTokens - r.ReusedPromptTokens, cache_creation_input_tokens = 0, cache_read_input_tokens = r.ReusedPromptTokens, output_tokens = r.GeneratedTokens };
 
     // stream_options.include_usage: a last chunk without choices has the token counts.
     private static bool WantsUsage(JsonElement req) =>
@@ -1319,7 +1321,7 @@ public sealed partial class AiApiRouter
             {
                 id, type = "message", role = "assistant", model,
                 content, stop_reason = hasTool ? "tool_use" : AnthropicStop(res), stop_sequence = (string?)null,
-                usage = new { input_tokens = res.PromptTokens, output_tokens = res.GeneratedTokens },
+                usage = AnthropicUsage(res),
             });
             return;
         }
@@ -1371,7 +1373,7 @@ public sealed partial class AiApiRouter
             await t.WriteEventAsync("content_block_stop", new { type = "content_block_stop", index = bi });
             bi++;
         }
-        await t.WriteEventAsync("message_delta", new { type = "message_delta", delta = new { stop_reason = sres.ToolCalls.Count > 0 ? "tool_use" : AnthropicStop(sres), stop_sequence = (string?)null }, usage = new { output_tokens = sres.GeneratedTokens } });
+        await t.WriteEventAsync("message_delta", new { type = "message_delta", delta = new { stop_reason = sres.ToolCalls.Count > 0 ? "tool_use" : AnthropicStop(sres), stop_sequence = (string?)null }, usage = AnthropicUsage(sres) });     // message_start comes before anything is counted; these are the numbers that count
         await alive.DisposeAsync();
         await t.WriteEventAsync("message_stop", new { type = "message_stop" });
     }

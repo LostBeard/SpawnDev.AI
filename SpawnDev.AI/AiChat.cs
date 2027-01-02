@@ -177,6 +177,9 @@ public sealed record AiChatResult(
 
     /// <summary>Where the time of the (last) generation pass went, measured by the engine. Null when the engine did not time it.</summary>
     public AiChatTimings? Timings { get; init; }
+
+    /// <summary>How many of <see cref="PromptTokens"/> the model still knew from the request before, and did not read again.</summary>
+    public int ReusedPromptTokens { get; init; }
 }
 
 /// <summary>

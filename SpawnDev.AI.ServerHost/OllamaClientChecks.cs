@@ -199,8 +199,25 @@ internal static class OllamaClientChecks
         async Task<int> Count(object body) => (await Ask("POST", "/v1/messages/count_tokens", body)).Frames[0].GetProperty("input_tokens").GetInt32();
         var asked = new { model = Toy, max_tokens = 4, system = "SYSTEM", tools = anthropicTools, messages = new[] { new { role = "user", content = "Where is the dog?" } } };
         int counted = await Count(asked), without = await Count(new { asked.model, asked.system, asked.messages });
-        int real = (await Ask("POST", "/v1/messages", asked)).Frames[0].GetProperty("usage").GetProperty("input_tokens").GetInt32();
+        static int N(JsonElement usage, string name) => usage.GetProperty(name).GetInt32(); static int Whole(JsonElement usage) => N(usage, "input_tokens") + N(usage, "cache_creation_input_tokens") + N(usage, "cache_read_input_tokens");
+        int real = Whole((await Ask("POST", "/v1/messages", asked)).Frames[0].GetProperty("usage"));
         Check(counted == real && counted > without, $"count_tokens counts the tools: {counted}, really {real}, {without} without them");
+
+        // What a request has used, told by every protocol, streamed or not (Worf, 2027-01-02: a streamed /v1/messages said 0): the prompt's length, and how much of it was still known. Anthropic's input tokens are without that part, OpenAI's with it
+        foreach (bool streamed in new[] { false, true })
+            foreach (var path in new[] { "/v1/messages", "/v1/chat/completions" })
+            {
+                async Task<JsonElement> Used(string text)
+                {
+                    var ask = new Dictionary<string, object> { ["model"] = Toy, ["max_tokens"] = 4, ["temperature"] = 0, ["stream"] = streamed, ["messages"] = new[] { new { role = "user", content = text } } }; if (streamed && path.EndsWith("completions")) ask["stream_options"] = new { include_usage = true };
+                    using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = new StringContent(JsonSerializer.Serialize(ask), Encoding.UTF8, "application/json") }; using var answer = await client.SendAsync(request); var body = await answer.Content.ReadAsStringAsync();
+                    var last = streamed ? body.Split('\n').Where(l => l.StartsWith("data: {") && l.Contains("\"usage\":{")).Last()[6..] : body; return JsonDocument.Parse(last).RootElement.GetProperty("usage").Clone();
+                }
+                string said = $"Once upon a time there was a little dog called {path.Length}{streamed} who"; var fresh = await Used(said); int whole1 = pass!.PromptTokens, known = pass.ReusedPrefixTokens; var again = await Used(said + " ran"); int whole2 = pass.PromptTokens, known2 = pass.ReusedPrefixTokens;
+                bool right = path == "/v1/messages" ? Whole(fresh) == whole1 && N(fresh, "cache_read_input_tokens") == known && Whole(again) == whole2 && N(again, "cache_read_input_tokens") == known2
+                    : N(fresh, "prompt_tokens") == whole1 && N(fresh.GetProperty("prompt_tokens_details"), "cached_tokens") == known && N(again, "prompt_tokens") == whole2 && N(again.GetProperty("prompt_tokens_details"), "cached_tokens") == known2;
+                Check(right && whole1 > 5 && known2 > known, $"{path}{(streamed ? ", streamed" : "")}: {whole1} tokens, {known} known, then {whole2}, {known2} known: {again.GetRawText()}");
+            }
 
         // The same tool in each protocol's own form gives the same prompt: a template looks for its parameters in one place.
         var place = new { type = "object", properties = new { place = new { type = "string", description = "Where to look." } }, required = new[] { "place" } };

@@ -97,7 +97,7 @@ public sealed partial class AiApiRouter
             ["usage"] = res == null ? null : new
             {
                 input_tokens = res.PromptTokens, output_tokens = res.GeneratedTokens, total_tokens = res.PromptTokens + res.GeneratedTokens,
-                input_tokens_details = new { cached_tokens = 0 }, output_tokens_details = new { reasoning_tokens = 0 },
+                input_tokens_details = new { cached_tokens = res.ReusedPromptTokens }, output_tokens_details = new { reasoning_tokens = 0 },
             },
         };
         static string Status(AiChatResult res) => res.Stop == AiStopKind.Length && res.ToolCalls.Count == 0 ? "incomplete" : "completed";
