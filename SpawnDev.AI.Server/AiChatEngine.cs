@@ -36,6 +36,7 @@ public sealed partial class AiChatEngine : IAiChatService
     /// For training data that must match inference exactly (a template mismatch between training and inference silently makes a LoRA
     /// adapter useless). Null (default) costs nothing; when set, rendering the prompt text is one pass over the prompt's ids. Called on the
     /// generating thread after the pass completes; an exception it throws is reported through <see cref="PerfLog"/> and does not fail the chat.
+    /// <para>A pass that was stopped is reported too, with what was read and written until then (<see cref="AiChatPass.Complete"/> is false: nothing to train on), also when the caller went away in the middle of a stream.</para>
     /// </summary>
     public Action<AiChatPass>? PassObserver { get; set; }
 
@@ -601,6 +602,16 @@ public sealed partial class AiChatEngine : IAiChatService
         IReadOnlyList<string>? toolsJson, Func<string, Task>? onDelta, CancellationToken ct, AiLongPrompt longPrompt = AiLongPrompt.DropOldest, Func<Task>? onStart = null)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
+        // Whoever reads the stream can go away: their connection is closed, and the next piece of text throws. Thrown through the generator, that took the pass's counts with it, and a device that always stops early had used nothing (Worf, 2027-01-02).
+        // So the pass ends as a stopped one, is reported, and then the caller's own exception goes on.
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? left = null; using var stopping = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Func<string, Task>? WhileThere(Func<string, Task>? tell) => tell == null ? null : async text =>
+        {
+            if (left != null) return;
+            try { await tell(text).ConfigureAwait(false); }
+            catch (Exception ex) { left = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex); stopping.Cancel(); }
+        };
+        onDelta = WhileThere(onDelta); var onThinking = WhileThere(request.OnThinking);
         var lease = await _registry.AcquireAsync(request.Model, RequestAdapter(request), ct).ConfigureAwait(false);
         await using var ending = new Ending(() => lease.DisposeAsync());    // the lease there is at the end: a chat that outgrows its model gets another one
         double loadMs = sw.Elapsed.TotalMilliseconds;
@@ -656,7 +667,7 @@ public sealed partial class AiChatEngine : IAiChatService
         // the space at the splice for the one behind the reasoning.
         long shownMs = -1;      // the first text of the answer that is passed on: marks and reasoning can come before it, and TTFT counts them
         var replying = new ReplyStreamer(ChatTemplates.ReaderFor(lm.Gguf, lm.Tokenizer, resumedText != null ? [] : promptIds, toolsJson), onDelta == null ? null : text => { if (shownMs < 0) shownMs = sw.ElapsedMilliseconds; return onDelta(text); },
-            think ? request.OnThinking : null, tools: toolsJson != null);
+            think ? onThinking : null, tools: toolsJson != null);
 
         var cfg = ToConfig(request.Options, lm.Generator.Engine);
         Json.FormedReply? formed = null;
@@ -712,7 +723,7 @@ public sealed partial class AiChatEngine : IAiChatService
         if (lm.NotRecordedForPictures && prompt.Pictures == null) (lm.NotRecordedForPictures, lm.Generator.EnableWebGPUDecodeCapture) = (false, true);
         bool records = lm.Generator.EnableWebGPUDecodeCapture;
         var expertsBefore = (Misses: lm.Generator.ExpertMisses ?? 0, lm.Generator.ExpertStops);
-        var res = await lm.Generator.GenerateAsync(promptIds, cfg, request.Options.Stops, stopIds, wrapped, ct, prompt.Pictures)
+        var res = await lm.Generator.GenerateAsync(promptIds, cfg, request.Options.Stops, stopIds, wrapped, stopping.Token, prompt.Pictures)
             .ConfigureAwait(false);
         if (records && prompt.Pictures != null && !lm.Generator.EnableWebGPUDecodeCapture) lm.NotRecordedForPictures = true;
 
@@ -732,7 +743,7 @@ public sealed partial class AiChatEngine : IAiChatService
 
         // Reasoning that never closed means the budget ran out mid-monologue: there IS no answer, and the
         // caller would otherwise get a silent empty reply with no idea why.
-        if (reply.StillReasoning)
+        if (reply.StillReasoning && res.Stop != StopReason.Cancelled)
             PerfLog?.Invoke($"THINKING NEVER CLOSED on {request.Model}: the whole {res.GeneratedTokens}-token "
                 + "budget went into reasoning, so the reply is empty. Raise MaxOutputTokens.");
 
@@ -764,6 +775,7 @@ public sealed partial class AiChatEngine : IAiChatService
                 PerfLog?.Invoke($"PassObserver threw {ex.GetType().Name}: {ex.Message} (the chat continues)");
             }
         }
+        left?.Throw();
         // Resumed: the counts are the whole message's (the prompt without the resumed text; the resumed tokens plus the new ones), so the
         // caller's final frame reads as the uninterrupted request's would.
         return new AiChatResult(visible, res.PromptTokens - resumedTokens, res.GeneratedTokens + resumedTokens, ToStopKind(res.Stop), calls)
@@ -1161,6 +1173,12 @@ public sealed record AiChatPass(string Model, IReadOnlyList<AiChatMessage> Messa
     /// <see cref="GeneratedTokenIds"/>; a training target that reproduces the turn appends exactly this id.
     /// </summary>
     public int? EndTokenId { get; init; }
+
+    /// <summary>False for a pass that was stopped by its caller, or whose caller went away: the output ends anywhere, so it is nothing to train on. What it has used counts all the same: <see cref="PromptTokensRead"/> and <see cref="GeneratedTokens"/>.</summary>
+    public bool Complete => Stop != AiStopKind.Cancelled;
+
+    /// <summary>The prompt tokens the model has seen in this pass: read now, or known from the pass before (<see cref="ReusedPrefixTokens"/>). <see cref="PromptTokens"/>, unless the pass was stopped while it read.</summary>
+    public int PromptTokensRead => Stats is { } s ? Math.Min(PromptTokens, s.PrefillTokens + s.ReusedPrefixTokens) : PromptTokens;
 
     /// <summary>The LoRA adapter the model generated with (<see cref="ModelRegistry.SetAdapterAsync(string, string?, CancellationToken)"/>), or null for the base model.</summary>
     public string? AdapterLabel { get; init; }

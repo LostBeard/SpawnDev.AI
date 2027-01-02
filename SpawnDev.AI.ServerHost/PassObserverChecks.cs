@@ -81,6 +81,21 @@ internal static class PassObserverChecks
                 "the same request renders the same prompt and ids");
         }
 
+        // A caller that stops, in both ways there are: its token, and a stream that can no longer be written to. Both are reported with what was used, and the second ends with the caller's own exception.
+        var story = new AiChatRequest { Model = model, Messages = new[] { new AiChatMessage("user", "Tell me a long story about a lighthouse.") }, Options = new AiGenerationOptions { Strategy = "greedy", Temperature = 0, MaxOutputTokens = 200 } };
+        foreach (bool gone in new[] { false, true })
+        {
+            passes.Clear(); using var stop = new CancellationTokenSource(); int parts = 0; Exception? end = null; AiChatResult? got = null; string what = gone ? "the connection is closed" : "the request is cancelled";
+            try { got = await chat.ChatStreamAsync(story, _ => { if (++parts < 8) return Task.CompletedTask; if (gone) throw new IOException("closed by the other side"); stop.Cancel(); return Task.CompletedTask; }, stop.Token); } catch (Exception ex) { end = ex; }
+            Check(gone ? end is IOException { Message: "closed by the other side" } && parts == 8 : end is null or OperationCanceledException, $"{what}: ends as it should ({end?.GetType().Name ?? $"stop {got?.Stop}"}, {parts} parts)");
+            Check(passes is [{ Complete: false, Stop: AiStopKind.Cancelled, GeneratedTokens: >= 8 and < 200 } p] && p.PromptTokensRead == p.PromptTokens && p.PromptTokens > 0 && p.GeneratedTokenIds.Length == p.GeneratedTokens && p.Timings.EvalMs > 0,
+                $"{what}: one stopped pass is reported: {string.Join("; ", passes.Select(x => $"{x.PromptTokensRead} of {x.PromptTokens} read, {x.ReusedPrefixTokens} known, {x.GeneratedTokens} written, {x.Stop}"))}");
+        }
+        // stopped before anything was read
+        passes.Clear(); using (var stop = new CancellationTokenSource()) { stop.Cancel(); try { await chat.ChatStreamAsync(story, _ => Task.CompletedTask, stop.Token); } catch (OperationCanceledException) { } }
+        Check(passes.All(p => !p.Complete && p.GeneratedTokens == 0 && p.PromptTokensRead == 0), $"stopped at once: nothing was used ({passes.Count} passes)");
+        passes.Clear(); await chat.ChatAsync(request); Check(passes is [{ Complete: true } whole] && whole.PromptTokensRead == whole.PromptTokens, "the next pass is a complete one");
+
         // A throwing observer is reported, not fatal.
         string? perf = null;
         chat.PerfLog = line => { if (line.Contains("PassObserver threw")) perf = line; };
