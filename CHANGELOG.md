@@ -2,6 +2,19 @@
 
 Notable changes per release. Stable from 1.1.0.
 
+## 1.8.3 (not released)
+
+- **Long chats stay known while another one is answered** (`AiChatEngine.KeptChats`, off until the host gives it a store). A chat that another one takes off the device is written to the disk before, and comes back from there when it goes on, instead of being
+  read again. The host names the chats that may be kept (`AiChatRequest.KeepAs`; over HTTP `keep_as`, only with `AiApiRouter.TakesKeepAs`), sets the limits (`MaxBytes`, `MinFreeBytes`, `FewestTokens`), hears of the work (`Working`), and deletes one or all
+  (`ForgetAsync`, `ForgetAllAsync`). Nothing is written of a chat without a name. Not kept: a chat with a LoRA adapter, and one whose model is taken off the device. Asked for by Worf (BrainSpawn). Checks: `ServerHost kept-test`.
+- **Models that are on the computer already, in a browser:** `LocalModels.FindInAsync` finds the models of Ollama, LM Studio, Unsloth and Hugging Face's cache in a folder the user has chosen, and `LocalModels.Choose` gives what `POST /ai/models` takes. Nothing
+  is downloaded or copied. In Hugging Face's cache the files have their names only through links, which a browser does not show: the names come from the cache's own list of files then, or from the models' headers.
+- **Models that Unsloth's program keeps are found where its user has moved them**, and in the folders added there (`LocalModels.FindUnsloth`). Its database is only read.
+- **Without a graphics device the worker still serves lists, downloads and update checks.** The status says why there is none.
+- **Every protocol tells what a request has used, and how much of the prompt was still known**; an answer that is stopped is reported to `PassObserver` too.
+- **Fixed: after a very long chat a picture was refused** with a mixture of experts that does not fit on the card ("the part of the model that sees could not be loaded"). The long chat makes way for it, kept if it has a name. Found by Worf (BrainSpawn).
+- **A file of the user whose name has no owner is the user's own:** nobody is asked about it, and no update is looked for.
+
 ## 1.8.2 (2027-01-01)
 
 - **Fixed: in Safari a model of 1.7B never finished loading, nor did the second load of a smaller one (a chat that outgrew 4,096 tokens, another model and back).** Safari gives a page that was reached from another site a
