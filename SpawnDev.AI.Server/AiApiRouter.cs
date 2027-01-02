@@ -194,7 +194,7 @@ public sealed partial class AiApiRouter
                 // { name, repo, file, sizeBytes, description, passes, visionFile, visionBytes, draftFile, draftBytes }: what HubModelOption has. The same again changes nothing.
                 var b = Body(body);
                 string Field(string name) => b.ValueKind == JsonValueKind.Object && b.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "";
-                if (Field("name").Length == 0 || Field("repo").Split('/').Length != 2 || Field("file").Length == 0) { await OllamaError(t, "name, repo (owner/name) and file are required", 400); return true; }
+                if (Field("name").Length == 0 || !HuggingFaceModels.IsUsersFile(Field("repo")) && Field("repo").Split('/').Length != 2 || Field("file").Length == 0) { await OllamaError(t, "name, repo (owner/name) and file are required", 400); return true; }
                 long Bytes(string name) => b.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var bytes) && bytes > 0 ? bytes : 0;
                 HubModels.Add(new HubModelOption(Field("name"), Field("repo"), Field("file"), Bytes("sizeBytes"), Field("description"))
                     { VisionFile = Field("visionFile") is { Length: > 0 } eye ? eye : null, VisionBytes = Bytes("visionBytes"), DraftFile = Field("draftFile") is { Length: > 0 } small ? small : null, DraftBytes = Bytes("draftBytes"), Passes = b.TryGetProperty("passes", out var passes) && passes.ValueKind == JsonValueKind.Number && passes.TryGetInt32(out var times) ? times : null });

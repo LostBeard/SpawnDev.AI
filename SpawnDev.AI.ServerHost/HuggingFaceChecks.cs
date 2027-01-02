@@ -120,6 +120,8 @@ static class HuggingFaceChecks
             Check(answer.Status == 200 && worker.Models is [{ ApproxSizeBytes: 1_185_376, Description: "A toy." }], $"a page adds a model, twice is once: {answer.Status} {answer.Body}");
             await router.TryHandleAsync("POST", "/ai/models", JsonSerializer.SerializeToElement(new { name = "x", repo = "no-owner", file = "y" }), answer = new());
             Check(answer.Status == 400 && worker.Models.Count == 1, $"half a model: {answer.Status} {answer.Body}");
+            int before = worker.Models.Count; await router.TryHandleAsync("POST", "/ai/models", JsonSerializer.SerializeToElement(new { name = "own", repo = "user-file:3f2a", file = "y.gguf", sizeBytes = 5 }), answer = new());
+            Check(answer.Status == 200 && worker.Models.Count == before + 1 && worker.Models.Any(m => m.Name == "own" && m.Repo == "user-file:3f2a"), "a file of the user is added, its name needs no owner"); worker.Remove("own");
             await router.TryHandleAsync("POST", "/ai/models", JsonSerializer.SerializeToElement(new { name = "x", repo = "a/b", file = "y", sizeBytes = "many" }), answer = new());
             Check(answer.Status == 200 && worker.Models.Count == 2 && worker.Remove("x"), $"a size that is no number counts as unknown: {answer.Status} {answer.Body}");
             foreach (var (eye, eyeBytes) in new (string?, long)[] { ("mmproj.gguf", 7), (null, 0) })      // the second time as a page that knows nothing of it
