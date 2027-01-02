@@ -133,11 +133,13 @@ public sealed class ChatLengthTests
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var chat = await Send(server, "POST", "/api/chat", new { model = "too-large", stream = false, messages = new[] { new { role = "user", content = "Hi" } } }); double first = clock.Elapsed.TotalSeconds;
         var pull = await Send(server, "POST", "/api/pull", new { model = "too-large", stream = false });
-        foreach (var (what, (status, body)) in new[] { ("chat", chat), ("pull", pull) })
+        // A browser that has the whole file from before has nothing to download: the pull says so, and only the chat is refused
+        if (before.Complete && pull.Status != 200) throw new Exception($"pull of a stored model: {pull.Status} {pull.Body}");
+        foreach (var (what, (status, body)) in before.Complete ? [("chat", chat)] : new[] { ("chat", chat), ("pull", pull) })
             if (status != 409 || body.GetProperty("code").GetString() != AiRequestException.NoRoom || !body.GetProperty("error").GetString()!.Contains("at least 1967 MB") || !body.GetProperty("error").GetString()!.Contains("1152 MB")) throw new Exception($"{what}: {status} {body}");
         var after = await hub.GetStoredAsync(repo, file);
         if (after != before || server.Inside!.Value.Models.IsLoaded) throw new Exception($"{before.Bytes} bytes were stored before, {after.Bytes} after");
-        Console.WriteLine($"[ChatLengthTests] refused after {first:F1} s, {after.Bytes >> 20} MB stored: {chat.Body}");
+        Console.WriteLine($"[ChatLengthTests] refused after {first:F1} s, {after.Bytes >> 20} MB stored before and after: {chat.Body}");
     }
 
     /// <summary>
