@@ -46,13 +46,14 @@ internal static class KeptChatChecks
                 var r = await engine.ChatStreamAsync(new() { Model = name, Messages = messages, KeepAs = keepAs, Options = new() { Strategy = "greedy", Temperature = 0, MaxOutputTokens = 24 } },
                     _ => { if (first < 0) first = clock.Elapsed.TotalSeconds; return Task.CompletedTask; }, ct);
                 lock (log) foreach (var l in log.Where(l => l.StartsWith("kept chats"))) Console.WriteLine("  " + l);
-                Console.WriteLine($"  {keepAs ?? "(no name)"}: {r.PromptTokens} tokens, {r.ReusedPromptTokens} known, first word after {first:F2} s"); return (r.Text, r.PromptTokens, r.ReusedPromptTokens, first);
+                Console.WriteLine($"  {keepAs ?? "(no name)"}: {r.PromptTokens} tokens, {r.ReusedPromptTokens} known, first word after {first:F2} s: {r.Text.ReplaceLineEndings(" ")}"); return (r.Text, r.PromptTokens, r.ReusedPromptTokens, first);
             }
             AiChatMessage[] Next(AiChatMessage[] chat, string answer, string question) => [.. chat, new("assistant", answer), new("user", question)];
             const string Again = "Say the code word once more.";
 
             // ── What it has to be: each chat alone ──
             AiChatMessage[] a = [Text(2)], b = [Text(3)], c0 = [Text(5)]; await Ask(null, [new("user", "Good morning!")]);     // the load and the kernels
+            if (!timesOnly) { await Ask(null, b); await Ask(null, c0); await Ask(null, b); }      // the first long texts are read in smaller parts, until the device's speed is known, and other parts round otherwise
             var a1 = await Ask(null, a); AiChatMessage[] a2 = Next(a, a1.Text, Again); var alone = await Ask(null, a2); AiChatMessage[] a3 = Next(a2, alone.Text, Again); var alone3 = await Ask(null, a3);
             Check(a1.Reused < 100 && alone.Reused > tokens / 2, $"a chat alone goes on from where it was: {alone.Reused} of {alone.Prompt} tokens known");
 
