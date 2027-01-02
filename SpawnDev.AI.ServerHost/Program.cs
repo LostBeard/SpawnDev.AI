@@ -245,6 +245,15 @@ if (args.Length > 0 && args[0] == "ollama-registry-test")
     return;
 }
 
+// `local-models`: what other programs keep on this computer, as an app finds it (LocalModels.FindAll), and how many each of the places has.
+if (args.Length > 0 && args[0] == "local-models")
+{
+    var all = LocalModels.FindAll();
+    foreach (var m in all) Console.WriteLine($"{m.Owner,-14} {m.SizeBytes / 1e9,7:F2} GB  {m.Name}{(m.VisionFiles.Count > 0 ? "  (sees)" : "")}{(m.DraftFiles.Count > 0 ? "  (drafts)" : "")}");
+    Console.WriteLine($"{all.Count} models: Ollama {LocalModels.FindOllama().Count}, LM Studio {LocalModels.FindLmStudio().Count}, Hugging Face {LocalModels.FindHuggingFace().Count}, Unsloth {LocalModels.FindUnsloth().Count}; what Unsloth shares with the others is listed once");
+    return;
+}
+
 // Gate: `local-models-test [cpu|cuda|opencl] [path of ollama.exe]` - models that Ollama, LM Studio and Hugging Face keep on this computer (LocalModelChecks.cs).
 if (args.Length > 0 && args[0] == "local-models-test")
 {

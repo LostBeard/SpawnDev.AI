@@ -34,11 +34,13 @@ public sealed record LocalModel(string Name, string Path, long SizeBytes, DateTi
     public Stream OpenRead() => GgufFiles.Open(Parts);
 }
 
-/// <summary>Finds the models that other programs keep on this computer. Only names and sizes are read, no file is opened except Ollama's small manifests.</summary>
+/// <summary>Finds the models that other programs keep on this computer. Only names and sizes are read, no file is opened except Ollama's small manifests and the place where Unsloth's program notes its folders.</summary>
 public static partial class LocalModels
 {
-    /// <summary>All three programs' folders, where they are by default or where the programs' own variables say. A folder that is not there has none.</summary>
-    public static IReadOnlyList<LocalModel> FindAll() => [.. FindOllama(), .. FindLmStudio(), .. FindHuggingFace()];
+    /// <summary>The folders of Ollama, LM Studio, Hugging Face and Unsloth, where they are by default or where the programs' own variables and settings say. A folder that is not there has none. Unsloth's program can look in the
+    /// others' folders: a file of theirs is not named a second time.</summary>
+    public static IReadOnlyList<LocalModel> FindAll() => WithUnsloth([.. FindOllama(), .. FindLmStudio(), .. FindHuggingFace()], FindUnsloth());
+    internal static IReadOnlyList<LocalModel> WithUnsloth(IReadOnlyList<LocalModel> others, IReadOnlyList<LocalModel> unsloth) { var known = others.SelectMany(m => m.Parts).ToHashSet(Paths); return [.. others, .. unsloth.Where(m => !known.Contains(m.Path))]; }
 
     /// <param name="root">Default: <see cref="OllamaModelStore.DefaultRoot"/> (<c>OLLAMA_MODELS</c>, or <c>.ollama/models</c> in the user's folder).</param>
     public static IReadOnlyList<LocalModel> FindOllama(string? root = null) => [.. new OllamaModelStore(root).List().Select(OfOllama)];

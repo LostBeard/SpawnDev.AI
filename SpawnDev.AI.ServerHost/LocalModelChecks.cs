@@ -87,6 +87,31 @@ static class LocalModelChecks
             + LocalModels.FindLmStudio(Path.Combine(folder, "nowhere")).Count == 0, "folders that are not there have none");
         _ = LocalModels.FindAll();   // whatever this computer has: it must not throw
 
+        // Unsloth's program: where its user has moved the models to, and a folder that was added, from a database like its own. In WAL mode, closed and while it is open and written to; nothing is left beside it, and nothing in it changes
+        if (SystemSqlite.There)
+        {
+            var studio = Path.Combine(folder, "un sloth #1 %20", "studio.db"); Directory.CreateDirectory(Path.GetDirectoryName(studio)!); string Sql(string path) => path.Replace("'", "''"); string Json(string text) => System.Text.Json.JsonSerializer.Serialize(text);
+            var moved = Path.Combine(folder, "moved"); var inMoved = Copy("moved", "hub", "models--unsloth--Toy-GGUF", "snapshots", "1", "Toy-Q4_K_M.gguf"); var added = Copy("added", "My-Toy-Q8_0.gguf"); var later = Copy("later", "Later-Q8_0.gguf");
+            using (var made = SystemSqlite.Create(studio)!)
+                foreach (var sql in new[] { "PRAGMA journal_mode=WAL", "CREATE TABLE app_settings (key TEXT NOT NULL PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL)", "CREATE TABLE scan_folders (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL UNIQUE COLLATE NOCASE, created_at TEXT NOT NULL, recursive INTEGER NOT NULL DEFAULT 0)",
+                    $"INSERT INTO app_settings VALUES ('hugging_face_cache_home', '{Sql(Json(moved))}', '')", $"INSERT INTO scan_folders (path, created_at) VALUES ('{Sql(Path.Combine(folder, "added"))}', '')", $"INSERT INTO scan_folders (path, created_at) VALUES ('{Sql(moved)}', '')" }) made.Texts(sql);
+            var bytes = File.ReadAllBytes(studio); string[] Beside() => [.. Directory.GetFiles(Path.GetDirectoryName(studio)!).Select(f => Path.GetFileName(f)!).Order()];
+            Check(Beside() is ["studio.db"], $"Unsloth's program is closed: {string.Join(", ", Beside())}");
+            var theirs = LocalModels.FindUnsloth(studio);
+            Check(theirs.Count == 2 && theirs.Any(m => m.Name == "hf.co/unsloth/Toy-GGUF:Q4_K_M" && m.Path == inMoved) && theirs.Any(m => m.Name == "My-Toy-Q8_0" && m.Path == added), $"its moved folder and the added one: {string.Join(", ", theirs.Select(m => m.Name))}");
+            var two = new[] { theirs[0] with { Name = "one:latest", Owner = "Ollama" }, theirs[0] with { Name = "two:latest", Owner = "Ollama" } }; var joined = LocalModels.WithUnsloth(two, theirs);
+            Check(joined.Select(m => m.Name).SequenceEqual(["one:latest", "two:latest", theirs[1].Name]), $"Ollama's two names for one file stay, Unsloth's for the same file goes: {string.Join(", ", joined.Select(m => m.Name))}");
+            Check(Beside() is ["studio.db"] && File.ReadAllBytes(studio).AsSpan().SequenceEqual(bytes), $"the database is as it was: {string.Join(", ", Beside())}");
+            using (var open = SystemSqlite.Create(studio)!)
+            {
+                open.Texts($"INSERT INTO scan_folders (path, created_at) VALUES ('{Sql(Path.Combine(folder, "later"))}', '')");
+                var now = LocalModels.FindUnsloth(studio); Check(now.Count == 3 && now.Any(m => m.Path == later), $"while the program runs, what it wrote last counts: {string.Join(", ", now.Select(m => m.Name))}");
+            }
+            File.WriteAllText(studio, "not a database"); Check(LocalModels.FindUnsloth(studio).Count == 0, "a file that is no database has none");
+        }
+        else Console.WriteLine("no SQLite on this system: Unsloth's folders are not looked up");
+        Check(LocalModels.FindUnsloth(Path.Combine(folder, "nowhere", "studio.db")).Count == 0, "without Unsloth's program there are none");
+
         IReadOnlyList<LocalModel> ollama = [];
         if (args.ElementAtOrDefault(2) is { } program)
         {
