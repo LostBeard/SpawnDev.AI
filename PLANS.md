@@ -50,7 +50,7 @@ Collected on 2026-12-28 from `todo.md`, from TJ's messages to Data since 2026-10
 
 | Date | Wish | State |
 |---|---|---|
-| 2027-01-01 | One release of the whole stack together with a new BrainSpawn, when everyone is at a good point, as on 12-31; matching or beating llama.cpp in BrainSpawn is its milestone | **Going out (01-02).** All checks on the 13 final packages have passed: BrainSpawn (Worf), SpawnDev.AI's gate (85 suites, 0 failures), ML.WebTorrent (Tuvok). TJ said yes to nuget.org on 01-02; Seven pushes them. Then BrainSpawn 0.5.0 is built from nuget.org alone |
+| 2027-01-01 | One release of the whole stack together with a new BrainSpawn, when everyone is at a good point, as on 12-31; matching or beating llama.cpp in BrainSpawn is its milestone | **The 13 packages are on nuget.org (01-02, 00:46), with the same contents as the tested files.** All checks on the 13 final packages have passed: BrainSpawn (Worf), SpawnDev.AI's gate (85 suites, 0 failures), ML.WebTorrent (Tuvok). TJ said yes on 01-02, Seven pushed them. Still open: BrainSpawn 0.5.0, built from nuget.org alone (Worf) |
 | before 11-27 (`todo.md`) | Hands-free voice chat: speech to text, text to speech | Built: endpointer, recogniser and voices are in the worker and the demo |
 | 11-06 | Demo: after a reply the message box has the focus again, no click needed | in, with a check of its own (`tools/check-composer-focus.cs`) |
 | 12-21 | Check that we support RAG at some point (said to Tuvok, about ML) | **Open.** Embeddings are served (`/api/embed`, `/v1/embeddings`); storing and finding documents is not there |
