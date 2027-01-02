@@ -145,6 +145,9 @@ public sealed class AiWorkerClient : IAiFrameChannel
     /// </summary>
     public bool OwnWorkerWithoutWebGpu { get; set; } = true;
 
+    /// <summary>After <see cref="InitAsync"/>: whether the worker is this page's own. False: all tabs share it, or there is none yet.</summary>
+    public bool HasOwnWorker => _worker != null && _own;
+
     /// <summary>Whether <see cref="InitAsync"/> asks for a worker that all tabs share.</summary>
     public bool UsesSharedWorker => PreferSharedWorker && _workers.SharedWebWorkerSupported && (SharedWorkerInSafari || !InSafari(SpawnDev.SpawnJS.SpawnJSRuntime.Instance.Get<string?>("navigator.userAgent")));
 

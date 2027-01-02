@@ -75,7 +75,7 @@ public sealed class EndedWorkerTests(WebWorkerService workers)
         try
         {
             // by default the page gets a worker of its own instead (which has WebGPU here: only the shared one was robbed of it)
-            { var other = new AiWorkerClient(workers) { SharedWorkerName = "no-device-test", PreferSharedWorker = true, SharedWorkerInSafari = true }; await other.InitAsync(); if (!other.Status.Contains("accelerator: WebGPU")) throw new Exception("a page beside a shared worker without a device: " + other.Status); other.Worker?.Dispose(); }
+            { var other = new AiWorkerClient(workers) { SharedWorkerName = "no-device-test", PreferSharedWorker = true, SharedWorkerInSafari = true }; await other.InitAsync(); if (!other.Status.Contains("(WebGPU)") || !other.HasOwnWorker) throw new Exception("a page beside a shared worker without a device: " + other.Status); other.Worker?.Dispose(); }
             await client.InitAsync(); const string Model = "smollm2:360m-instruct-q8_0", Chat = """{"model":"smollm2:360m-instruct-q8_0","stream":false,"options":{"num_predict":20,"temperature":0},"messages":[{"role":"user","content":"Once upon a time"}]}""";
             if (!client.Status.StartsWith("ready | accelerator: none (", StringComparison.Ordinal)) throw new Exception("status: " + client.Status); Console.WriteLine(client.Status);
             string pulled = await client.RequestJsonAsync("POST", "/api/pull", $$"""{"model":"{{Model}}","stream":false}"""); if (!pulled.Contains("success")) throw new Exception("a download: " + pulled);
