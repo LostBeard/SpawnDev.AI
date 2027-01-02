@@ -60,8 +60,8 @@ public sealed partial class AiChatEngine
             if (end <= 0) return new(seen, 0, 0, false);
             int shown = prompt.Pictures == null ? 0 : VisionPart.PicturesIn(lm, prompt.Ids.AsSpan(0, end));
             // One token of an answer, which nobody gets: it is not run, so the chat stands right where the question's words begin. A model with a state of its own (Qwen3.5) can only go on from exactly there.
-            var res = await lm.Generator.GenerateAsync(prompt.Ids[..end], ToConfig(new AiGenerationOptions { MaxOutputTokens = 1, Strategy = "greedy" }, lm.Generator.Engine), [], prompt.Stops, null, stop.Token,
-                shown == 0 ? null : [.. prompt.Pictures!.Take(shown)]).ConfigureAwait(false);
+            var res = await KeepingAsync(lm, request.KeepAs, prompt.Ids[..end], () => lm.Generator.GenerateAsync(prompt.Ids[..end], ToConfig(new AiGenerationOptions { MaxOutputTokens = 1, Strategy = "greedy" }, lm.Generator.Engine), [], prompt.Stops, null, stop.Token,
+                shown == 0 ? null : [.. prompt.Pictures!.Take(shown)]), stop.Token).ConfigureAwait(false);
             if (res.Stop == StopReason.Cancelled) throw new OperationCanceledException(stop.Token);
             PerfLog?.Invoke($"[AiChatEngine] read ahead: {seen} pictures, {res.PromptTokens} tokens ({lm.Generator.LastReusedPrefix} known) in {clock.Elapsed.TotalSeconds:F1}s");
             return new(seen, res.PromptTokens, res.PromptTokens - lm.Generator.LastReusedPrefix, false);

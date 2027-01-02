@@ -26,6 +26,12 @@ public sealed partial class AiChatEngine : IAiChatService
     /// small one may never do; a host with better models raises this.</summary>
     public int DefaultOutputTokens { get; set; } = 512;
 
+    /// <summary>Where long chats are kept while another one is on the device. Null (the default): nowhere. Only requests with <see cref="AiChatRequest.KeepAs"/> are written.</summary>
+    public KeptChats? KeptChats { get; set; }
+    // every run of a model goes through here: it replaces what is on the device
+    private Task<GenerationResult> KeepingAsync(LoadedModel lm, string? keepAs, int[] prompt, Func<Task<GenerationResult>> answer, CancellationToken ct)
+        => KeptChats is { } kept ? kept.AnswerAsync(lm, keepAs, prompt, PerfLog, answer, ct) : answer();
+
     /// <summary>Optional perf-log sink: one line per generation (prompt/reused/prefill/decode split).</summary>
     public Action<string>? PerfLog { get; set; }
 
@@ -723,8 +729,7 @@ public sealed partial class AiChatEngine : IAiChatService
         if (lm.NotRecordedForPictures && prompt.Pictures == null) (lm.NotRecordedForPictures, lm.Generator.EnableWebGPUDecodeCapture) = (false, true);
         bool records = lm.Generator.EnableWebGPUDecodeCapture;
         var expertsBefore = (Misses: lm.Generator.ExpertMisses ?? 0, lm.Generator.ExpertStops);
-        var res = await lm.Generator.GenerateAsync(promptIds, cfg, request.Options.Stops, stopIds, wrapped, stopping.Token, prompt.Pictures)
-            .ConfigureAwait(false);
+        var res = await KeepingAsync(lm, request.KeepAs, promptIds, () => lm.Generator.GenerateAsync(promptIds, cfg, request.Options.Stops, stopIds, wrapped, stopping.Token, prompt.Pictures), stopping.Token).ConfigureAwait(false);
         if (records && prompt.Pictures != null && !lm.Generator.EnableWebGPUDecodeCapture) lm.NotRecordedForPictures = true;
 
         // The planner's telemetry (ModelRegistry GetState, AiModelTelemetry): the engine's own GenerationStats (prefill, decode, time to first token, measured
@@ -900,8 +905,7 @@ public sealed partial class AiChatEngine : IAiChatService
             const string prefix = "<tool_call>\n{\"name\": \"generate_image\", \"arguments\": {\"prompt\": \"";
             var forcedIds = promptIds.Concat(lm.Tokenizer.Encode(prefix)).ToArray();
             var cfg = new GenerationConfig { MaxNewTokens = 48, Strategy = "greedy" };
-            var res = await lm.Generator.GenerateAsync(forcedIds, cfg, new[] { "\"", "\n", "</tool_call>" }, stopIds, null, ct)
-                .ConfigureAwait(false);
+            var res = await KeepingAsync(lm, request.KeepAs, forcedIds, () => lm.Generator.GenerateAsync(forcedIds, cfg, new[] { "\"", "\n", "</tool_call>" }, stopIds, null, ct), ct).ConfigureAwait(false);
             return CleanCaption(res.Text);
         }
         catch { return null; }   // caption pass failed - caller keeps whatever it had

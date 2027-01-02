@@ -104,6 +104,12 @@ public sealed class AiChatRequest
     public AiLongPrompt LongPrompt { get; init; }
 
     /// <summary>
+    /// A name for this chat, the same in each of its requests, which allows the engine to write it to the disk when it is long and another chat takes its place on the device, so that it is not read again when it comes back (<c>AiChatEngine.KeptChats</c>,
+    /// when the host has set it). Null, as in every request that comes over HTTP: nothing of it is ever written.
+    /// </summary>
+    public string? KeepAs { get; init; }
+
+    /// <summary>
     /// Whether the model is to reason before it answers, where it can: true or false, or null for the server's default (which is off). The reasoning counts as generated
     /// tokens, within <see cref="AiGenerationOptions.MaxOutputTokens"/>, and comes separately from the answer: <see cref="AiChatResult.Thinking"/>, <see cref="OnThinking"/>.
     /// </summary>

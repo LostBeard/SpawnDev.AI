@@ -224,6 +224,13 @@ if (args.Length > 0 && args[0] == "hugging-face-test")
     return;
 }
 
+// Gate: `kept-test [cuda|opencl|cpu] [model | folder] [tokens] [times]` - a long chat is taken up again from the disk (KeptChatChecks.cs). A real small model, about 1 GB of graphics memory.
+if (args.Length > 0 && args[0] == "kept-test")
+{
+    Environment.ExitCode = await KeptChatChecks.RunAsync(args);
+    return;
+}
+
 // Gate: `length-test [cuda|opencl|cpu] [model]` - the length of a model grows with the chat (LengthChecks.cs). A real small model, about 1 GB of graphics memory.
 if (args.Length > 0 && args[0] == "length-test")
 {

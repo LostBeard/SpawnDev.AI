@@ -33,6 +33,8 @@ public sealed class LoadedModel : IDisposable, IDeviceSized
     internal Func<CancellationToken, Task<bool>>? SeeingPartCame { get; init; }
     /// <summary>The generator stopped recording its step in an answer with a picture (<see cref="GgufGenerator.EnableWebGPUDecodeCapture"/>): the next answer without one switches it on again.</summary>
     internal bool NotRecordedForPictures { get; set; }
+    /// <summary>Whose chat is on the device, for <see cref="KeptChats"/>.</summary>
+    internal KeptChats.OnDevice? Context { get; set; }
     /// <summary>It can be shown pictures, now or after its part that sees was loaded.</summary>
     internal bool CanSee => Generator.Vision != null || SeeingPart != null;
 
