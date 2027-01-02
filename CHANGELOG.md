@@ -2,7 +2,7 @@
 
 Notable changes per release. Stable from 1.1.0.
 
-## 1.8.2 (unreleased)
+## 1.8.2 (2027-01-01)
 
 - **Fixed: in Safari a model of 1.7B never finished loading, nor did the second load of a smaller one (a chat that outgrew 4,096 tokens, another model and back).** Safari gives a page that was reached from another site a
   shared worker in a process of its own, and ends that without a word at about 1.5 GB of graphics memory; the page waited for ever. In Safari each page now gets a worker of its own, which may hold several times that. Two tabs then load a model

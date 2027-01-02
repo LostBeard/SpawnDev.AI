@@ -24,7 +24,7 @@
 		     The peers of one hive have to speak the same handshake and wire (Swarm 0.2.0 and Swarm 0.2.5 each broke it): raise the versions below for all peers together. -->
 		<IsPackable>true</IsPackable>
 		<Version>1.8.2</Version>
-		<PackageReleaseNotes>v1.8.2 - On SpawnDev.Hive 0.3.21: connections in Safari and on iPhones. Full history: CHANGELOG.md</PackageReleaseNotes>
+		<PackageReleaseNotes>v1.8.2 - Connections in Safari and on iPhones, made in about a second (SpawnDev.Hive 0.3.21, RTC 2.5.33, Swarm 0.3.30). Full history: CHANGELOG.md</PackageReleaseNotes>
 		<Description>SpawnDev.AI as a hive peer over SpawnDev.Swarm: binds a HiveAiServerHost (serve) and a HiveAiClient (call) to an authenticated SwarmSession.</Description>
 	</PropertyGroup>
 
