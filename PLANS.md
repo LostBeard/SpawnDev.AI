@@ -50,6 +50,7 @@ Collected on 2026-12-28 from `todo.md`, from TJ's messages to Data since 2026-10
 | 30 | Worf (01-02): going back to a long chat in the app reads it again, 280 s for 112,695 tokens and 963 s for 239,671 (Qwen4 35B-A3B, RTX 2060) | **Written 01-02, not built** (branch data/kept-chats): `KeptChats`. To measure: how long Qwen4's writing and reading back take. Later, if asked for: chats of a model that is taken off the device, and with a LoRA adapter |
 | 31 | Worf (01-02): Hugging Face's cache in a chosen folder looks empty where the page does not see links (Linux, macOS, and Windows with links) | **Written 01-02, not built** (same branch): `LocalModels.Blobs.cs`. Worf tests it on GitHub's Ubuntu, macOS and Windows |
 | 32 | Worf (01-02): directly after a chat of 240,000 tokens a new chat with a picture is refused ("a step needs 8") | **Written 01-02, not built** (same branch, and SpawnDev.ILGPU.ML data/kept-chats): the long chat makes way. To measure: `GGUFTOWERROUND ... long=240000` |
+| 33 | Worf (01-02, Chromium on a computer without a graphics chip): the shared worker says `CPUAccelerator`, and SmolLM2 360M has no first word after 6 minutes | **Mended 01-02, not built** (same branch). A fault of the test packages (ILGPU 5.4.105): a context without devices gets ILGPU's device for debugging. The worker no longer takes that one, and the page takes a worker of its own then. **To measure:** SmolLM2 360M in Chrome on Wasm alone, in an isolated page and a worker of its own, and on WebGL: is any of them usable? |
 
 ## Wishes
 

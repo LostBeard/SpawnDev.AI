@@ -138,6 +138,13 @@ public sealed class AiWorkerClient : IAiFrameChannel
     /// </summary>
     public bool SharedWorkerInSafari { get; set; }
 
+    /// <summary>
+    /// A shared worker that finds no graphics device (no WebGPU adapter, as on some Android phones and on computers without a graphics chip) is left for a worker of the page's own. WebGL and the processor can only be used there: both need workers,
+    /// and a shared worker cannot start any. Models run very slowly on them (<see cref="Status"/> names the device), the processor only in a page that is cross-origin isolated. False: the shared worker stays, which then has lists and downloads
+    /// for all tabs, and no chat.
+    /// </summary>
+    public bool OwnWorkerWithoutWebGpu { get; set; } = true;
+
     /// <summary>Whether <see cref="InitAsync"/> asks for a worker that all tabs share.</summary>
     public bool UsesSharedWorker => PreferSharedWorker && _workers.SharedWebWorkerSupported && (SharedWorkerInSafari || !InSafari(SpawnDev.SpawnJS.SpawnJSRuntime.Instance.Get<string?>("navigator.userAgent")));
 
@@ -174,7 +181,15 @@ public sealed class AiWorkerClient : IAiFrameChannel
                 }
             }
             var worker = _worker;
-            try { Status = await worker.Run<IAiWorkerApi, string>(s => s.GetStatusAsync()); }
+            try
+            {
+                Status = await worker.Run<IAiWorkerApi, string>(s => s.GetStatusAsync());
+                if (!_own && OwnWorkerWithoutWebGpu && Status.Contains("accelerator: " + AiWorkerServer.NoDevice, StringComparison.Ordinal) && await _workers.GetWebWorker() is { } own)
+                {
+                    Console.WriteLine($"[worker] {Status}: a worker of this page's own instead"); _readers?.Dispose(); _readers = null; worker.Dispose();
+                    _worker = worker = own; _own = true; Status = await worker.Run<IAiWorkerApi, string>(s => s.GetStatusAsync());
+                }
+            }
             catch (ObjectDisposedException) when (!ReferenceEquals(worker, _worker)) { throw new AiWorkerGoneException(); }
             catch (Exception ex) when (SaysDeviceGone(ex)) { throw Without(worker, Told(ex)); }
             // ⚠️ Which ADAPTER the worker actually got. A worker can be handed a different (or software)

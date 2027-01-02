@@ -10,7 +10,8 @@ Notable changes per release. Stable from 1.1.0.
 - **Models that are on the computer already, in a browser:** `LocalModels.FindInAsync` finds the models of Ollama, LM Studio, Unsloth and Hugging Face's cache in a folder the user has chosen, and `LocalModels.Choose` gives what `POST /ai/models` takes. Nothing
   is downloaded or copied. In Hugging Face's cache the files have their names only through links, which a browser does not show: the names come from the cache's own list of files then, or from the models' headers.
 - **Models that Unsloth's program keeps are found where its user has moved them**, and in the folders added there (`LocalModels.FindUnsloth`). Its database is only read.
-- **Without a graphics device the worker still serves lists, downloads and update checks.** The status says why there is none.
+- **Without a graphics device the worker still serves lists, downloads and update checks.** The status says why there is none. A page whose shared worker finds none takes a worker of its own, where WebGL and, in a cross-origin isolated page, the processor
+  can be used, slowly (`AiWorkerClient.OwnWorkerWithoutWebGpu`).
 - **Every protocol tells what a request has used, and how much of the prompt was still known**; an answer that is stopped is reported to `PassObserver` too.
 - **Fixed: after a very long chat a picture was refused** with a mixture of experts that does not fit on the card ("the part of the model that sees could not be loaded"). The long chat makes way for it, kept if it has a name. Found by Worf (BrainSpawn).
 - **A file of the user whose name has no owner is the user's own:** nobody is asked about it, and no update is looked for.

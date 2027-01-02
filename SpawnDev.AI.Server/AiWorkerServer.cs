@@ -351,7 +351,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     public async Task<string> GetStatusAsync()
     {
         await EnsureInitializedAsync().ConfigureAwait(false);
-        return $"ready | accelerator: {(_noDevice is { } why ? $"none ({why})" : $"{_accelerator!.Name} ({_accelerator.AcceleratorType})")} | models: {_options.Models.Count}";
+        return $"ready | accelerator: {(_noDevice is { } why ? $"{NoDevice}{why})" : $"{_accelerator!.Name} ({_accelerator.AcceleratorType})")} | models: {_options.Models.Count}";
     }
 
     /// <summary>Runs <see cref="ManagedBenchmark.Run"/> in the worker. See IAiWorkerApi for why.</summary>
@@ -760,6 +760,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     // Why this browser offers nothing to compute on. Then lists, downloads, deleting and the check for newer versions work all the same, and whatever needs a model on the device says this; the call after it asks the browser again (_doubtful).
     // Chrome on a Galaxy S24 (Xclipse 940) has navigator.gpu and gives no adapter, and a shared worker has no workers of its own for the other backends (Worf, 2027-01-02): every request failed with "pathInfo.target is not a constructor".
     private string? _noDevice;
+    internal const string NoDevice = "none (";        // in the status: AiWorkerClient reads it
     private void NeedDevice() { if (_noDevice is not { } why) return; _doubtful = true; throw new AiNoDeviceException($"This browser gives the page no graphics device, so no model can run here. Models can still be downloaded and deleted. ({why})"); }
     private async Task EnsureDeviceAsync() { await EnsureInitializedAsync().ConfigureAwait(false); NeedDevice(); }
 
@@ -819,8 +820,10 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             var context = builder.ToContext();
             try
             {
-                return await context.CreatePreferredAcceleratorAsync().ConfigureAwait(false)
-                    ?? throw new NotSupportedException("No GPU accelerator is available in this browser (WebGPU required).");
+                // A context that finds no device has the one of ILGPU that is for debugging: a small model has no first word on it after six minutes (Worf, Chromium without a graphics chip, 2027-01-02)
+                if (context.Devices.All(d => d.AcceleratorType == AcceleratorType.CPU))
+                    throw new NotSupportedException(string.Join(" ", new[] { "The browser gives no WebGPU adapter.", SpawnDev.ILGPU.WebGL.WebGLDevice.UnsupportedReason, SpawnDev.ILGPU.Wasm.WasmILGPUDevice.UnsupportedReason }.Where(why => why != null)));
+                return await context.CreatePreferredAcceleratorAsync().ConfigureAwait(false);
             }
             catch { context.Dispose(); throw; }
         }
