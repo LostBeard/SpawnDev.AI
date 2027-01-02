@@ -197,9 +197,9 @@ static class LocalModelChecks
             }
             foreach (var t in bytesOf.Keys.Where(k => k.Contains("/trees/")).ToList()) bytesOf.Remove(t);
             var (silent, none) = await Look("somewhere", false); Check(silent.Count == 0 && none < 100, $"no list and nobody to read headers: none, {none} bytes read");
-            var (own, some) = await Look("somewhere", true);
-            Check(own.Count == 2 && own.All(m => m.Repo == null && m.Owner == "Hugging Face") && own.Any(m => m.Parts.Count == 3 && m.Parts.SequenceEqual(cutHashes.Select(h => Repo + "blobs/" + h))) && own.Any(m => m.Path == Repo + "blobs/" + toyHash), $"named by their headers: {string.Join(", ", own.Select(m => $"{m.Name} ({m.Parts.Count})"))}, {some} bytes read");
-            Check(own.All(m => LocalModels.Choose(m, "user-file:1") is var c && c.Model.Repo == "user-file:1" && c.Model.Parts.Count == m.Parts.Count && c.Files.All(f => f.File.EndsWith(".gguf"))), "and nobody is asked about such names");
+            var (lone, some) = await Look("somewhere", true);
+            Check(lone.Count == 2 && lone[0].Name != lone[1].Name && lone.All(m => m.Repo == null && m.Owner == "Hugging Face") && lone.Any(m => m.Parts.Count == 3 && m.Parts.SequenceEqual(cutHashes.Select(h => Repo + "blobs/" + h))) && lone.Any(m => m.Path == Repo + "blobs/" + toyHash), $"named by their headers: {string.Join(", ", lone.Select(m => $"{m.Name} ({m.Parts.Count})"))}, {some} bytes read");
+            Check(lone.All(m => LocalModels.Choose(m, "user-file:1") is var c && c.Model.Repo == "user-file:1" && c.Model.Parts.Count == m.Parts.Count && c.Files.All(f => f.File.EndsWith(".gguf"))), "and nobody is asked about such names");
         }
         ChosenFile Gguf(string path) => new(path, 5, DateTime.UnixEpoch);
         var guesses = await LocalModels.FindInAsync("models", [Gguf("private/project/secret.gguf"), Gguf(".lmstudio/models/owner/repo/file-Q8_0.gguf"), Gguf("top.gguf"), Gguf("mmproj.gguf")], (_, _) => throw new InvalidOperationException("nothing is to be read"));

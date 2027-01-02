@@ -45,10 +45,10 @@ public static partial class LocalModels
 
     private const string ByHeader = "named-by-header";       // in place of snapshots/<commit>: what follows is no name of the repository's
 
-    // What each blob calls itself. The parts of a model in several files are put together only where there is no choice.
+    // What each blob calls itself. The parts of a model in several files are put together only where there is no choice. Models with the same name in their headers have the beginning of their hash in it.
     private static async Task<List<(string File, ChosenFile Blob)>> ByHeadersAsync(string repo, IReadOnlyList<ChosenFile> blobs, Func<ChosenFile, long, int, CancellationToken, Task<byte[]>> readPart, CancellationToken ct)
     {
-        List<(string File, ChosenFile Blob)> named = []; List<(ChosenFile Blob, GGUFModel Header, int No, int Count)> parts = [];
+        List<(string Name, string Part, ChosenFile Model, ChosenFile Blob)> named = []; List<(ChosenFile Blob, GGUFModel Header, int No, int Count)> parts = [];
         foreach (var blob in blobs)
             try
             {
@@ -58,7 +58,7 @@ public static partial class LocalModels
                 if (count > 1) { parts.Add((blob, header, no, count)); continue; }
                 if (header.GetMetadataString("general.type") == "imatrix" || header.Tensors.Length == 0) continue;
                 string kind = header.Architecture == "clip" ? "mmproj-" : header.Tensors.Any(t => t.Name.StartsWith("blk.0.", StringComparison.Ordinal)) ? "" : "mtp-";      // the small model that drafts has no first block
-                named.Add((kind + NameIn(header), blob));
+                named.Add((kind + NameIn(header), "", blob, blob));
             }
             catch (Exception ex) when (ex is not OperationCanceledException) { /* no GGUF file, or one that is still on its way */ }
         foreach (var first in parts.Where(p => p.No == 0))
@@ -67,9 +67,10 @@ public static partial class LocalModels
             if (rest.Any(r => r.Count != 1)) continue;
             var all = rest.Select(r => r[0]).Prepend(first).ToList(); long tensors = first.Header.GetMetadataInt("split.tensors.count", -1);
             if (tensors >= 0 && all.Sum(p => (long)p.Header.Tensors.Length) != tensors) continue;
-            foreach (var p in all) named.Add(($"{NameIn(first.Header)}-{p.No + 1:00000}-of-{p.Count:00000}", p.Blob));
+            foreach (var p in all) named.Add((NameIn(first.Header), $"-{p.No + 1:00000}-of-{p.Count:00000}", first.Blob, p.Blob));
         }
-        return named;
+        var same = named.GroupBy(n => n.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Select(n => n.Model).Distinct().Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return [.. named.Select(n => ((same.Contains(n.Name) ? $"{n.Name}-{n.Model.Path.Split('/')[^1][..8]}" : n.Name) + n.Part, n.Blob))];
 
         string NameIn(GGUFModel header)
         {

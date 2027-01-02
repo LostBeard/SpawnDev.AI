@@ -91,8 +91,9 @@ public sealed class KeptChats(IResumableModelStore store)
             // A model with states goes on from the end of what was kept or not at all
             int From(Entry e) { int p = prompt.AsSpan(0, prompt.Length - 1).CommonPrefixLength(e.Tokens); return p == e.Tokens.Length || !lm.Generator.KeepsStates ? p : 0; }
             var best = entries.Where(e => e.Model == model).MaxBy(From); int from = best == null ? 0 : From(best);
+            if (from - here < FewestTokens) best = null;       // not worth it: it may make room as any other
             await SaveAsync(lm, model, here, best, log, ct).ConfigureAwait(false);
-            if (best == null || from - here < FewestTokens || !entries.Contains(best)) return;
+            if (best == null) return;
             await LoadAsync(lm, best, log, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { }
@@ -119,6 +120,7 @@ public sealed class KeptChats(IResumableModelStore store)
         return true;
     }
 
+    // needed: the kept chat that is read back next, which makes no room
     private async Task SaveAsync(LoadedModel lm, string model, int here, Entry? needed, Action<string>? log, CancellationToken ct)
     {
         if (lm.Context is not { KeepAs: { } name } whose || whose.Everything != _everything) return;

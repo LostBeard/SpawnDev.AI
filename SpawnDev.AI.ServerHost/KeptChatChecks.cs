@@ -92,7 +92,7 @@ internal static class KeptChatChecks
             }
 
             // ── Forgetting ──
-            await engine.KeptChats.ForgetAsync("a"); await Ask("b", b); Check(Files().Length == 0, "a chat that was deleted while it was on the device is not written");
+            await engine.KeptChats.ForgetAllAsync(); await Ask("a", a); await engine.KeptChats.ForgetAsync("a"); await Ask("b", b); Check(Files().Length == 0, "a chat that was deleted while it was on the device is not written");
             await Ask("a", a); Check((await engine.KeptChats.ListAsync()) is [{ KeepAs: "b" }], "the next one is"); await engine.KeptChats.ForgetAsync("b"); Check(Files().Length == 0, "and its files go when it is deleted");
 
             // ── The limits ──
