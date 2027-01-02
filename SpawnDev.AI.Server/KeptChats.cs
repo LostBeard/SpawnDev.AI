@@ -27,15 +27,22 @@ public sealed class KeptChats(IResumableModelStore store)
     private const string Prefix = "kept-chat-", Mark = "SpawnDev.AI kept chat 1";
     private sealed class Entry { public required string Key, KeepAs, Model; public required int[] Tokens; public long Bytes; public DateTime Used; }
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private readonly HashSet<string> _forgotten = new(StringComparer.Ordinal);      // deleted while it may still be on the device; lock(_forgotten)
+    // What was asked before its chat was deleted is never written, also when its answer ends after that, or has more rounds to go: requests and deletions have numbers from one clock. Under lock(_forgotten)
+    private static long _clock;
+    private readonly Dictionary<string, long> _forgotten = new(StringComparer.Ordinal); private long _allForgotten = Interlocked.Increment(ref _clock);
+    /// <summary>For a request, when it comes in: before it waits for a model.</summary>
+    internal static long Now => Interlocked.Read(ref _clock);
+    private bool Forgotten(string keepAs, long asked) { lock (_forgotten) return asked < _allForgotten || _forgotten.TryGetValue(keepAs, out long at) && asked < at; }
     private List<Entry>? _entries;      // null: the store was not read yet; under _gate
 
     /// <summary>The most all kept chats may take together. The ones that were not used for longest make room; a chat that is larger by itself is not kept.</summary>
     public long MaxBytes { get; set; } = 8L << 30;
     /// <summary>What has to stay free on the drive (or of the browser's quota). Where nobody can say what is free, this has no effect.</summary>
     public long MinFreeBytes { get; set; } = 10L << 30;
-    /// <summary>A chat is written, or read back, only when that saves reading at least this many tokens: for fewer it takes longer than it saves.</summary>
+    /// <summary>A chat is written, or read back, only when that saves reading at least this many tokens: for fewer it takes longer than it saves. A slow device needs fewer: what it reads in 5 seconds, as its last long enough prompt showed, but not under 512.</summary>
     public int FewestTokens { get; set; } = 4096;
+    /// <summary><see cref="FewestTokens"/> for a device that reads so many tokens a second (null: not known yet).</summary>
+    internal static int Fewest(int most, double? perSecond) => perSecond is { } speed && speed * 5 < most ? Math.Min(most, Math.Max(512, (int)(speed * 5))) : most;
     /// <summary>Told when an answer has to wait for a chat to be written or read, before and after. Called on the generating thread.</summary>
     public Action<KeptChatWork>? Working { get; set; }
     /// <summary>The bytes that are free where the store is. By default the drive of a <see cref="FileModelStore"/>, or what the browser says for an <see cref="OpfsModelCache"/>.</summary>
@@ -48,10 +55,10 @@ public sealed class KeptChats(IResumableModelStore store)
         try { return [.. (await EntriesAsync(ct).ConfigureAwait(false)).OrderByDescending(e => e.Used).Select(e => new KeptChat(e.KeepAs, e.Model, e.Tokens.Length, e.Bytes, e.Used))]; } finally { _gate.Release(); }
     }
 
-    /// <summary>Deletes what is kept of a chat, with every model, and does not write what may still be on the device of it. A later request with this name begins anew. Waits for a chat that is being written.</summary>
+    /// <summary>Deletes what is kept of a chat, with every model, and does not write what may still be on the device of it, or what an answer that is not finished yet leaves there. A later request with this name begins anew. Waits for a chat that is being written.</summary>
     public async Task ForgetAsync(string keepAs, CancellationToken ct = default)
     {
-        lock (_forgotten) _forgotten.Add(keepAs);
+        lock (_forgotten) _forgotten[keepAs] = Interlocked.Increment(ref _clock);
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try { foreach (var e in (await EntriesAsync(ct).ConfigureAwait(false)).Where(e => e.KeepAs == keepAs).ToList()) await RemoveAsync(e).ConfigureAwait(false); } finally { _gate.Release(); }
     }
@@ -59,30 +66,34 @@ public sealed class KeptChats(IResumableModelStore store)
     /// <summary>Deletes all kept chats, and what a program that ended while it wrote has left. For a host that keeps none over its end: call it at the start too.</summary>
     public async Task ForgetAllAsync(CancellationToken ct = default)
     {
+        lock (_forgotten) { _allForgotten = Interlocked.Increment(ref _clock); _forgotten.Clear(); }
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            foreach (var e in _entries ?? []) lock (_forgotten) _forgotten.Add(e.KeepAs);
-            _everything++; _entries = [];
+            _entries = [];
             foreach (var e in await store.ListAsync(ct).ConfigureAwait(false)) if (e.Key.StartsWith(Prefix, StringComparison.Ordinal)) await store.RemoveAsync(e.Key, ct).ConfigureAwait(false);
         }
         finally { _gate.Release(); }
     }
-    private int _everything;        // how often all was forgotten: what was on the device before that is not written either
 
-    /// <summary>Whose context is on the device of a model.</summary>
-    internal sealed record OnDevice(string? KeepAs, int[] Prompt, int Everything);
+    /// <summary>Whose context is on the device of a model, and when it was asked for (<see cref="Now"/>).</summary>
+    internal sealed record OnDevice(string? KeepAs, int[] Prompt, long Asked);
 
     /// <summary>For the holder of the lease: writes the chat that this prompt would replace, reads back the kept one that it goes on with, and then runs <paramref name="answer"/>.</summary>
-    internal async Task<GenerationResult> AnswerAsync(LoadedModel lm, string? keepAs, int[] prompt, Action<string>? log, Func<Task<GenerationResult>> answer, CancellationToken ct)
+    internal async Task<GenerationResult> AnswerAsync(LoadedModel lm, string? keepAs, long asked, int[] prompt, Action<string>? log, Func<Task<GenerationResult>> answer, CancellationToken ct)
     {
-        await BeforeAsync(lm, lm.Info.Name, keepAs, prompt, log, ct).ConfigureAwait(false);
-        try { return await answer().ConfigureAwait(false); } finally { After(lm, keepAs, prompt); }
+        await BeforeAsync(lm, lm.Info.Name, asked, prompt, log, ct).ConfigureAwait(false);
+        try
+        {
+            var result = await answer().ConfigureAwait(false);
+            if (result.Stats is { PrefillTokens: >= 256, PrefillTokensPerSecond: > 0 and var speed }) lm.ReadsPerSecond = speed;      // (a short prompt says too little)
+            return result;
+        }
+        finally { After(lm, keepAs, asked, prompt); }
     }
 
-    private async Task BeforeAsync(LoadedModel lm, string model, string? keepAs, int[] prompt, Action<string>? log, CancellationToken ct)
+    private async Task BeforeAsync(LoadedModel lm, string model, long asked, int[] prompt, Action<string>? log, CancellationToken ct)
     {
-        if (keepAs != null) lock (_forgotten) _forgotten.Remove(keepAs);
         if (lm.AdapterLabel != null) return;        // the rows belong to the model and its adapter, whose label says too little about it
         try { await _gate.WaitAsync(ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; }       // the generator ends the answer, before it changes anything
         try
@@ -91,10 +102,10 @@ public sealed class KeptChats(IResumableModelStore store)
             // A model with states goes on from the end of what was kept or not at all
             int From(Entry e) { int p = prompt.AsSpan(0, prompt.Length - 1).CommonPrefixLength(e.Tokens); return p == e.Tokens.Length || !lm.Generator.KeepsStates ? p : 0; }
             var best = entries.Where(e => e.Model == model).MaxBy(From); int from = best == null ? 0 : From(best);
-            if (from - here < FewestTokens) best = null;       // not worth it: it may make room as any other
+            if (from - here < Fewest(FewestTokens, lm.ReadsPerSecond)) best = null;       // not worth it: it may make room as any other
             await SaveAsync(lm, model, here, best, log, ct).ConfigureAwait(false);
             if (best == null) return;
-            await LoadAsync(lm, best, log, ct).ConfigureAwait(false);
+            await LoadAsync(lm, best, asked, log, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { log?.Invoke($"kept chats: {ex.GetType().Name}: {ex.Message} (the answer goes on without)"); }
@@ -112,7 +123,7 @@ public sealed class KeptChats(IResumableModelStore store)
     }
 
     // After the answer, however it ended: one that was stopped before it began leaves the chat of before on the device
-    private void After(LoadedModel lm, string? keepAs, int[] prompt) { if (IsOf(lm.Generator.ContextTokenIds, prompt)) lm.Context = new(keepAs, prompt, _everything); }
+    private void After(LoadedModel lm, string? keepAs, long asked, int[] prompt) { if (IsOf(lm.Generator.ContextTokenIds, prompt)) lm.Context = new(keepAs, prompt, asked); }
 
     private static bool IsOf(int[] there, int[] prompt)
     {
@@ -123,12 +134,11 @@ public sealed class KeptChats(IResumableModelStore store)
     // needed: the kept chat that is read back next, which makes no room
     private async Task SaveAsync(LoadedModel lm, string model, int here, Entry? needed, Action<string>? log, CancellationToken ct)
     {
-        if (lm.Context is not { KeepAs: { } name } whose || whose.Everything != _everything) return;
-        lock (_forgotten) if (_forgotten.Contains(name)) return;
+        if (lm.Context is not { KeepAs: { } name } whose || Forgotten(name, whose.Asked)) return;
         // With states: to the end of the last question. The next prompt often has the answer in another form (without its reasoning), and would then not begin with what was kept
         int? upTo = lm.Generator.KeepsStates ? whose.Prompt.Length : null;
         var (tokens, bytes) = lm.Generator.PrefixToSave(upTo);
-        if (tokens - here < FewestTokens) return;
+        if (tokens - here < Fewest(FewestTokens, lm.ReadsPerSecond)) return;
         var all = lm.Generator.ContextTokenIds; if (!IsOf(all, whose.Prompt)) return;       // somebody else's by now, and it must not be written under this name
         var ids = all[..tokens]; var entries = _entries!;
         var before = entries.Where(e => e.KeepAs == name && e.Model == model).ToList();
@@ -165,7 +175,7 @@ public sealed class KeptChats(IResumableModelStore store)
         async Task<long?> FreeAsync() => await (FreeBytes ?? DriveAsync)().ConfigureAwait(false) is { } free ? free - bytes - MinFreeBytes : null;
     }
 
-    private async Task LoadAsync(LoadedModel lm, Entry entry, Action<string>? log, CancellationToken ct)
+    private async Task LoadAsync(LoadedModel lm, Entry entry, long asked, Action<string>? log, CancellationToken ct)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew(); int came = 0;
         Working?.Invoke(new(false, entry.KeepAs, entry.Tokens.Length, entry.Bytes, false));
@@ -175,7 +185,7 @@ public sealed class KeptChats(IResumableModelStore store)
                 if (file != null) came = await lm.Generator.LoadPrefixAsync(file, ct: ct).ConfigureAwait(false);
             if (came > 0)
             {
-                lm.Context = new(entry.KeepAs, entry.Tokens[..came], _everything); entry.Used = DateTime.UtcNow; await WriteHeadAsync(entry, ct).ConfigureAwait(false);
+                lm.Context = new(entry.KeepAs, entry.Tokens[..came], asked); entry.Used = DateTime.UtcNow; await WriteHeadAsync(entry, ct).ConfigureAwait(false);
                 log?.Invoke($"kept chats: {came} tokens came back, {entry.Bytes >> 20} MB in {clock.ElapsedMilliseconds} ms"); return;
             }
         }

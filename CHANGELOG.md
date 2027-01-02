@@ -5,10 +5,11 @@ Notable changes per release. Stable from 1.1.0.
 ## 1.8.3 (not released)
 
 - **Long chats stay known while another one is answered** (`AiChatEngine.KeptChats`, off until the host gives it a store). A chat that another one takes off the device is written to the disk before, and comes back from there when it goes on, instead of being
-  read again. The host names the chats that may be kept (`AiChatRequest.KeepAs`; over HTTP `keep_as`, only with `AiApiRouter.TakesKeepAs`), sets the limits (`MaxBytes`, `MinFreeBytes`, `FewestTokens`), hears of the work (`Working`), and deletes one or all
-  (`ForgetAsync`, `ForgetAllAsync`). Nothing is written of a chat without a name. Not kept: a chat with a LoRA adapter, and one whose model is taken off the device. Asked for by Worf (BrainSpawn). Checks: `ServerHost kept-test`.
+  read again. The host names the chats that may be kept (`AiChatRequest.KeepAs`; over HTTP `keep_as`, only with `AiApiRouter.TakesKeepAs`), sets the limits (`MaxBytes`, `MinFreeBytes`, `FewestTokens`, which is less on a slow device), hears of the work (`Working`), and deletes one or all
+  (`ForgetAsync`, `ForgetAllAsync`: also what an answer that still runs, or waits, would leave is not written then). Nothing is written of a chat without a name. Not kept: a chat with a LoRA adapter, and one whose model is taken off the device. Asked for by Worf (BrainSpawn). Checks: `ServerHost kept-test`.
 - **Models that are on the computer already, in a browser:** `LocalModels.FindInAsync` finds the models of Ollama, LM Studio, Unsloth and Hugging Face's cache in a folder the user has chosen, and `LocalModels.Choose` gives what `POST /ai/models` takes. Nothing
   is downloaded or copied. In Hugging Face's cache the files have their names only through links, which a browser does not show: the names come from the cache's own list of files then, or from the models' headers.
+  Also read: the store for all repositories that huggingface_hub 2.9 and newer keep the files in (found by Worf). `LocalModels.IsInFolderAbove` tells when only one repository of it was chosen, from where a page cannot see its files.
 - **Models that Unsloth's program keeps are found where its user has moved them**, and in the folders added there (`LocalModels.FindUnsloth`). Its database is only read.
 - **Without a graphics device the worker still serves lists, downloads and update checks.** The status says why there is none. A page whose shared worker finds none takes a worker of its own, where WebGL and, in a cross-origin isolated page, the processor
   can be used, slowly (`AiWorkerClient.OwnWorkerWithoutWebGpu`).

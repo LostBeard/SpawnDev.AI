@@ -35,6 +35,8 @@ public sealed class LoadedModel : IDisposable, IDeviceSized
     internal bool NotRecordedForPictures { get; set; }
     /// <summary>Whose chat is on the device, for <see cref="KeptChats"/>.</summary>
     internal KeptChats.OnDevice? Context { get; set; }
+    /// <summary>How many tokens of a prompt it read in a second, the last time there were enough to tell.</summary>
+    internal double? ReadsPerSecond { get; set; }
     /// <summary>It can be shown pictures, now or after its part that sees was loaded.</summary>
     internal bool CanSee => Generator.Vision != null || SeeingPart != null;
 

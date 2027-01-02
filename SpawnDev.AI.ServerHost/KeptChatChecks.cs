@@ -40,21 +40,25 @@ internal static class KeptChatChecks
                 for (int i = 0; i < tokens; i++) text.Append(' ').Append(words[rnd.Next(words.Length)]);
                 return new("user", text + $"\nThe code word is {(seed % 2 == 0 ? "lantern" : "marble")}. Say the code word.");
             }
-            async Task<(string Text, int Prompt, int Reused, double First)> Ask(string? keepAs, AiChatMessage[] messages, CancellationToken ct = default)
+            async Task<(string Text, int Prompt, int Reused, double First)> Ask(string? keepAs, AiChatMessage[] messages, CancellationToken ct = default, Func<Task>? atFirst = null)
             {
                 lock (log) log.Clear(); work.Clear(); var clock = System.Diagnostics.Stopwatch.StartNew(); double first = -1;
                 var r = await engine.ChatStreamAsync(new() { Model = name, Messages = messages, KeepAs = keepAs, Options = new() { Strategy = "greedy", Temperature = 0, MaxOutputTokens = 24 } },
-                    _ => { if (first < 0) first = clock.Elapsed.TotalSeconds; return Task.CompletedTask; }, ct);
+                    async _ => { if (first >= 0) return; first = clock.Elapsed.TotalSeconds; if (atFirst != null) await atFirst(); }, ct);
                 lock (log) foreach (var l in log.Where(l => l.StartsWith("kept chats"))) Console.WriteLine("  " + l);
                 Console.WriteLine($"  {keepAs ?? "(no name)"}: {r.PromptTokens} tokens, {r.ReusedPromptTokens} known, first word after {first:F2} s: {r.Text.ReplaceLineEndings(" ")}"); return (r.Text, r.PromptTokens, r.ReusedPromptTokens, first);
             }
             AiChatMessage[] Next(AiChatMessage[] chat, string answer, string question) => [.. chat, new("assistant", answer), new("user", question)];
             const string Again = "Say the code word once more.";
+            // Not the model's own answer: alone it would go on behind the tokens it wrote one by one, and after coming back it reads them in one piece, which rounds otherwise. With another text both read from the end of the last question on, and have to say the same.
+            static string Said(AiChatMessage[] chat) => $"I have read it, and \"{(chat[0].Content.Contains("is lantern") ? "lantern" : "marble")}\" is the word.";
+
+            Check(KeptChats.Fewest(4096, null) == 4096 && KeptChats.Fewest(4096, 5000) == 4096 && KeptChats.Fewest(4096, 133) == 665 && KeptChats.Fewest(4096, 9) == 512 && KeptChats.Fewest(300, 9) == 300, "a slow device keeps shorter chats, and never longer ones than the host says");
 
             // ── What it has to be: each chat alone ──
             AiChatMessage[] a = [Text(2)], b = [Text(3)], c0 = [Text(5)]; await Ask(null, [new("user", "Good morning!")]);     // the load and the kernels
             if (!timesOnly) { await Ask(null, b); await Ask(null, c0); await Ask(null, b); }      // the first long texts are read in smaller parts, until the device's speed is known, and other parts round otherwise
-            var a1 = await Ask(null, a); AiChatMessage[] a2 = Next(a, a1.Text, Again); var alone = await Ask(null, a2); AiChatMessage[] a3 = Next(a2, alone.Text, Again); var alone3 = await Ask(null, a3);
+            var a1 = await Ask(null, a); AiChatMessage[] a2 = Next(a, Said(a), Again); var alone = await Ask(null, a2); AiChatMessage[] a3 = Next(a2, Said(a), Again); var alone3 = await Ask(null, a3);
             Check(a1.Reused < 100 && alone.Reused > tokens / 2, $"a chat alone goes on from where it was: {alone.Reused} of {alone.Prompt} tokens known");
 
             // ── There and back ──
@@ -63,8 +67,8 @@ internal static class KeptChatChecks
             var back = await Ask("a", a2);
             Check(back.Text == alone.Text && back.Reused > tokens && back.Prompt - back.Reused < 400, $"it comes back: {back.Prompt - back.Reused} of {back.Prompt} tokens read, \"{back.Text}\", alone \"{alone.Text}\"");
             Check((await engine.KeptChats.ListAsync()).Count == 2 && work.Count == 4, "and the other one was written for it");
-            var b2 = await Ask("b", Next(b, b1.Text, Again)); var back3 = await Ask("a", a3);
-            Check(b2.Reused > tokens && back3.Reused > tokens && back3.Text == alone3.Text, $"once more, both: {b2.Prompt - b2.Reused} and {back3.Prompt - back3.Reused} tokens read, \"{back3.Text}\", alone \"{alone3.Text}\"");
+            var b2 = await Ask("b", Next(b, Said(b), Again)); var back3 = await Ask("a", a3);
+            Check(b2.Reused > tokens && back3.Reused > tokens && back3.Text == alone3.Text && !b2.Text.Contains("lantern"), $"once more, both: {b2.Prompt - b2.Reused} and {back3.Prompt - back3.Reused} tokens read, \"{back3.Text}\", alone \"{alone3.Text}\"");
             Check((await engine.KeptChats.ListAsync()).Select(c => c.KeepAs).Order().SequenceEqual(["a", "b"]), "each of them is there once");
             Console.WriteLine($"TIMES: {a1.Prompt} tokens read in {a1.First:F2} s, another chat's first word with writing {b1.First:F2} s, back after {back.First:F2} s (alone {alone.First:F2} s), and there and back {b2.First:F2} and {back3.First:F2} s");
             if (timesOnly) return failures;
@@ -95,9 +99,14 @@ internal static class KeptChatChecks
             // ── Forgetting ──
             await engine.KeptChats.ForgetAllAsync(); await Ask("a", a); await engine.KeptChats.ForgetAsync("a"); await Ask("b", b); Check(Files().Length == 0, "a chat that was deleted while it was on the device is not written");
             await Ask("a", a); Check((await engine.KeptChats.ListAsync()) is [{ KeepAs: "b" }], "the next one is"); await engine.KeptChats.ForgetAsync("b"); Check(Files().Length == 0, "and its files go when it is deleted");
+            // deleted while its answer is written, and while it still waits behind another answer: what was asked before is not written, what is asked afterwards is
+            await engine.KeptChats.ForgetAllAsync(); await Ask("a", a, atFirst: () => engine.KeptChats.ForgetAsync("a")); await Ask(null, b); Check(Files().Length == 0, "a chat that was deleted during its answer is not written");
+            Task? waits = null; await Ask(null, b, atFirst: async () => { waits = Ask("a", a); await engine.KeptChats.ForgetAsync("a"); }); await waits!; await Ask(null, b); Check(Files().Length == 0, "nor one that was deleted while its question waited");
+            await Ask("a", a, atFirst: () => engine.KeptChats.ForgetAllAsync()); await Ask(null, b); Check(Files().Length == 0, "nor one whose answer ran while all was forgotten");
+            await Ask("a", a); await Ask(null, b); Check((await engine.KeptChats.ListAsync()) is [{ KeepAs: "a" }], "asked again afterwards it is"); await engine.KeptChats.ForgetAllAsync();
 
             // ── The limits ──
-            long size; await Ask("b", b); size = (await engine.KeptChats.ListAsync()).Single().Bytes; await engine.KeptChats.ForgetAllAsync();
+            long size; await Ask("a", a); await Ask("b", b); size = (await engine.KeptChats.ListAsync()).Single().Bytes; await engine.KeptChats.ForgetAllAsync();
             engine.KeptChats = Store(); engine.KeptChats.MaxBytes = size * 3 / 2; AiChatMessage[] c = [Text(4)];
             await Ask("a", a); await Ask("b", b); await Ask("c", c); Check((await engine.KeptChats.ListAsync()) is [{ KeepAs: "b" }], "room for one: the older one goes");
             engine.KeptChats.MaxBytes = size / 2; await Ask("a", a); Check((await engine.KeptChats.ListAsync()).All(k => k.KeepAs == "b") && log.Any(l => l.Contains("too large")), "a chat larger than the limit is not written, and nothing goes for it");

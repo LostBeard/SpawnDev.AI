@@ -29,8 +29,8 @@ public sealed partial class AiChatEngine : IAiChatService
     /// <summary>Where long chats are kept while another one is on the device. Null (the default): nowhere. Only requests with <see cref="AiChatRequest.KeepAs"/> are written.</summary>
     public KeptChats? KeptChats { get; set; }
     // every run of a model goes through here: it replaces what is on the device
-    private Task<GenerationResult> KeepingAsync(LoadedModel lm, string? keepAs, int[] prompt, Func<Task<GenerationResult>> answer, CancellationToken ct)
-        => KeptChats is { } kept ? kept.AnswerAsync(lm, keepAs, prompt, PerfLog, answer, ct) : answer();
+    private Task<GenerationResult> KeepingAsync(LoadedModel lm, string? keepAs, long asked, int[] prompt, Func<Task<GenerationResult>> answer, CancellationToken ct)
+        => KeptChats is { } kept ? kept.AnswerAsync(lm, keepAs, asked, prompt, PerfLog, answer, ct) : answer();
 
     /// <summary>Optional perf-log sink: one line per generation (prompt/reused/prefill/decode split).</summary>
     public Action<string>? PerfLog { get; set; }
@@ -168,7 +168,7 @@ public sealed partial class AiChatEngine : IAiChatService
                     // In the browser the generator records the step that writes a token, but only when at least 8 are still to come after the one from the prompt. With 8 in all it recorded nothing here,
                     // and the first answer had to, 3 seconds behind its first token with Qwen4 35B-A3B on an RTX 2060 (Lore, 2026-12-29).
                     Options = new AiGenerationOptions { MaxOutputTokens = Math.Max(10, rounds), IgnoreEos = rounds > 0, Strategy = "greedy" },
-                }, null, null, stop.Token).ConfigureAwait(false);
+                }, KeptChats.Now, null, null, stop.Token).ConfigureAwait(false);
                 stop.Token.ThrowIfCancellationRequested();
                 _warmedModel = model;
                 _warmedGeneration = _registry.LoadGeneration;
@@ -185,7 +185,7 @@ public sealed partial class AiChatEngine : IAiChatService
                     Messages = string.IsNullOrEmpty(system) ? [new("user", "Hello")] : [new("system", system), new("user", "Hello")],
                     ToolsJson = toolsJson, Think = think,
                     Options = new AiGenerationOptions { MaxOutputTokens = 1, Strategy = "greedy" },
-                }, null, null, stop.Token).ConfigureAwait(false);
+                }, KeptChats.Now, null, null, stop.Token).ConfigureAwait(false);
                 if (!stop.IsCancellationRequested) PerfLog?.Invoke($"[AiChatEngine] read the start of the conversations ahead: {read.PromptTokens} tokens in {clock.Elapsed.TotalSeconds:F1}s");
                 stop.Token.ThrowIfCancellationRequested();
             }
@@ -258,10 +258,10 @@ public sealed partial class AiChatEngine : IAiChatService
 
     private async Task<AiChatResult> AnswerAsync(AiChatRequest request, Func<string, Task>? onDelta, Func<Task>? onStart, CancellationToken ct)
     {
-        StopWarming(request);
+        long asked = KeptChats.Now; StopWarming(request);
         try
         {
-            var result = await GenerateAsync(request, onDelta, onStart, ct).ConfigureAwait(false);
+            var result = await GenerateAsync(request, asked, onDelta, onStart, ct).ConfigureAwait(false);
             _broughtGeneration = _registry.LoadGeneration;
             // An answer has built all that making ready builds. Doing that again would only push this conversation out of the model's memory.
             if (result.GeneratedTokens > 1) (_warmedModel, _warmedGeneration) = (request.Model, _registry.LoadGeneration);
@@ -431,7 +431,7 @@ public sealed partial class AiChatEngine : IAiChatService
         return toolsJson;
     }
 
-    private async Task<AiChatResult> GenerateAsync(AiChatRequest request, Func<string, Task>? onDelta, Func<Task>? onStart, CancellationToken ct)
+    private async Task<AiChatResult> GenerateAsync(AiChatRequest request, long asked, Func<string, Task>? onDelta, Func<Task>? onStart, CancellationToken ct)
     {
         var toolsJson = CallableTools(request, out var serverTools);
 
@@ -445,7 +445,7 @@ public sealed partial class AiChatEngine : IAiChatService
             && HasImageIntent(LastUserMessage(request.Messages))
             && request.Messages.LastOrDefault(m => m.Role == "user")?.Pictures is not { Count: > 0 })     // "give me a description of this picture" asks for none
         {
-            var forced = await TryForcedImageAsync(request, toolsJson, onDelta, ct).ConfigureAwait(false);
+            var forced = await TryForcedImageAsync(request, asked, toolsJson, onDelta, ct).ConfigureAwait(false);
             if (forced is not null) return forced;
         }
 
@@ -467,7 +467,7 @@ public sealed partial class AiChatEngine : IAiChatService
         while (true)
         {
             // After the first round the answer has begun: too late to refuse it because of what a tool returned.
-            result = await GenerateOnePassAsync(request, messages, toolsJson, onDelta, ct, round == 0 ? request.LongPrompt : AiLongPrompt.DropOldest, round == 0 ? onStart : null).ConfigureAwait(false);
+            result = await GenerateOnePassAsync(request, asked, messages, toolsJson, onDelta, ct, round == 0 ? request.LongPrompt : AiLongPrompt.DropOldest, round == 0 ? onStart : null).ConfigureAwait(false);
             if (serverTools is not { Count: > 0 } || result.ToolCalls.Count == 0 || ++round > MaxToolRounds)
                 break;
             // Execute the model's calls server-side and continue the conversation with the results. A resumed first round's message is the
@@ -604,7 +604,7 @@ public sealed partial class AiChatEngine : IAiChatService
         catch { await longer.DisposeAsync().ConfigureAwait(false); throw; }
     }
 
-    private async Task<AiChatResult> GenerateOnePassAsync(AiChatRequest request, IReadOnlyList<AiChatMessage> messages,
+    private async Task<AiChatResult> GenerateOnePassAsync(AiChatRequest request, long asked, IReadOnlyList<AiChatMessage> messages,
         IReadOnlyList<string>? toolsJson, Func<string, Task>? onDelta, CancellationToken ct, AiLongPrompt longPrompt = AiLongPrompt.DropOldest, Func<Task>? onStart = null)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -729,7 +729,7 @@ public sealed partial class AiChatEngine : IAiChatService
         if (lm.NotRecordedForPictures && prompt.Pictures == null) (lm.NotRecordedForPictures, lm.Generator.EnableWebGPUDecodeCapture) = (false, true);
         bool records = lm.Generator.EnableWebGPUDecodeCapture;
         var expertsBefore = (Misses: lm.Generator.ExpertMisses ?? 0, lm.Generator.ExpertStops);
-        var res = await KeepingAsync(lm, request.KeepAs, promptIds, () => lm.Generator.GenerateAsync(promptIds, cfg, request.Options.Stops, stopIds, wrapped, stopping.Token, prompt.Pictures), stopping.Token).ConfigureAwait(false);
+        var res = await KeepingAsync(lm, request.KeepAs, asked, promptIds, () => lm.Generator.GenerateAsync(promptIds, cfg, request.Options.Stops, stopIds, wrapped, stopping.Token, prompt.Pictures), stopping.Token).ConfigureAwait(false);
         if (records && prompt.Pictures != null && !lm.Generator.EnableWebGPUDecodeCapture) lm.NotRecordedForPictures = true;
 
         // The planner's telemetry (ModelRegistry GetState, AiModelTelemetry): the engine's own GenerationStats (prefill, decode, time to first token, measured
@@ -805,7 +805,7 @@ public sealed partial class AiChatEngine : IAiChatService
     // The old always-run model caption pass thrashed VRAM: captioning loaded the LLM (evicting SD-Turbo), then
     // image-gen evicted the LLM to reload SD-Turbo - two big loads per image (~35s). We only fall back to a
     // model caption pass when the derived caption has no subject (e.g. bare "make a picture").
-    private async Task<AiChatResult?> TryForcedImageAsync(AiChatRequest request, IReadOnlyList<string>? toolsJson,
+    private async Task<AiChatResult?> TryForcedImageAsync(AiChatRequest request, long asked, IReadOnlyList<string>? toolsJson,
         Func<string, Task>? onDelta, CancellationToken ct)
     {
         string userMsg = LastUserMessage(request.Messages) ?? "";
@@ -813,7 +813,7 @@ public sealed partial class AiChatEngine : IAiChatService
         if (!IsUsableCaption(caption))
         {
             // Subject-less request - let the model invent one (accepts the model-load cost for this rare case).
-            var modelCaption = await TryModelCaptionAsync(request, toolsJson, ct).ConfigureAwait(false);
+            var modelCaption = await TryModelCaptionAsync(request, asked, toolsJson, ct).ConfigureAwait(false);
             if (IsUsableCaption(modelCaption)) caption = modelCaption!;
         }
         if (!IsUsableCaption(caption)) return null;   // nothing usable - let the normal path answer
@@ -893,7 +893,7 @@ public sealed partial class AiChatEngine : IAiChatService
     // Fallback caption path: ask the model for the caption by prefilling the assistant turn with the
     // generate_image tool-call opener so it can ONLY write the caption string; stop at the closing quote. Used
     // only when the deterministic DeriveCaption produced no subject - so it (and its LLM load) rarely runs.
-    private async Task<string?> TryModelCaptionAsync(AiChatRequest request, IReadOnlyList<string>? toolsJson, CancellationToken ct)
+    private async Task<string?> TryModelCaptionAsync(AiChatRequest request, long asked, IReadOnlyList<string>? toolsJson, CancellationToken ct)
     {
         try
         {
@@ -905,7 +905,7 @@ public sealed partial class AiChatEngine : IAiChatService
             const string prefix = "<tool_call>\n{\"name\": \"generate_image\", \"arguments\": {\"prompt\": \"";
             var forcedIds = promptIds.Concat(lm.Tokenizer.Encode(prefix)).ToArray();
             var cfg = new GenerationConfig { MaxNewTokens = 48, Strategy = "greedy" };
-            var res = await KeepingAsync(lm, request.KeepAs, forcedIds, () => lm.Generator.GenerateAsync(forcedIds, cfg, new[] { "\"", "\n", "</tool_call>" }, stopIds, null, ct), ct).ConfigureAwait(false);
+            var res = await KeepingAsync(lm, request.KeepAs, asked, forcedIds, () => lm.Generator.GenerateAsync(forcedIds, cfg, new[] { "\"", "\n", "</tool_call>" }, stopIds, null, ct), ct).ConfigureAwait(false);
             return CleanCaption(res.Text);
         }
         catch { return null; }   // caption pass failed - caller keeps whatever it had

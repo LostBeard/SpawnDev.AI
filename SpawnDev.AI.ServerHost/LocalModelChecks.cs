@@ -200,6 +200,26 @@ static class LocalModelChecks
             var (lone, some) = await Look("somewhere", true);
             Check(lone.Count == 2 && lone[0].Name != lone[1].Name && lone.All(m => m.Repo == null && m.Owner == "Hugging Face") && lone.Any(m => m.Parts.Count == 3 && m.Parts.SequenceEqual(cutHashes.Select(h => Repo + "blobs/" + h))) && lone.Any(m => m.Path == Repo + "blobs/" + toyHash), $"named by their headers: {string.Join(", ", lone.Select(m => $"{m.Name} ({m.Parts.Count})"))}, {some} bytes read");
             Check(lone.All(m => LocalModels.Choose(m, "user-file:1") is var c && c.Model.Repo == "user-file:1" && c.Model.Parts.Count == m.Parts.Count && c.Files.All(f => f.File.EndsWith(".gguf"))), "and nobody is asked about such names");
+
+            // huggingface_hub 2.9 and newer: one store for all repositories beside them, by other hashes, and each repository's blobs are links to it
+            bytesOf.Clear(); string Xet(string sha) => new([.. sha.Reverse()]); string InStore(string sha) => $"hub/blobs/{Xet(sha)[..2]}/{Xet(sha)}";
+            void Shared(string sha, byte[] what, params string[] repos) { Put(InStore(sha), what); Put(InStore(sha) + ".refs", System.Text.Encoding.UTF8.GetBytes(string.Concat(repos.Select(r => $"{r}/blobs/{sha}\n")))); }
+            Put("hub/blobs/.huggingface-shared-blobs", "1\n"u8.ToArray()); Put(Repo + "refs/main", "0123abc"u8.ToArray()); Shared(toyHash, File.ReadAllBytes(toy), "not a repository", "models--Big--Cut-GGUF"); for (int i = 0; i < 3; i++) Shared(cutHashes[i], File.ReadAllBytes(cutParts[i]), "models--Big--Cut-GGUF", "models--Other--Same");
+            Shared(new string('b', 64), "no GGUF, but large enough to be looked at"u8.ToArray(), "models--Big--Cut-GGUF"); Put(InStore(new string('e', 64)), File.ReadAllBytes(toy));      // (the last one belongs to nobody)
+            string withXet = tree; foreach (var hash in cutHashes.Append(toyHash)) withXet = withXet.Replace($"\"lfs_sha256\":\"{hash}\"", $"\"lfs_sha256\":\"{hash}\",\"xet_hash\":\"{Xet(hash)}\"");
+            Put(Repo + "trees/0123abc.json", System.Text.Encoding.UTF8.GetBytes(withXet));
+            foreach (bool headers in new[] { false, true })
+            {
+                var (seen, read) = await Look("somewhere", headers);
+                Check(seen is [{ Name: "hf.co/Big/Cut-GGUF:Q6_K", Repo: "Big/Cut-GGUF", Parts.Count: 3, VisionFiles.Count: 1 } six, { Name: "hf.co/Big/Cut-GGUF:Q8_0" }] && six.Parts.SequenceEqual(cutHashes.Select(InStore)) && read < 7000, $"one store for all repositories, with a list (headers {headers}): {string.Join(", ", seen.Select(m => m.Name))}, {read} bytes read");
+            }
+            Check(bytesOf.Keys.Where(k => k.StartsWith(Repo)).Select(k => new ChosenFile(k[Repo.Length..], 9, when)).ToList() is var only && LocalModels.IsInFolderAbove("models--Big--Cut-GGUF", only) && !LocalModels.IsInFolderAbove("hub", only) && !LocalModels.IsInFolderAbove("models--Big--Cut-GGUF", [.. only, new("blobs/" + toyHash, 9, when)])
+                && (await Look("models--Big--Cut-GGUF", true)).Found.Count == 0, "only the repository was chosen: its files are in the folder above");
+            bytesOf.Remove(Repo + "trees/0123abc.json"); Check((await Look("somewhere", false)).Found.Count == 0, "without a list and nobody to read headers: none");
+            var (hinted, hints) = await Look("somewhere", true);
+            Check(hinted.Count == 2 && hinted.All(m => m.Repo == null && m.Owner == "Hugging Face") && hinted.Any(m => m.Parts.SequenceEqual(cutHashes.Select(InStore))) && hinted.Any(m => m.Path == InStore(toyHash)), $"by the store's own notes and the headers: {string.Join(", ", hinted.Select(m => $"{m.Name} ({m.Parts.Count})"))}, {hints} bytes read");
+            foreach (var refs in bytesOf.Keys.Where(k => k.EndsWith(".refs")).ToList()) Put(refs, System.Text.Encoding.UTF8.GetBytes(System.Text.Encoding.UTF8.GetString(bytesOf[refs]).Replace("models--Big--Cut-GGUF", "models--some-org--things")));
+            var (other, _) = await Look("somewhere", true); Check(other.Count == 2 && other.Any(m => m.Path == InStore(toyHash) && m.Name.Contains("some-org-things")), $"a header's name that says nothing of the repository has its name too: {string.Join(", ", other.Select(m => m.Name))}");
         }
         ChosenFile Gguf(string path) => new(path, 5, DateTime.UnixEpoch);
         var guesses = await LocalModels.FindInAsync("models", [Gguf("private/project/secret.gguf"), Gguf(".lmstudio/models/owner/repo/file-Q8_0.gguf"), Gguf("top.gguf"), Gguf("mmproj.gguf")], (_, _) => throw new InvalidOperationException("nothing is to be read"));

@@ -17,7 +17,7 @@ public sealed partial class AiChatEngine
     /// <exception cref="AiPictureException">The model cannot see, or a picture cannot be read. The question would fail in the same way.</exception>
     public async Task<AiReadAhead> ReadAheadAsync(AiChatRequest request, CancellationToken ct = default)
     {
-        IReadOnlyList<AiChatMessage> known = request.Messages;
+        long asked = KeptChats.Now; IReadOnlyList<AiChatMessage> known = request.Messages;
         bool attached = known.Count > 0 && known[^1] is { Role: "user", Pictures.Count: > 0 };
         if (!attached && known.Count > 0 && known[^1].Role == "user") known = [.. known.SkipLast(1)];
         if (known.Count == 0) return new(0, 0, 0, false);
@@ -60,7 +60,7 @@ public sealed partial class AiChatEngine
             if (end <= 0) return new(seen, 0, 0, false);
             int shown = prompt.Pictures == null ? 0 : VisionPart.PicturesIn(lm, prompt.Ids.AsSpan(0, end));
             // One token of an answer, which nobody gets: it is not run, so the chat stands right where the question's words begin. A model with a state of its own (Qwen3.5) can only go on from exactly there.
-            var res = await KeepingAsync(lm, request.KeepAs, prompt.Ids[..end], () => lm.Generator.GenerateAsync(prompt.Ids[..end], ToConfig(new AiGenerationOptions { MaxOutputTokens = 1, Strategy = "greedy" }, lm.Generator.Engine), [], prompt.Stops, null, stop.Token,
+            var res = await KeepingAsync(lm, request.KeepAs, asked, prompt.Ids[..end], () => lm.Generator.GenerateAsync(prompt.Ids[..end], ToConfig(new AiGenerationOptions { MaxOutputTokens = 1, Strategy = "greedy" }, lm.Generator.Engine), [], prompt.Stops, null, stop.Token,
                 shown == 0 ? null : [.. prompt.Pictures!.Take(shown)]), stop.Token).ConfigureAwait(false);
             if (res.Stop == StopReason.Cancelled) throw new OperationCanceledException(stop.Token);
             PerfLog?.Invoke($"[AiChatEngine] read ahead: {seen} pictures, {res.PromptTokens} tokens ({lm.Generator.LastReusedPrefix} known) in {clock.Elapsed.TotalSeconds:F1}s");
