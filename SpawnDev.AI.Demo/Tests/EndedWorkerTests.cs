@@ -61,6 +61,31 @@ public sealed class EndedWorkerTests(WebWorkerService workers)
         }
     }
 
+    /// <summary>Runs in the worker: the browser has WebGPU and gives no adapter, as Chrome on a Galaxy S24, or gives one again.</summary>
+    public static void Adapters(bool gives) => SpawnJSRuntime.Instance.CallVoid("eval", gives ? "GPU.prototype.requestAdapter = self.kept; 0" : "self.kept ??= GPU.prototype.requestAdapter; GPU.prototype.requestAdapter = () => Promise.resolve(null); 0");
+
+    /// <summary>A shared worker without a graphics device, which has no workers for the other backends either: its status says so, lists and downloads work, a question says in plain words why it has no answer, and the next one is answered
+    /// once the browser gives a device.</summary>
+    [AiTest(Heavy = true, Timeout = 600_000)]
+    public async Task WithoutADevice_ListsAndDownloadsWork()
+    {
+        var client = new AiWorkerClient(workers) { SharedWorkerName = "no-device-test", PreferSharedWorker = true, SharedWorkerInSafari = true };
+        if (!client.UsesSharedWorker) throw new SkipTestException("no shared workers here"); if (SpawnJSRuntime.Instance.TypeOf("GPU") != "function") throw new SkipTestException("no WebGPU here to take away");
+        using var worker = await workers.GetSharedWebWorker(client.SharedWorkerName) ?? throw new Exception("no connection"); await worker.Run(() => Adapters(false));
+        try
+        {
+            await client.InitAsync(); const string Model = "smollm2:360m-instruct-q8_0", Chat = """{"model":"smollm2:360m-instruct-q8_0","stream":false,"options":{"num_predict":20,"temperature":0},"messages":[{"role":"user","content":"Once upon a time"}]}""";
+            if (!client.Status.StartsWith("ready | accelerator: none (", StringComparison.Ordinal)) throw new Exception("status: " + client.Status); Console.WriteLine(client.Status);
+            string pulled = await client.RequestJsonAsync("POST", "/api/pull", $$"""{"model":"{{Model}}","stream":false}"""); if (!pulled.Contains("success")) throw new Exception("a download: " + pulled);
+            string tags = await client.RequestJsonAsync("GET", "/api/tags", null); if (!tags.Contains(Model)) throw new Exception("the list: " + tags);
+            var frames = new List<AiWireFrame>(); await client.SendAsync("POST", "/api/chat", Chat, frames.Add);
+            if (!frames.Any(f => f.Data?.Contains("no graphics device") == true) || frames[^1].T != "end") throw new Exception("a question: " + string.Join("; ", frames.Select(f => f.ToJson())));
+            string heard = ""; try { await client.TranscribeAsync(new float[16_000], 16_000, new AiTranscribeOptions()); } catch (Exception ex) { heard = ex.Message; } if (!heard.Contains("no graphics device")) throw new Exception("speech: " + heard);
+            await worker.Run(() => Adapters(true)); string said = await client.RequestJsonAsync("POST", "/api/chat", Chat); if (!said.Contains("\"content\"")) throw new Exception("with a device again: " + said);
+        }
+        finally { _ = worker.Run(() => End()); await Task.Delay(500); }
+    }
+
     /// <summary>A page that the browser keeps for a return gives its own worker up, and after the return the next question is answered by a new one. A page that is not kept changes nothing (it is over), nor does a worker that all tabs share.</summary>
     [AiTest(Heavy = true, Timeout = 600_000)]
     public async Task APageThatIsKeptGivesItsWorkerUp()

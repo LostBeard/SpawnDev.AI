@@ -264,6 +264,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     /// </summary>
     private async Task MeasureRoomAsync(string model, long need, CancellationToken ct)
     {
+        NeedDevice();
         await _measuring.WaitAsync(ct).ConfigureAwait(false);
         long? before = _residency!.BudgetBytes;
         try
@@ -305,6 +306,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     // The embeddings' model is small, and a chat asks for it again and again: on an iPhone it may go past the budget that was only assumed.
     private void RoomBeside(long bytes)
     {
+        NeedDevice();
         if (!_phone || _residency is not { BudgetBytes: long budget } residency || _accelerator is not { } device) return;
         long all = device.AllocatedDeviceBytes + bytes;
         if (all + residency.ReserveBytes <= budget || all > _options.PhoneBytes) return;
@@ -349,7 +351,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     public async Task<string> GetStatusAsync()
     {
         await EnsureInitializedAsync().ConfigureAwait(false);
-        return $"ready | accelerator: {_accelerator!.Name} ({_accelerator.AcceleratorType}) | models: {_options.Models.Count}";
+        return $"ready | accelerator: {(_noDevice is { } why ? $"none ({why})" : $"{_accelerator!.Name} ({_accelerator.AcceleratorType})")} | models: {_options.Models.Count}";
     }
 
     /// <summary>Runs <see cref="ManagedBenchmark.Run"/> in the worker. See IAiWorkerApi for why.</summary>
@@ -378,7 +380,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     [return: WorkerTransfer(true)]
     public async Task<ArrayBuffer> DrawAsync([WorkerTransfer] ArrayBuffer pictures, string bodyJson, Action<string> onTell, CancellationToken ct = default)
     {
-        await EnsureInitializedAsync().ConfigureAwait(false);
+        await EnsureDeviceAsync().ConfigureAwait(false);
         var wish = JsonSerializer.Deserialize<AiImageRequest>(bodyJson, Pictures) ?? throw new ArgumentException("There is nothing to draw.");
         // The pixels go from the page to the chip and back, and never into .NET.
         using var given = pictures;
@@ -436,7 +438,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     [return: WorkerTransfer(true)]
     public async Task<ArrayBuffer> MakeVideoAsync([WorkerTransfer] ArrayBuffer pictures, string bodyJson, Action<string> onTell, CancellationToken ct = default)
     {
-        await EnsureInitializedAsync().ConfigureAwait(false);
+        await EnsureDeviceAsync().ConfigureAwait(false);
         var wish = JsonSerializer.Deserialize<AiVideoRequest>(bodyJson, Pictures) ?? throw new ArgumentException("There is nothing to make.");
         using var given = pictures;
         using var all = new Uint8Array(given);
@@ -465,7 +467,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     [return: WorkerTransfer(true)]
     public async Task<ArrayBuffer> MakeMeshAsync([WorkerTransfer] ArrayBuffer picture, string bodyJson, Action<string> onTell, CancellationToken ct = default)
     {
-        await EnsureInitializedAsync().ConfigureAwait(false);
+        await EnsureDeviceAsync().ConfigureAwait(false);
         var wish = JsonSerializer.Deserialize<AiMeshRequest>(bodyJson, Pictures) ?? throw new ArgumentException("There is nothing to make.");
         using var given = picture;
         using var all = new Uint8Array(given);
@@ -480,7 +482,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     public async Task<ArrayBuffer> SpeakPcmAsync(string bodyJson, Action<string> onMeta,
         CancellationToken ct = default)
     {
-        await EnsureInitializedAsync().ConfigureAwait(false);
+        await EnsureDeviceAsync().ConfigureAwait(false);
         using var doc = JsonDocument.Parse(bodyJson);
         var body = doc.RootElement;
 
@@ -551,7 +553,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     /// <inheritdoc/>
     public async Task<string> PrepareVoicePcmAsync([WorkerTransfer] ArrayBuffer samples, string metaJson, CancellationToken ct = default)
     {
-        await EnsureInitializedAsync().ConfigureAwait(false);
+        await EnsureDeviceAsync().ConfigureAwait(false);
         var about = JsonSerializer.Deserialize<VoiceToPrepare>(metaJson, Voices) ?? throw new ArgumentException("what the voice is called and what it says is missing", nameof(metaJson));
         using var view = new Float32Array(samples);
         var voice = await _voice!.PrepareVoiceAsync(about.VoiceId, about.DisplayName ?? "", about.ReferenceText, view.ToArray(), about.SampleRate, ct).ConfigureAwait(false);
@@ -573,7 +575,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     public async Task<string> VadPcmAsync([WorkerTransfer] ArrayBuffer samples, string metaJson,
         CancellationToken ct = default)
     {
-        await EnsureInitializedAsync().ConfigureAwait(false);
+        await EnsureDeviceAsync().ConfigureAwait(false);
         using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(metaJson) ? "{}" : metaJson);
         var body = doc.RootElement;
         bool reset = body.TryGetProperty("reset", out var rEl) && rEl.ValueKind == JsonValueKind.True;
@@ -634,7 +636,7 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     public async Task<string> TranscribePcmAsync([WorkerTransfer] ArrayBuffer samples, string metaJson,
         CancellationToken ct = default)
     {
-        await EnsureInitializedAsync().ConfigureAwait(false);
+        await EnsureDeviceAsync().ConfigureAwait(false);
         using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(metaJson) ? "{}" : metaJson);
         var body = doc.RootElement;
         int sampleRate = body.TryGetProperty("sample_rate", out var srEl) && srEl.TryGetInt32(out var sr)
@@ -755,6 +757,12 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
 
     private bool _webGpu;       // this server had a WebGPU device
 
+    // Why this browser offers nothing to compute on. Then lists, downloads, deleting and the check for newer versions work all the same, and whatever needs a model on the device says this.
+    // Chrome on a Galaxy S24 (Xclipse 940) has navigator.gpu and gives no adapter, and a shared worker has no workers of its own for the other backends (Worf, 2027-01-02): every request failed with "pathInfo.target is not a constructor".
+    private string? _noDevice;
+    private void NeedDevice() { if (_noDevice is { } why) throw new AiNoDeviceException($"This browser gives the page no graphics device, so no model can run here. Models can still be downloaded and deleted. ({why})"); }
+    private async Task EnsureDeviceAsync() { await EnsureInitializedAsync().ConfigureAwait(false); if (_noDevice != null) _doubtful = true; NeedDevice(); }     // the next call asks the browser again
+
     private bool _none;         // the browser gave no new device after a lost one: from then on one try for each request, without waiting
 
     /// <summary>How long a new device is waited for after a lost one.</summary>
@@ -765,7 +773,16 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
     // Safari 26 gives no adapter ever again in a scope whose GPU process has ended (https://bugs.webkit.org/show_bug.cgi?id=331190, mended in WebKit on 2026-11-17): only a new worker helps there, and the app is told so.
     private async Task<Accelerator> CreateDeviceAsync()
     {
-        if (!_webGpu) return await NewAsync().ConfigureAwait(false);
+        if (!_webGpu)
+        {
+            try { var first = await NewAsync().ConfigureAwait(false); _noDevice = null; return first; }
+            catch (Exception ex)
+            {
+                _noDevice = ex.Message; Console.WriteLine($"[AiWorkerServer] no graphics device: {ex.Message}");
+                // the parts of the server are made with a device, and this one computes nothing (NeedDevice)
+                return MLContext.CreateCpuAccelerator(MLContext.CreatePlainCpuContext());
+            }
+        }
         long from = System.Diagnostics.Stopwatch.GetTimestamp();
         for (int wait = 250; ; wait *= 2)
         {
@@ -843,6 +860,8 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
         }
     }
 
+    private Task RoomFor(string kind, long more = 0) { NeedDevice(); return _residency!.EnsureRoomForAsync(kind, more); }
+
     private async Task EnsureInitializedAsync()
     {
         if (_router != null && _lostDevice == null && !_doubtful) return;
@@ -852,9 +871,9 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             if (_router != null)
             {
                 bool doubtful = _doubtful; _doubtful = false;
-                if (_lostDevice == null && (!doubtful || !await IsLostAsync(_accelerator!).ConfigureAwait(false))) return;
+                if (_lostDevice == null && (!doubtful || _noDevice == null && !await IsLostAsync(_accelerator!).ConfigureAwait(false))) return;
                 LeaveDevice();
-                Console.WriteLine("[AiWorkerServer] the graphics device is gone: a new one, and the models are loaded again");
+                if (_noDevice == null) Console.WriteLine("[AiWorkerServer] the graphics device is gone: a new one, and the models are loaded again");
             }
             // DIAGNOSTIC (2026-07-05): attribute the WebGPU model-load time (stream/zero-copy vs .NET-chunked
             // CopyFromCPU) so the ILGPU CopyFromCPU-on-WebGPU cost is MEASURED, not assumed. Emits a
@@ -955,12 +974,12 @@ public sealed class AiWorkerServer : IAiWorkerApi, IAsyncDisposable
             // it must never be the model something else evicts (a reload mid-utterance loses the turn being spoken).
             // Its memory is still counted: the budget is the accelerator's, which counts every buffer it allocated.
 
-            _images.EvictOtherKind = () => _residency.EnsureRoomForAsync("image", _images.MoreBytes);
-            _videos.EvictOtherKind = () => _residency.EnsureRoomForAsync("video");
-            _meshes.EvictOtherKind = () => _residency.EnsureRoomForAsync("mesh");
-            _registry.EvictOtherKind = () => _residency.EnsureRoomForAsync("chat");
-            _speech.EvictOtherKind = () => _residency.EnsureRoomForAsync("speech");
-            _voice.EvictOtherKind = () => _residency.EnsureRoomForAsync("voice");
+            _images.EvictOtherKind = () => RoomFor("image", _images.MoreBytes);
+            _videos.EvictOtherKind = () => RoomFor("video");
+            _meshes.EvictOtherKind = () => RoomFor("mesh");
+            _registry.EvictOtherKind = () => RoomFor("chat");
+            _speech.EvictOtherKind = () => RoomFor("speech");
+            _voice.EvictOtherKind = () => RoomFor("voice");
 
             // Embeddings are help for another model, often for every question of a chat. So theirs comes only where it has room beside what a conversation uses: loading those again would cost far more than the help is worth.
             _embeddings = new AiEmbeddingEngine(_source, _accelerator, _residency, provider.Models) { MayDrop = key => key is not ("chat" or "speech" or "voice"), BeforeLoad = RoomBeside };
