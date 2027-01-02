@@ -98,7 +98,7 @@ static class LocalModelChecks
             var bytes = File.ReadAllBytes(studio); string[] Beside() => [.. Directory.GetFiles(Path.GetDirectoryName(studio)!).Select(f => Path.GetFileName(f)!).Order()];
             Check(Beside() is ["studio.db"], $"Unsloth's program is closed: {string.Join(", ", Beside())}");
             var theirs = LocalModels.FindUnsloth(studio);
-            Check(theirs.Count == 2 && theirs.Any(m => m.Name == "hf.co/unsloth/Toy-GGUF:Q4_K_M" && m.Path == inMoved) && theirs.Any(m => m.Name == "My-Toy-Q8_0" && m.Path == added), $"its moved folder and the added one: {string.Join(", ", theirs.Select(m => m.Name))}");
+            Check(theirs.Count == 2 && theirs.All(m => m.Owner == "Unsloth") && theirs.Any(m => m.Name == "hf.co/unsloth/Toy-GGUF:Q4_K_M" && m.Path == inMoved) && theirs.Any(m => m.Name == "My-Toy-Q8_0" && m.Path == added), $"its moved folder and the added one: {string.Join(", ", theirs.Select(m => m.Name))}");
             var two = new[] { theirs[0] with { Name = "one:latest", Owner = "Ollama" }, theirs[0] with { Name = "two:latest", Owner = "Ollama" } }; var joined = LocalModels.WithUnsloth(two, theirs);
             Check(joined.Select(m => m.Name).SequenceEqual(["one:latest", "two:latest", theirs[1].Name]), $"Ollama's two names for one file stay, Unsloth's for the same file goes: {string.Join(", ", joined.Select(m => m.Name))}");
             Check(Beside() is ["studio.db"] && File.ReadAllBytes(studio).AsSpan().SequenceEqual(bytes), $"the database is as it was: {string.Join(", ", Beside())}");

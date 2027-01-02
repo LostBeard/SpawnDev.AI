@@ -15,7 +15,7 @@ public static partial class LocalModels
     {
         var (cache, folders) = UnslothFolders(database ?? InHome(".unsloth", "studio", "studio.db"));
         // one of the folders can hold another, or the cache: the first name of a file counts
-        return [.. new[] { cache == null ? [] : FindHuggingFace(System.IO.Path.Combine(cache, "hub")) }.Concat(folders.Select(f => Files(f, "Unsloth", _ => null))).SelectMany(m => m).DistinctBy(m => m.Path, Paths)];
+        return [.. new[] { cache == null ? [] : (IReadOnlyList<LocalModel>)[.. FindHuggingFace(System.IO.Path.Combine(cache, "hub")).Select(m => m with { Owner = "Unsloth" })] }.Concat(folders.Select(f => Files(f, "Unsloth", _ => null))).SelectMany(m => m).DistinctBy(m => m.Path, Paths)];
     }
     private static StringComparer Paths => OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 

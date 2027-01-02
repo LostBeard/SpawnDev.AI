@@ -11,7 +11,7 @@ namespace SpawnDev.AI.Server;
 /// file (<c>hf.co/Qwen/Qwen3-4B-GGUF:Q4_K_M</c>); from any other folder the file's name without its ending.</param>
 /// <param name="Path">The file, of a model that is cut into several the first one. It is read where it lies, never copied, changed or deleted.</param>
 /// <param name="SizeBytes">Of all its files.</param>
-/// <param name="Owner">Whose folder it is: "Ollama", "LM Studio", "Hugging Face", or the folder itself.</param>
+/// <param name="Owner">Whose folder it is: "Ollama", "LM Studio", "Hugging Face", "Unsloth", or the folder itself.</param>
 public sealed record LocalModel(string Name, string Path, long SizeBytes, DateTime ModifiedUtc, string Owner)
 {
     /// <summary>sha256 of the manifest for a model of Ollama's, as Ollama shows it. Null when nobody recorded one.</summary>
