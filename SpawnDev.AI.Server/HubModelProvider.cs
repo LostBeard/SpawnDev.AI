@@ -770,6 +770,7 @@ public sealed class HubModelProvider : IAiModelProvider
                 engine: Engine, ownsStream: true, ct: ct, lora: lora, passes: opt.Passes,
                 expertCacheBytes: settings?.ExpertCacheBytes, drafts: settings?.Drafts, kvPrecision: settings?.KvPrecision ?? SpawnDev.ILGPU.ML.Kernels.KVCachePrecision.F16).ConfigureAwait(false);
             gen.EnableWebGPUDecodeCapture = enableWebGPUDecodeCapture;
+            DraftPart.TellOwn(gguf, gen, settings);
             if (MemoryHasAnEnd?.Invoke() == true && gen.BatchDecoder is { } reader) reader.PromptWithinBudget = true;
             Console.WriteLine($"[SpawnDev.AI] {opt.Name}: decoding with {gen.Engine}{(gen.EngineReason.Length > 0 ? " (" + gen.EngineReason + ")" : "")}");
             var can = GgufFiles.With(GgufFiles.Capabilities, gguf, again != null);

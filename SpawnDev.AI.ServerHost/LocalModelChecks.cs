@@ -319,7 +319,8 @@ static class LocalModelChecks
         using var accelerator = context.Devices.First(d => d.AcceleratorType == (args.ElementAtOrDefault(1) == "opencl" ? AcceleratorType.OpenCL : AcceleratorType.Cuda)).CreateAccelerator(context);
         long Free() => accelerator is ILGPU.Runtime.Cuda.CudaAccelerator cuda ? cuda.GetFreeMemory() : 0;
         int failures = 0;
-        var provider = new LocalModelProvider(() => LocalModels.FindOllama());
+        var provider = new LocalModelProvider(LocalModels.FindAll);
+        foreach (var model in args.Skip(2).Where(m => provider.Models.All(l => l.Name != m))) Console.WriteLine($"{model} is not here, but {string.Join(", ", provider.Models.Select(l => l.Name))}");
         foreach (var model in args.Skip(2))
             foreach (var settings in new ModelSettings[] { new() { ContextLength = 2048 }, new() { ContextLength = 8192 }, new() { ContextLength = 8192, KvPrecision = SpawnDev.ILGPU.ML.Kernels.KVCachePrecision.F32 } })
             {
@@ -342,9 +343,11 @@ static class LocalModelChecks
                         used = registry.Loaded().Single().Bytes;
                     }
                     long taken = before - Free();
-                    bool ok = estimate >= 0.8 * used && estimate <= 1.35 * used + (100 << 20);
+                    // Of a mixture of experts the device holds what has room: at least what it cannot run without, at most all
+                    long least = await provider.ReadHeaderAsync(model) is var (header, file) ? ModelSize.Least(header, file, settings.ContextLength.Value, settings) : estimate; bool inPart = least < 0.8 * estimate && used < 0.8 * estimate;
+                    bool ok = estimate >= 0.8 * used && (inPart ? used >= 0.8 * least : estimate <= 1.35 * used + (100 << 20));
                     if (!ok) failures++;
-                    Console.WriteLine($"TEST: {model}, {run.Engine}, {run.ContextLength} tokens, {run.KvPrecision}: expected {estimate / 1048576.0:F0} MB, holds {loaded / 1048576.0:F0} after a short answer, {used / 1048576.0:F0} after a long prompt{(run.Pictures ? " and a picture" : "")}; the device has {taken / 1048576.0:F0} MB less free|{(ok ? "PASS" : "FAIL")}");
+                    Console.WriteLine($"TEST: {model}, {run.Engine}, {run.ContextLength} tokens, {run.KvPrecision}: expected {estimate / 1048576.0:F0} MB{(inPart ? $" in whole, {least / 1048576.0:F0} at least" : "")}, holds {loaded / 1048576.0:F0} after a short answer, {used / 1048576.0:F0} after a long prompt{(run.Pictures ? " and a picture" : "")}; the device has {taken / 1048576.0:F0} MB less free|{(ok ? "PASS" : "FAIL")}");
                 }
                 catch (Exception ex) { failures++; Console.WriteLine($"TEST: {model}, {settings.ContextLength} tokens, {settings.KvPrecision}: {ex.GetType().Name}: {ex.Message}|FAIL"); }
             }

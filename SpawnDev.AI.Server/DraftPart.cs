@@ -30,10 +30,11 @@ internal static class DraftPart
     public static async Task<Stream?> OpenAsync(GGUFModel model, long modelBytes, IReadOnlyList<Func<CancellationToken, Task<Stream?>>> files, Accelerator accelerator, int maxSeqLen, ModelSettings? settings, bool withAdapter, CancellationToken ct)
     {
         bool asked = settings?.Drafts == true;
-        if (files.Count == 0) return Without("there is none beside it");
+        if (GGUFGraphBuilder.HasMtp(model)) return null;     // it drafts for itself: TellOwn
+        if (!HasUse(model)) return Without($"the engine has no use for one with {model.Architecture}");
+        if (files.Count == 0) return Without("there is no mtp-*.gguf beside it, the one kind the engine can use");
         if (settings?.Drafts == false) return Without("the settings say so");
         if (withAdapter) return Without("it does not know the adapter");
-        if (!HasUse(model)) return Without($"the engine has no use for one with {model.Architecture}");
         if (!asked && !GgufGenerator.DraftModelServes(accelerator, model)) return Without("it brings nothing on this device");
         bool any = false;
         foreach (var open in files)
@@ -66,6 +67,14 @@ internal static class DraftPart
             Console.WriteLine($"[SpawnDev.AI] loaded without a small model that drafts for it: {why}");
             return null;
         }
+    }
+
+    /// <summary>The same line for a model with a block of its own that drafts (Qwen4), after its load: whether that block was loaded.</summary>
+    public static void TellOwn(GGUFModel model, GgufGenerator loaded, ModelSettings? settings)
+    {
+        if (!GGUFGraphBuilder.HasMtp(model)) return;
+        Console.WriteLine(loaded.Engine == GgufEngine.Generator && loaded.Session.HasDrafts ? "[SpawnDev.AI] loaded with the model's own block that drafts for it"
+            : $"[SpawnDev.AI] loaded without the model's own block that drafts for it: {(settings?.Drafts == false ? "the settings say so" : loaded.DraftsLeftOut ? "with it too few of the experts would be on the device" : "it brings nothing on this device")}");
     }
 
     private static string? WhyNoRoom(GGUFModel model, long modelBytes, long bytes, Accelerator accelerator, int maxSeqLen, ModelSettings? settings)

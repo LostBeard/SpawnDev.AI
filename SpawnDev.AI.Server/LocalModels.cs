@@ -312,6 +312,7 @@ internal static class GgufFiles
         }
         catch { fs.Dispose(); throw; }
         gen.EnableWebGPUDecodeCapture = enableWebGPUDecodeCapture;
+        DraftPart.TellOwn(gguf, gen, settings);
         Console.WriteLine($"[SpawnDev.AI] {info.Name}: decoding with {gen.Engine}{(gen.EngineReason.Length > 0 ? " (" + gen.EngineReason + ")" : "")}");
         return new LoadedModel
         {
