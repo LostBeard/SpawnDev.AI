@@ -43,4 +43,28 @@ public sealed class ModelUpdateTests(AiWorkerClient client, HubModelSource sourc
         }
         finally { await client.RequestJsonAsync("DELETE", "/api/delete", JsonSerializer.Serialize(new { model = Model })); }
     }
+
+    /// <summary>The same for a large model that only Hugging Face has, whose sha256 no download records: named in the address (stored=owner/repo/file.gguf), several gigabytes. keep=1 leaves it here for the next run.</summary>
+    [AiTest(Heavy = true, Timeout = 1_800_000)]
+    public async Task ALargeModelWithoutARecordIsRead()
+    {
+        if (AiTestSuiteRunner.QueryValue("stored") is not { Length: > 0 } named) throw new SkipTestException("the address names no model (stored=owner/repo/file.gguf)");
+        var at = named.Split('/', 3); if (at.Length != 3) throw new Exception($"stored={named}: owner/repo/file.gguf expected");
+        string repo = $"{at[0]}/{at[1]}", file = at[2]; const string name = "update-large"; var clock = System.Diagnostics.Stopwatch.StartNew();
+        void Say(string what) => Console.WriteLine($"[ModelUpdateTests] {clock.Elapsed.TotalSeconds,6:F1} s  {what}");
+        await client.InitAsync();
+        await client.RequestJsonAsync("POST", "/ai/models", JsonSerializer.Serialize(new { name, repo, file }));
+        await client.RequestJsonAsync("POST", "/api/pull", JsonSerializer.Serialize(new { model = name, stream = false }));
+        var ids = (IContentIdStore)source.Store; var key = source.CacheKey(repo, file);
+        try
+        {
+            static string Tell(AiModelUpdate? u) => u == null ? "nothing" : $"{u.State}, why: {u.Why ?? "-"}, can be checked: {u.CanBeChecked}, files: {string.Join("; ", u.Files.Select(f => $"{f.Name} {f.State} {f.Bytes:N0} {f.CanBeChecked}"))}";
+            Say($"pulled; recorded: {await ids.GetContentIdAsync(key)}; {Tell((await client.GetModelUpdatesAsync(name)).FirstOrDefault())}");
+            var seen = new List<AiPullProgress>();
+            var read = await client.CheckStoredModelAsync(name, p => { if (seen.Count == 0 || p.CompletedBytes - seen[^1].CompletedBytes >= 250_000_000 || p.CompletedBytes == p.TotalBytes) { seen.Add(p); Say($"{p.CompletedBytes:N0} of {p.TotalBytes:N0}"); } });
+            Say($"read; recorded: {await ids.GetContentIdAsync(key)}; {Tell(read)}");
+            if (read is not { State: AiUpdateState.Same or AiUpdateState.Newer, CanBeChecked: false }) throw new Exception($"after reading it: {Tell(read)}");
+        }
+        finally { if (AiTestSuiteRunner.QueryValue("keep") != "1") await client.RequestJsonAsync("DELETE", "/api/delete", JsonSerializer.Serialize(new { model = name })); }
+    }
 }
