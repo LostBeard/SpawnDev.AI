@@ -29,6 +29,8 @@ public sealed record LocalModel(string Name, string Path, long SizeBytes, DateTi
     public string? Repo { get; init; }
     /// <summary>What comes before a file's name in the repository, in the paths of <see cref="LocalModels.FindInAsync"/>.</summary>
     internal string RepoRoot { get; init; } = "";
+    /// <summary>The names of its files where the paths do not have them: blobs of Hugging Face's cache. One blob can be a part of several models, and has another name in each.</summary>
+    internal IReadOnlyDictionary<string, string>? ListedAs { get; init; }
 
     /// <summary>Its bytes, all files as one stream. Others may delete them meanwhile, as Ollama does with a model it is told to remove: the name goes at once, the bytes when the stream is closed.</summary>
     public Stream OpenRead() => GgufFiles.Open(Parts);
@@ -93,7 +95,8 @@ public static partial class LocalModels
     /// <param name="paths">From the searched folder on, with "/" between the names.</param>
     /// <param name="placeOf">Whose folder a file is in, its repository if that is known, and the part of the path that comes before the file's name in the repository.</param>
     /// <param name="real">The file itself: where it is read, its length and its time; null when it is empty or not there.</param>
-    private static List<LocalModel> Group(IReadOnlyList<string> paths, Func<string, (string Owner, string? Repo, string Root)> placeOf, Func<string, (string Path, long Length, DateTime Modified)?> real)
+    /// <param name="names">Some files are read under another path than they are listed by: remember both.</param>
+    private static List<LocalModel> Group(IReadOnlyList<string> paths, Func<string, (string Owner, string? Repo, string Root)> placeOf, Func<string, (string Path, long Length, DateTime Modified)?> real, bool names = false)
     {
         var found = new Dictionary<string, LocalModel>(StringComparer.OrdinalIgnoreCase);
         var eyes = paths.Where(VisionPart.Is).ToLookup(Above, StringComparer.OrdinalIgnoreCase);
@@ -123,6 +126,12 @@ public static partial class LocalModels
             // beside it, in a folder of their own under it (as in Unsloth's repositories), or the same from the folder above: a large model in several files has a folder for each quantization
             var small = new[] { folder, Under(folder), upper, upper == null ? null : Under(upper) }.OfType<string>().Select(f => drafts[f]).FirstOrDefault(f => f.Any());
             if (small != null) model = model with { DraftFiles = There(DraftPart.InOrder(small, path)) };
+            if (names)
+            {
+                Dictionary<string, string> listed = new(StringComparer.Ordinal);
+                foreach (var p in (several.Success ? GGUFSplitStream.PartNames(path) : [path]).Concat(beside).Concat(small ?? [])) if (real(p) is { } there) listed[there.Path] = p;
+                model = model with { ListedAs = listed };
+            }
             if (!found.TryGetValue(name, out var other) || other.ModifiedUtc < model.ModifiedUtc) found[name] = model;
         }
         return [.. found.Values.OrderBy(m => m.Name, StringComparer.OrdinalIgnoreCase)];

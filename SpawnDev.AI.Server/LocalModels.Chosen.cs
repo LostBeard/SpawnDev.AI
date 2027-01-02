@@ -19,8 +19,11 @@ public static partial class LocalModels
     /// </summary>
     /// <param name="folder">The chosen folder's own name: somebody can choose <c>models--owner--repo</c> itself.</param>
     /// <param name="files">All files in it, those of its subfolders too. Ollama's have no ending, so leave none out.</param>
-    /// <param name="read">Reads one of them. Only Ollama's manifests and settings are asked for, a few thousand bytes each.</param>
-    public static async Task<IReadOnlyList<LocalModel>> FindInAsync(string folder, IReadOnlyList<ChosenFile> files, Func<ChosenFile, CancellationToken, Task<byte[]>> read, CancellationToken ct = default)
+    /// <param name="read">Reads one of them. Only Ollama's manifests and settings are asked for, a few thousand bytes each, and the lists of Hugging Face's cache where its links are not seen.</param>
+    /// <param name="readPart">So many bytes of a file from a place on. For Hugging Face's cache on Linux and macOS, whose links a page does not see: where the cache has no list of the repository's files either, the models are named by their
+    /// headers, some megabytes each. Null: those are not found.</param>
+    public static async Task<IReadOnlyList<LocalModel>> FindInAsync(string folder, IReadOnlyList<ChosenFile> files, Func<ChosenFile, CancellationToken, Task<byte[]>> read, CancellationToken ct = default,
+        Func<ChosenFile, long, int, CancellationToken, Task<byte[]>>? readPart = null)
     {
         Dictionary<string, ChosenFile> byPath = new(StringComparer.Ordinal);
         foreach (var file in files) byPath[file.Path] = file;
@@ -48,7 +51,8 @@ public static partial class LocalModels
             found.AddRange(its.Select(OfOllama));
         }
 
-        found.AddRange(Group([.. byPath.Keys.Where(p => p.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase))], Place, p => byPath.TryGetValue(p, out var f) && f.SizeBytes > 0 ? (f.Path, f.SizeBytes, f.ModifiedUtc) : null));
+        var blobs = await NamesOfBlobsAsync(folder, byPath, read, readPart, ct).ConfigureAwait(false);
+        found.AddRange(Group([.. byPath.Keys.Where(p => p.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)), .. blobs.Keys], Place, p => (byPath.TryGetValue(p, out var f) || blobs.TryGetValue(p, out f)) && f.SizeBytes > 0 ? (f.Path, f.SizeBytes, f.ModifiedUtc) : null, blobs.Count > 0));
         return found;
 
         (string Owner, string? Repo, string Root) Place(string path)
@@ -57,6 +61,7 @@ public static partial class LocalModels
             for (int i = 0; i < names.Length - 1; i++)
             {
                 if (i + 3 < names.Length && names[i + 1] == "snapshots" && RepoOfCache(names[i]) is { } repo) return ("Hugging Face", repo, Root(i + 3));
+                if (names[i + 1] == ByHeader && RepoOfCache(names[i]) != null) return ("Hugging Face", null, "");
                 // owner/repo/file says nothing by itself, and a wrong guess would ask Hugging Face about private names: only in LM Studio's own folder
                 if (i + 5 == names.Length && (names[i] is ".lmstudio" or "lm-studio") && names[i + 1] == "models") return ("LM Studio", $"{names[i + 2]}/{names[i + 3]}", Root(i + 4));
             }
@@ -80,6 +85,6 @@ public static partial class LocalModels
         List<(string Repo, string File, string Path)> files = [.. model.Parts.Concat(model.VisionFiles.Take(1)).Concat(model.DraftFiles.Take(1)).Select(path => (repo, FileOf(path), path))];
         return new(new HubModelOption(model.Name, repo, FileOf(model.Path), model.SizeBytes) { VisionFile = model.VisionFiles.Count > 0 ? FileOf(model.VisionFiles[0]) : null, DraftFile = model.DraftFiles.Count > 0 ? FileOf(model.DraftFiles[0]) : null }, files);
         // beside the model's own folder there is nothing of its repository
-        string FileOf(string path) => path.StartsWith(root, StringComparison.Ordinal) ? path[root.Length..] : path;
+        string FileOf(string real) => (model.ListedAs?.GetValueOrDefault(real) ?? real) is var path && path.StartsWith(root, StringComparison.Ordinal) ? path[root.Length..] : path;
     }
 }

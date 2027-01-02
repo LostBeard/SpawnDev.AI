@@ -166,6 +166,41 @@ static class LocalModelChecks
                     && (model.Repo == null ? chosen.Model.Repo == "user-file:1" : chosen.Model.Repo == model.Repo && !chosen.Files.Any(f => f.File.Contains("snapshots"))) && hidden.Files.All(f => f.Repo == "user-file:1"), $"{model.Name} is {chosen.Model.Repo} {chosen.Model.File}, {chosen.Files.Count} files");
             }
         }
+        // Hugging Face's cache where a page sees no links: blobs without names, and the list of the repository's files, or only their headers
+        {
+            string Sha(string path) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant(); var bytesOf = new Dictionary<string, byte[]>(); DateTime when = DateTime.UnixEpoch.AddDays(9);
+            string Part(int no, string name) => Piece(no, "blobs-of", name); string toyHash = Sha(toy); var cutParts = new[] { 1, 2, 3 }.Select(no => Part(no, "cut")).ToArray(); var cutHashes = cutParts.Select(Sha).ToArray();
+            const string Repo = "hub/models--Big--Cut-GGUF/";
+            void Put(string path, byte[] what) => bytesOf[path] = what;
+            Put(Repo + "blobs/" + toyHash, File.ReadAllBytes(toy)); for (int i = 0; i < 3; i++) Put(Repo + "blobs/" + cutHashes[i], File.ReadAllBytes(cutParts[i])); Put(Repo + "blobs/" + new string('a', 40), "{}"u8.ToArray()); Put(Repo + "blobs/" + new string('b', 64), "no GGUF, but large enough to be looked at"u8.ToArray());
+            string Entry(string name, string hash, long size) => $"\"{name}\":{{\"size\":{size},\"blob_id\":\"{new string('c', 40)}\",\"lfs_sha256\":\"{hash}\"}}"; long toySize = new FileInfo(toy).Length; long PartSize(int i) => new FileInfo(cutParts[i]).Length;
+            // two quantizations share the blobs of their second and third part, as Unsloth's Qwen4 does; one is not there whole, one has another size
+            string tree = "{\"format_version\":1,\"files\":{" + string.Join(",", new[] { "Q6_K", "Q8_0" }.SelectMany(q => Enumerable.Range(0, 3).Select(i => Entry($"{q}/cut-{q}-0000{i + 1}-of-00003.gguf", cutHashes[i], PartSize(i))))
+                .Append(Entry("cut-Q4_K_M.gguf", new string('d', 64), 5)).Append(Entry("cut-Q5_K_M.gguf", toyHash, toySize + 1)).Append(Entry("mmproj-F16.gguf", toyHash, toySize)).Append(Entry("../cut-Q2_K.gguf", toyHash, toySize))) + "}}";
+            async Task<(IReadOnlyList<LocalModel> Found, long Read)> Look(string folder, bool headers)
+            {
+                long read = 0; string inside = folder == "models--Big--Cut-GGUF" ? Repo : ""; var files = bytesOf.Select(b => new ChosenFile(b.Key[inside.Length..], b.Value.Length, when)).ToList();
+                return (await LocalModels.FindInAsync(folder, files, (f, _) => { read += f.SizeBytes; return Task.FromResult(bytesOf[inside + f.Path]); }, default, headers ? (f, at, count, _) => { read += count; return Task.FromResult(bytesOf[inside + f.Path].AsSpan((int)at, count).ToArray()); } : null), read);
+            }
+            Put(Repo + "refs/main", "0123abc\n"u8.ToArray()); Put(Repo + "trees/0123abc.json", System.Text.Encoding.UTF8.GetBytes(tree)); Put(Repo + "trees/old.json", "{ damaged"u8.ToArray());
+            foreach (var chosenFolder in new[] { "somewhere", "models--Big--Cut-GGUF" })
+            {
+                var (seen, read) = await Look(chosenFolder, false); string inside = chosenFolder == "somewhere" ? Repo : "";
+                Check(seen is [{ Name: "hf.co/Big/Cut-GGUF:Q6_K", Repo: "Big/Cut-GGUF", Owner: "Hugging Face", Parts.Count: 3, VisionFiles.Count: 1 } six, { Name: "hf.co/Big/Cut-GGUF:Q8_0", Parts.Count: 3 }] && six.Parts.SequenceEqual(cutHashes.Select(h => inside + "blobs/" + h)) && read < 5000,
+                    $"blobs and a list, in {chosenFolder}: {string.Join(", ", seen.Select(m => m.Name))}, {read} bytes read");
+                foreach (var model in seen)
+                {
+                    var q = model.Name.Split(':')[1]; var chosen = LocalModels.Choose(model, "user-file:1"); var hidden = LocalModels.Choose(model, "user-file:1", true);
+                    Check(chosen.Model.Repo == "Big/Cut-GGUF" && chosen.Files.Select(f => f.File).SequenceEqual([$"{q}/cut-{q}-00001-of-00003.gguf", $"{q}/cut-{q}-00002-of-00003.gguf", $"{q}/cut-{q}-00003-of-00003.gguf", "mmproj-F16.gguf"]) && chosen.Files.Select(f => f.Path).Take(3).SequenceEqual(model.Parts)
+                        && chosen.Model.Parts.SequenceEqual(chosen.Files.Take(3).Select(f => f.File)) && hidden.Files.All(f => f.Repo == "user-file:1" && f.File.EndsWith(".gguf")), $"{model.Name}: its files have the repository's names, {string.Join(", ", chosen.Files.Select(f => f.File))}");
+                }
+            }
+            foreach (var t in bytesOf.Keys.Where(k => k.Contains("/trees/")).ToList()) bytesOf.Remove(t);
+            var (silent, none) = await Look("somewhere", false); Check(silent.Count == 0 && none < 100, $"no list and nobody to read headers: none, {none} bytes read");
+            var (own, some) = await Look("somewhere", true);
+            Check(own.Count == 2 && own.All(m => m.Repo == null && m.Owner == "Hugging Face") && own.Any(m => m.Parts.Count == 3 && m.Parts.SequenceEqual(cutHashes.Select(h => Repo + "blobs/" + h))) && own.Any(m => m.Path == Repo + "blobs/" + toyHash), $"named by their headers: {string.Join(", ", own.Select(m => $"{m.Name} ({m.Parts.Count})"))}, {some} bytes read");
+            Check(own.All(m => LocalModels.Choose(m, "user-file:1") is var c && c.Model.Repo == "user-file:1" && c.Model.Parts.Count == m.Parts.Count && c.Files.All(f => f.File.EndsWith(".gguf"))), "and nobody is asked about such names");
+        }
         ChosenFile Gguf(string path) => new(path, 5, DateTime.UnixEpoch);
         var guesses = await LocalModels.FindInAsync("models", [Gguf("private/project/secret.gguf"), Gguf(".lmstudio/models/owner/repo/file-Q8_0.gguf"), Gguf("top.gguf"), Gguf("mmproj.gguf")], (_, _) => throw new InvalidOperationException("nothing is to be read"));
         Check(guesses.Select(m => (m.Name, m.Repo)).SequenceEqual([("hf.co/owner/repo:Q8_0", "owner/repo"), ("secret", null), ("top", null)]) && guesses[2].VisionFiles.Count == 1, $"no repository is guessed: {string.Join(", ", guesses.Select(m => m.Name))}");
