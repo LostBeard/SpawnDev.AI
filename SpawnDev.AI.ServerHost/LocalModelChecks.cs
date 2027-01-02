@@ -217,7 +217,7 @@ static class LocalModelChecks
                 && (await Look("models--Big--Cut-GGUF", true)).Found.Count == 0, "only the repository was chosen: its files are in the folder above");
             bytesOf.Remove(Repo + "trees/0123abc.json"); Check((await Look("somewhere", false)).Found.Count == 0, "without a list and nobody to read headers: none");
             var (hinted, hints) = await Look("somewhere", true);
-            Check(hinted.Count == 2 && hinted.All(m => m.Repo == null && m.Owner == "Hugging Face") && hinted.Any(m => m.Parts.SequenceEqual(cutHashes.Select(InStore))) && hinted.Any(m => m.Path == InStore(toyHash)), $"by the store's own notes and the headers: {string.Join(", ", hinted.Select(m => $"{m.Name} ({m.Parts.Count})"))}, {hints} bytes read");
+            Check(hinted.Count == 2 && hinted.All(m => m.Repo == null && m.Owner == "Hugging Face") && hinted.Any(m => m.Parts.SequenceEqual(cutHashes.Select(InStore))) && hinted.Any(m => m.Path == InStore(toyHash)) && hinted.All(m => m.Name.StartsWith("Cut-")), $"by the store's own notes and the headers: {string.Join(", ", hinted.Select(m => $"{m.Name} ({m.Parts.Count})"))}, {hints} bytes read");
             foreach (var refs in bytesOf.Keys.Where(k => k.EndsWith(".refs")).ToList()) Put(refs, System.Text.Encoding.UTF8.GetBytes(System.Text.Encoding.UTF8.GetString(bytesOf[refs]).Replace("models--Big--Cut-GGUF", "models--some-org--things")));
             var (other, _) = await Look("somewhere", true); Check(other.Count == 2 && other.Any(m => m.Path == InStore(toyHash) && m.Name.Contains("some-org-things")), $"a header's name that says nothing of the repository has its name too: {string.Join(", ", other.Select(m => m.Name))}");
         }

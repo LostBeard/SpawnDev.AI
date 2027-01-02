@@ -106,9 +106,11 @@ public static partial class LocalModels
         static string Plain(string name) { name = name.EndsWith("-GGUF", StringComparison.OrdinalIgnoreCase) ? name[..^5] : name; return new([.. name.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant)]); }
         string NameIn(GGUFModel header)
         {
-            string name = header.GetMetadataString("general.name") is { Length: > 0 } own ? own : repo.Split('/')[^1]; if (name.EndsWith("-GGUF", StringComparison.OrdinalIgnoreCase)) name = name[..^5];
+            // A repository called ...-GGUF has one model, and its name is the one the user knows: "SmolLM2-135M-Instruct", where the header says "Smollm2 135M 8k Lc100K Mix1 Ep2"
+            string ofRepo = repo.Split('/')[^1]; bool ofOneModel = ofRepo.Length > 5 && ofRepo.EndsWith("-GGUF", StringComparison.OrdinalIgnoreCase);
+            string name = !ofOneModel && header.GetMetadataString("general.name") is { Length: > 0 } own ? own : ofRepo; if (name.EndsWith("-GGUF", StringComparison.OrdinalIgnoreCase)) name = name[..^5];
             // "llama" says little: with the repository's name where the two have nothing in common
-            string itsRepo = Plain(repo.Split('/')[^1]), its = Plain(name); if (!itsRepo.Contains(its) && !its.Contains(itsRepo)) name = $"{repo.Replace('/', '-')}-{name}";
+            string itsRepo = Plain(ofRepo), its = Plain(name); if (!itsRepo.Contains(its) && !its.Contains(itsRepo)) name = $"{repo.Replace('/', '-')}-{name}";
             name = Unfit().Replace(name, "-").Trim('-', '.'); string? format = header.Metadata.ContainsKey("general.file_type") ? TypeOfFile(header.GetMetadataInt("general.file_type", -1)) : null;
             return format == null || QuantizationOf(name) == format ? name : $"{name}-{format}";
         }
