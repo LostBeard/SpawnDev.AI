@@ -48,7 +48,7 @@ public static class AiTestSuiteRunner
         typeof(WorkerMemoryTests),
         typeof(WorkerEmbeddingTests),
         typeof(LostDeviceTests),
-        typeof(EndedWorkerTests),
+        typeof(EndedWorkerTests), typeof(WithoutWebGpuTests),
         typeof(ChatPictureTests),
         typeof(ChatLengthTests), typeof(PromptLoopTests), typeof(PhoneEdgeTests),
         typeof(JsonAnswerTests),

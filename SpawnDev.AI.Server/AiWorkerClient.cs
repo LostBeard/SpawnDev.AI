@@ -145,6 +145,9 @@ public sealed class AiWorkerClient : IAiFrameChannel
     /// </summary>
     public bool OwnWorkerWithoutWebGpu { get; set; } = true;
 
+    /// <summary>For checks: what a browser lacks is taken from a worker of the page's own before it looks for a device.</summary>
+    internal Func<AsyncCallDispatcher, Task>? BeforeOwnWorkerStarts { get; set; }
+
     /// <summary>After <see cref="InitAsync"/>: whether the worker is this page's own. False: all tabs share it, or there is none yet.</summary>
     public bool HasOwnWorker => _worker != null && _own;
 
@@ -181,6 +184,7 @@ public sealed class AiWorkerClient : IAiFrameChannel
                 {
                     _worker = await _workers.GetWebWorker() ?? throw new NotSupportedException("Web workers are not available in this browser.");
                     _own = true;
+                    if (BeforeOwnWorkerStarts != null) await BeforeOwnWorkerStarts(_worker);
                 }
             }
             var worker = _worker;
