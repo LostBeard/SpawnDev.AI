@@ -21,7 +21,7 @@ public sealed partial class AiApiRouter
         string id = "cmpl-" + Guid.NewGuid().ToString("N")[..24];
         long created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var adapter = ReadChatAdapter(req);
-        var request = new AiChatRequest { Model = model, Messages = [new AiChatMessage("user", prompt)], Options = options, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, LongPrompt = AiLongPrompt.Refuse };
+        var request = new AiChatRequest { Model = model, Messages = [new AiChatMessage("user", prompt)], Options = options, KeepAs = KeepAsOf(req), Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, LongPrompt = AiLongPrompt.Refuse };
         object Frame(string text, string? finish) => new { id, @object = "text_completion", created, model, choices = new[] { new { text, index = 0, logprobs = (object?)null, finish_reason = finish } } };
 
         if (GetBool(req, "stream") != true)
@@ -74,7 +74,7 @@ public sealed partial class AiApiRouter
         var request = new AiChatRequest
         {
             Model = model, Messages = messages, Options = options, ToolsJson = RulesToolsOut(req) ? [] : given.Count == 0 ? null : given.Select(tool => ChatTool(tool, "parameters")).ToList(),
-            Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, LongPrompt = AiLongPrompt.Refuse, Think = ReadThink(req),
+            KeepAs = KeepAsOf(req), Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, LongPrompt = AiLongPrompt.Refuse, Think = ReadThink(req),
         };
         string thoughtId = "rs_" + Guid.NewGuid().ToString("N");
         object SummaryPart(string text) => new { type = "summary_text", text };

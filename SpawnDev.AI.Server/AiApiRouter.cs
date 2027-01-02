@@ -77,6 +77,13 @@ public sealed partial class AiApiRouter
     public bool AllowModelChanges { get; set; }
 
     /// <summary>
+    /// Read the field <c>keep_as</c> of a chat request, at the top of its body on every chat route: the name under which <see cref="AiChatEngine.KeptChats"/> may write this chat to the disk (<see cref="AiChatRequest.KeepAs"/>). Off by default, and the field
+    /// is then ignored: only for a handler that nobody but the host's own window reaches. Whoever can set it can fill the store and replace a chat of that name.
+    /// </summary>
+    public bool TakesKeepAs { get; set; }
+    private string? KeepAsOf(JsonElement req) => TakesKeepAs && req.ValueKind == JsonValueKind.Object && req.TryGetProperty("keep_as", out var name) && name.ValueKind == JsonValueKind.String && name.GetString() is { Length: > 0 and <= 200 } given ? given : null;
+
+    /// <summary>
     /// Serve only chat models that are on this device already, as Ollama does: the lists leave the others out, and a request for one is a 404 (which makes
     /// "ollama run" pull it first). Off by default: a request for a configured model that is not here downloads it, whatever its size.
     /// Needs a provider that implements <see cref="IAiModelProvider.InstalledAsync"/>, as the built-in ones do. The image, speech and voice engines and the hive's
@@ -1049,7 +1056,7 @@ public sealed partial class AiApiRouter
         long created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
         var adapter = ReadChatAdapter(req);
-        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req), LongPrompt = AiLongPrompt.Refuse, Think = ReadThink(req) };
+        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, KeepAs = KeepAsOf(req), Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req), LongPrompt = AiLongPrompt.Refuse, Think = ReadThink(req) };
 
         if (!stream)
         {
@@ -1127,7 +1134,7 @@ public sealed partial class AiApiRouter
         var adapter = ReadChatAdapter(req);
         bool refuse = GetBool(req, "truncate") == false   // Ollama's field: an error instead of a shortened conversation
             || options.Format != null && GetBool(req, "resume_final_message") == true;   // the model has to be loaded to know whether the text can go on in the form
-        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req), LongPrompt = refuse ? AiLongPrompt.Refuse : AiLongPrompt.DropOldest, Think = ReadThink(req) };
+        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, KeepAs = KeepAsOf(req), Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req), LongPrompt = refuse ? AiLongPrompt.Refuse : AiLongPrompt.DropOldest, Think = ReadThink(req) };
 
         // Ours: the question is still being typed. The chat before it and its pictures are read, and nothing is answered.
         if (GetBool(req, "ahead") == true)
@@ -1249,7 +1256,7 @@ public sealed partial class AiApiRouter
         {
             Model = model,
             Messages = GetString(req, "system") is { Length: > 0 } system ? [new AiChatMessage("system", system), new AiChatMessage("user", prompt) { Pictures = PicturesOf(req) }] : [new AiChatMessage("user", prompt) { Pictures = PicturesOf(req) }],
-            Options = options, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, Think = ReadThink(req),
+            Options = options, KeepAs = KeepAsOf(req), Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, Think = ReadThink(req),
             OnThinking = stream ? async thought => await t.WriteEventAsync(null, new { model, created_at = created, response = "", thinking = thought, done = false }) : null,
         };
 
@@ -1305,7 +1312,7 @@ public sealed partial class AiApiRouter
         var tools = AnthropicTools(req);
         string id = "msg_" + Guid.NewGuid().ToString("N")[..24];
         var adapter = ReadChatAdapter(req);
-        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req), LongPrompt = AiLongPrompt.Refuse, Think = ReadThink(req) };
+        var request = new AiChatRequest { Model = model, Messages = messages, Options = options, ToolsJson = tools, KeepAs = KeepAsOf(req), Adapter = adapter?.NameOrPath, AdapterStrength = adapter?.Strength, ResumeFinalMessage = ReadResume(req), LongPrompt = AiLongPrompt.Refuse, Think = ReadThink(req) };
 
         if (!stream)
         {

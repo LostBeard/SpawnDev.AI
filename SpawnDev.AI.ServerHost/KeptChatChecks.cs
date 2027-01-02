@@ -52,7 +52,7 @@ internal static class KeptChatChecks
             const string Again = "Say the code word once more.";
 
             // ── What it has to be: each chat alone ──
-            AiChatMessage[] a = [Text(2)], b = [Text(3)]; await Ask(null, [new("user", "Good morning!")]);     // the load and the kernels
+            AiChatMessage[] a = [Text(2)], b = [Text(3)], c0 = [Text(5)]; await Ask(null, [new("user", "Good morning!")]);     // the load and the kernels
             var a1 = await Ask(null, a); AiChatMessage[] a2 = Next(a, a1.Text, Again); var alone = await Ask(null, a2); AiChatMessage[] a3 = Next(a2, alone.Text, Again); var alone3 = await Ask(null, a3);
             Check(a1.Reused < 100 && alone.Reused > tokens / 2, $"a chat alone goes on from where it was: {alone.Reused} of {alone.Prompt} tokens known");
 
@@ -76,6 +76,19 @@ internal static class KeptChatChecks
             {
                 await Ask("a", a); stopped.Cancel(); try { await Ask(null, b, stopped.Token); } catch (OperationCanceledException) { }
                 var still = await Ask("a", a2); Check(still.Reused > tokens && still.Text == alone.Text, $"a message that was stopped at once changes nothing: {still.Reused} tokens known");
+            }
+
+            // ── Over HTTP only where the host says so ──
+            foreach (bool takes in new[] { false, true })
+            {
+                await engine.KeptChats.ForgetAllAsync(); var router = new AiApiRouter(engine) { TakesKeepAs = takes };
+                foreach (var (path, body) in new (string, object)[] { ("/api/chat", new { model = name, keep_as = "window", stream = false, messages = new[] { new { role = "user", content = a[0].Content } }, options = new { num_predict = 4, temperature = 0 } }),
+                    ("/v1/chat/completions", new { model = name, keep_as = "window 2", stream = false, max_tokens = 4, messages = new[] { new { role = "user", content = b[0].Content } } }) })
+                {
+                    var said = new LocalModelChecks.Recorder(); await router.TryHandleAsync("POST", path, System.Text.Json.JsonSerializer.SerializeToElement(body), said); if (said.Status != 200) Check(false, $"{path}: {said.Status} {said.Body}");
+                }
+                await Ask(null, c0); var kept = (await engine.KeptChats.ListAsync()).Select(k => k.KeepAs).Order().ToList();
+                Check(takes ? kept.SequenceEqual(["window", "window 2"]) : kept.Count == 0 && Files().Length == 0, $"keep_as in a request's body, allowed {takes}: {string.Join(", ", kept)}");
             }
 
             // ── Forgetting ──

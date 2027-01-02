@@ -105,7 +105,7 @@ public sealed class AiChatRequest
 
     /// <summary>
     /// A name for this chat, the same in each of its requests, which allows the engine to write it to the disk when it is long and another chat takes its place on the device, so that it is not read again when it comes back (<c>AiChatEngine.KeptChats</c>,
-    /// when the host has set it). Null, as in every request that comes over HTTP: nothing of it is ever written.
+    /// when the host has set it). Null: nothing of it is ever written. A request over HTTP can name one only where the host allows it (<c>AiApiRouter.TakesKeepAs</c>).
     /// </summary>
     public string? KeepAs { get; init; }
 
