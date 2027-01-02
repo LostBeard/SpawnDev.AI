@@ -25,6 +25,11 @@ public sealed record LocalModel(string Name, string Path, long SizeBytes, DateTi
     /// <summary>Files beside it that may be the small model that drafts for it (mtp-*.gguf), the likeliest first.</summary>
     public IReadOnlyList<string> DraftFiles { get; init; } = [];
 
+    /// <summary>The repository it came from (<c>owner/repo</c>), when its folder says so.</summary>
+    public string? Repo { get; init; }
+    /// <summary>What comes before a file's name in the repository, in the paths of <see cref="LocalModels.FindInAsync"/>.</summary>
+    internal string RepoRoot { get; init; } = "";
+
     /// <summary>Its bytes, all files as one stream. Others may delete them meanwhile, as Ollama does with a model it is told to remove: the name goes at once, the bytes when the stream is closed.</summary>
     public Stream OpenRead() => GgufFiles.Open(Parts);
 }
@@ -36,8 +41,8 @@ public static partial class LocalModels
     public static IReadOnlyList<LocalModel> FindAll() => [.. FindOllama(), .. FindLmStudio(), .. FindHuggingFace()];
 
     /// <param name="root">Default: <see cref="OllamaModelStore.DefaultRoot"/> (<c>OLLAMA_MODELS</c>, or <c>.ollama/models</c> in the user's folder).</param>
-    public static IReadOnlyList<LocalModel> FindOllama(string? root = null) => [.. new OllamaModelStore(root).List()
-        .Select(m => new LocalModel(m.Name, m.GgufPath, m.GgufSize, m.ModifiedUtc, "Ollama") { Digest = m.ManifestDigest, DefaultOptionsJson = m.ParamsJson, VisionFiles = m.MmprojPath is { } eye ? [eye] : [] })];
+    public static IReadOnlyList<LocalModel> FindOllama(string? root = null) => [.. new OllamaModelStore(root).List().Select(OfOllama)];
+    private static LocalModel OfOllama(OllamaModel m) => new(m.Name, m.GgufPath, m.GgufSize, m.ModifiedUtc, "Ollama") { Digest = m.ManifestDigest, DefaultOptionsJson = m.ParamsJson, VisionFiles = m.MmprojPath is { } eye ? [eye] : [] };
 
     /// <summary>LM Studio's folder: <c>owner/repo/file.gguf</c>.</summary>
     /// <param name="root">Default: <c>.lmstudio/models</c> in the user's folder, or the older <c>.cache/lm-studio/models</c>.</param>
@@ -45,7 +50,7 @@ public static partial class LocalModels
     {
         root ??= new[] { InHome(".lmstudio", "models"), InHome(".cache", "lm-studio", "models") }.FirstOrDefault(Directory.Exists);
         if (root == null) return [];
-        return Files(root, "LM Studio", file => System.IO.Path.GetRelativePath(root, file).Split(System.IO.Path.DirectorySeparatorChar) is [var owner, var repo, _] ? $"{owner}/{repo}" : null);
+        return Files(root, "LM Studio", file => file.Split('/') is [var owner, var repo, _] ? $"{owner}/{repo}" : null);
     }
 
     /// <summary>Hugging Face's cache: <c>models--owner--repo/snapshots/revision/file.gguf</c>. Of several revisions of a file the newest counts.</summary>
@@ -53,50 +58,22 @@ public static partial class LocalModels
     public static IReadOnlyList<LocalModel> FindHuggingFace(string? root = null)
     {
         root ??= Variable("HF_HUB_CACHE") ?? (Variable("HF_HOME") is { } home ? System.IO.Path.Combine(home, "hub") : InHome(".cache", "huggingface", "hub"));
-        return Files(root, "Hugging Face", file => System.IO.Path.GetRelativePath(root, file).Split(System.IO.Path.DirectorySeparatorChar) is [var repo, "snapshots", _, ..]
-            && repo.Split("--") is ["models", var owner, .. var name] && name.Length > 0 ? $"{owner}/{string.Join("--", name)}" : null);
+        return Files(root, "Hugging Face", file => file.Split('/') is [var repo, "snapshots", _, ..] ? RepoOfCache(repo) : null);
     }
+
+    /// <summary>owner/repo from the name of a folder in Hugging Face's cache, or null.</summary>
+    private static string? RepoOfCache(string folder) => folder.Split("--") is ["models", var owner, .. var name] && name.Length > 0 ? $"{owner}/{string.Join("--", name)}" : null;
 
     /// <summary>Any folder with GGUF files, its subfolders included.</summary>
     public static IReadOnlyList<LocalModel> FindFolder(string root) => Files(root, root, _ => null);
 
     private static List<LocalModel> Files(string root, string owner, Func<string, string?> repoOf)
     {
-        var found = new Dictionary<string, LocalModel>(StringComparer.OrdinalIgnoreCase);
         if (!Directory.Exists(root)) return [];
         // A folder we may not read is somebody else's business; the others still count. Hugging Face's cache links to its blobs, so links are followed for files, not for folders.
         var all = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = 0, MaxRecursionDepth = 8 };
-        var paths = Directory.EnumerateFiles(root, "*.gguf", all).ToList();
-        var eyes = paths.Where(VisionPart.Is).ToLookup(p => System.IO.Path.GetDirectoryName(p)!, StringComparer.OrdinalIgnoreCase);
-        var drafts = paths.Where(DraftPart.Is).ToLookup(p => System.IO.Path.GetDirectoryName(p)!, StringComparer.OrdinalIgnoreCase);
-        foreach (var path in paths)
-        {
-            var file = System.IO.Path.GetFileNameWithoutExtension(path);
-            if (IsHelper(file)) continue;   // not a model by itself
-            // A model in several files goes by its first one, and is there when all of them are: a download can still be on its way.
-            var several = PartOfSeveral().Match(file);
-            if (several.Success && several.Groups["no"].Value != "00001") continue;
-            List<FileInfo> parts = [];
-            foreach (var part in several.Success ? GGUFSplitStream.PartNames(path) : [path])
-            {
-                if (Real(part) is not { } real) break;
-                parts.Add(real);
-            }
-            if (parts.Count != (several.Success ? int.Parse(several.Groups["count"].Value, System.Globalization.CultureInfo.InvariantCulture) : 1)) continue;
-            var name = repoOf(path) is { } repo ? $"hf.co/{repo}:{QuantizationOf(file) ?? NameOf(path)}" : NameOf(path);
-            var model = new LocalModel(name, parts[0].FullName, parts.Sum(p => p.Length), parts.Max(p => p.LastWriteTimeUtc), owner);
-            if (parts.Count > 1) model = model with { Parts = [.. parts.Select(p => p.FullName)] };
-            // beside it, or in the folder above when each quantization has one of its own
-            var folder = System.IO.Path.GetDirectoryName(path)!;
-            var beside = eyes[folder].Any() ? eyes[folder] : folder.Length > root.Length && System.IO.Path.GetDirectoryName(folder) is { } above ? eyes[above] : [];
-            if (beside.Any()) model = model with { VisionFiles = [.. VisionPart.InOrder(beside, path).Select(Real).OfType<FileInfo>().Select(f => f.FullName)] };
-            // beside it, in a folder of their own under it (as in Unsloth's repositories), or the same from the folder above: a large model in several files has a folder for each quantization
-            var upper = folder.Length > root.Length ? System.IO.Path.GetDirectoryName(folder) : null;
-            var small = new[] { folder, System.IO.Path.Combine(folder, "MTP"), upper, upper == null ? null : System.IO.Path.Combine(upper, "MTP") }.OfType<string>().Select(f => drafts[f]).FirstOrDefault(f => f.Any());
-            if (small != null) model = model with { DraftFiles = [.. DraftPart.InOrder(small, path).Select(Real).OfType<FileInfo>().Select(f => f.FullName)] };
-            if (!found.TryGetValue(name, out var other) || other.ModifiedUtc < model.ModifiedUtc) found[name] = model;
-        }
-        return [.. found.Values.OrderBy(m => m.Name, StringComparer.OrdinalIgnoreCase)];
+        return Group([.. Directory.EnumerateFiles(root, "*.gguf", all).Select(p => System.IO.Path.GetRelativePath(root, p).Replace(System.IO.Path.DirectorySeparatorChar, '/'))], path => (owner, repoOf(path), ""),
+            path => Real(System.IO.Path.Combine(root, path.Replace('/', System.IO.Path.DirectorySeparatorChar))) is { } real ? (real.FullName, real.Length, real.LastWriteTimeUtc) : null);
 
         static FileInfo? Real(string path)
         {
@@ -108,6 +85,49 @@ public static partial class LocalModels
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
         }
+    }
+
+    /// <summary>The models among GGUF files.</summary>
+    /// <param name="paths">From the searched folder on, with "/" between the names.</param>
+    /// <param name="placeOf">Whose folder a file is in, its repository if that is known, and the part of the path that comes before the file's name in the repository.</param>
+    /// <param name="real">The file itself: where it is read, its length and its time; null when it is empty or not there.</param>
+    private static List<LocalModel> Group(IReadOnlyList<string> paths, Func<string, (string Owner, string? Repo, string Root)> placeOf, Func<string, (string Path, long Length, DateTime Modified)?> real)
+    {
+        var found = new Dictionary<string, LocalModel>(StringComparer.OrdinalIgnoreCase);
+        var eyes = paths.Where(VisionPart.Is).ToLookup(Above, StringComparer.OrdinalIgnoreCase);
+        var drafts = paths.Where(DraftPart.Is).ToLookup(Above, StringComparer.OrdinalIgnoreCase);
+        foreach (var path in paths)
+        {
+            var file = System.IO.Path.GetFileNameWithoutExtension(path);
+            if (IsHelper(file)) continue;   // not a model by itself
+            // A model in several files goes by its first one, and is there when all of them are: a download can still be on its way.
+            var several = PartOfSeveral().Match(file);
+            if (several.Success && several.Groups["no"].Value != "00001") continue;
+            List<(string Path, long Length, DateTime Modified)> parts = [];
+            foreach (var part in several.Success ? GGUFSplitStream.PartNames(path) : [path])
+            {
+                if (real(part) is not { } there) break;
+                parts.Add(there);
+            }
+            if (parts.Count != (several.Success ? int.Parse(several.Groups["count"].Value, System.Globalization.CultureInfo.InvariantCulture) : 1)) continue;
+            var (owner, repo, root) = placeOf(path);
+            var name = repo != null ? $"hf.co/{repo}:{QuantizationOf(file) ?? NameOf(path)}" : NameOf(path);
+            var model = new LocalModel(name, parts[0].Path, parts.Sum(p => p.Length), parts.Max(p => p.Modified), owner) { Repo = repo, RepoRoot = root };
+            if (parts.Count > 1) model = model with { Parts = [.. parts.Select(p => p.Path)] };
+            // beside it, or in the folder above when each quantization has one of its own
+            var folder = Above(path); var upper = folder.Length > 0 ? Above(folder) : null;
+            var beside = eyes[folder].Any() ? eyes[folder] : upper != null ? eyes[upper] : [];
+            if (beside.Any()) model = model with { VisionFiles = There(VisionPart.InOrder(beside, path)) };
+            // beside it, in a folder of their own under it (as in Unsloth's repositories), or the same from the folder above: a large model in several files has a folder for each quantization
+            var small = new[] { folder, Under(folder), upper, upper == null ? null : Under(upper) }.OfType<string>().Select(f => drafts[f]).FirstOrDefault(f => f.Any());
+            if (small != null) model = model with { DraftFiles = There(DraftPart.InOrder(small, path)) };
+            if (!found.TryGetValue(name, out var other) || other.ModifiedUtc < model.ModifiedUtc) found[name] = model;
+        }
+        return [.. found.Values.OrderBy(m => m.Name, StringComparer.OrdinalIgnoreCase)];
+
+        static string Above(string path) => path.LastIndexOf('/') is > 0 and var at ? path[..at] : "";
+        static string Under(string folder) => folder.Length > 0 ? folder + "/MTP" : "MTP";
+        IReadOnlyList<string> There(IEnumerable<string> files) => [.. files.Select(real).OfType<(string Path, long Length, DateTime Modified)>().Select(f => f.Path)];
     }
 
     /// <summary>

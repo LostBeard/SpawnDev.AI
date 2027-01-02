@@ -119,6 +119,32 @@ static class LocalModelChecks
             Check(cache.Resolve("bartowski/Toy-GGUF:Q8_0")?.Name == ollama[0].Name && cache.Resolve("old-toy") == null && cache.Resolve("MY-TOY")?.Name == "my-toy:latest", "a host can be left out, a tag other than latest cannot");
         }
 
+        // The same folders as a browser shows them: a list of files, and no path. What is found has to be the same.
+        foreach (var (name, want) in new[] { ("hf", hf), ("mine", mine), ("ollama", ollama) })
+        {
+            var root = Path.Combine(folder, name); if (!Directory.Exists(root)) continue;
+            var files = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Select(f => new FileInfo(f)).Select(f => (f.FullName, Real: f.LinkTarget != null ? (FileInfo)f.ResolveLinkTarget(true)! : f))
+                .Select(f => new ChosenFile(Path.GetRelativePath(folder, f.FullName).Replace('\\', '/'), f.Real.Length, f.Real.LastWriteTimeUtc)).ToList();
+            long read = 0;
+            async Task<byte[]> Read(ChosenFile f, CancellationToken ct) { read += f.SizeBytes; return await File.ReadAllBytesAsync(Path.Combine(folder, f.Path), ct); }
+            // chosen from above, and the folder itself
+            var above = await LocalModels.FindInAsync("somewhere", files, Read); long readAbove = read;
+            var itself = await LocalModels.FindInAsync(name, [.. files.Select(f => f with { Path = f.Path[(name.Length + 1)..] })], Read);
+            string Say(LocalModel m, string before) => $"{m.Name} {m.SizeBytes} {m.ModifiedUtc.Ticks} {m.Digest} {m.DefaultOptionsJson} {m.Repo} {m.Parts.Count} {m.VisionFiles.Count} {m.DraftFiles.Count} {string.Join('|', linked && name == "hf" ? [] : m.Parts.Concat(m.VisionFiles).Concat(m.DraftFiles).Select(p => Path.GetRelativePath(before, Path.Combine(before, p)).Replace('\\', '/')))}";
+            var wanted = want.Select(m => Say(m, root)).ToList();
+            Check(want.Count > 0 && itself.Select(m => Say(m, root)).SequenceEqual(wanted), $"{name} as a chosen folder: {string.Join(", ", itself.Select(m => m.Name))}");
+            Check(above.Select(m => m.Name).SequenceEqual(want.Select(m => m.Name)) && readAbove < 20_000 && (name == "ollama") == (readAbove > 0), $"{name} in a chosen folder, {readAbove} bytes read");
+            foreach (var model in above)
+            {
+                var chosen = LocalModels.Choose(model, "user-file:1"); var hidden = LocalModels.Choose(model, "user-file:1", true);
+                Check(chosen.Files.Count == model.Parts.Count + Math.Min(1, model.VisionFiles.Count) + Math.Min(1, model.DraftFiles.Count) && chosen.Files.All(f => files.Any(x => x.Path == f.Path)) && chosen.Model.Parts.SequenceEqual(chosen.Files.Take(model.Parts.Count).Select(f => f.File))
+                    && (model.Repo == null ? chosen.Model.Repo == "user-file:1" : chosen.Model.Repo == model.Repo && !chosen.Files.Any(f => f.File.Contains("snapshots"))) && hidden.Files.All(f => f.Repo == "user-file:1"), $"{model.Name} is {chosen.Model.Repo} {chosen.Model.File}, {chosen.Files.Count} files");
+            }
+        }
+        ChosenFile Gguf(string path) => new(path, 5, DateTime.UnixEpoch);
+        var guesses = await LocalModels.FindInAsync("models", [Gguf("private/project/secret.gguf"), Gguf(".lmstudio/models/owner/repo/file-Q8_0.gguf"), Gguf("top.gguf"), Gguf("mmproj.gguf")], (_, _) => throw new InvalidOperationException("nothing is to be read"));
+        Check(guesses.Select(m => (m.Name, m.Repo)).SequenceEqual([("hf.co/owner/repo:Q8_0", "owner/repo"), ("secret", null), ("top", null)]) && guesses[2].VisionFiles.Count == 1, $"no repository is guessed: {string.Join(", ", guesses.Select(m => m.Name))}");
+
         // They answer, word for word like our own copy
         var before = Hashes(folder);
         var local = new LocalModelProvider(() => [.. hf, .. lms, .. mine, .. ollama]);

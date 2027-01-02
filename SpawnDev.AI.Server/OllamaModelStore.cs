@@ -42,11 +42,23 @@ public sealed class OllamaModelStore
 
     private readonly string _root;            // …/models
     private readonly string[] _manifestRoots; // …/models/manifests-v2 and …/models/manifests
+    private readonly Func<string, bool> _exists = File.Exists;
+    private readonly Func<string, DateTime> _modified = File.GetLastWriteTimeUtc;
+    private readonly Func<string, IEnumerable<string>> _below = folder => Directory.Exists(folder) ? Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories) : [];
+    private readonly Func<string, byte[]> _read = File.ReadAllBytes;
 
     public OllamaModelStore(string? modelsRoot = null)
     {
         _root = modelsRoot ?? DefaultRoot();
         _manifestRoots = [Path.Combine(_root, "manifests-v2"), Path.Combine(_root, "manifests")];
+    }
+
+    /// <summary>A store that is no folder of this computer's file system (<see cref="LocalModels.FindInAsync"/>). Paths have "/" between the names.</summary>
+    /// <param name="root">What comes before "manifests/" and "blobs/": empty, or with a "/" at its end.</param>
+    internal OllamaModelStore(string root, Func<string, bool> exists, Func<string, DateTime> modified, Func<string, IEnumerable<string>> below, Func<string, byte[]> read)
+    {
+        _root = root; _manifestRoots = [root + "manifests-v2", root + "manifests"];
+        (_exists, _modified, _below, _read, _inBlobs) = (exists, modified, below, read, root + "blobs/");
     }
 
     /// <summary>Default cache root: <c>$OLLAMA_MODELS</c> else <c>%USERPROFILE%/.ollama/models</c>.</summary>
@@ -66,8 +78,8 @@ public sealed class OllamaModelStore
     {
         var result = new List<OllamaModel>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var root in _manifestRoots.Where(Directory.Exists))
-            foreach (var manifestFile in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+        foreach (var root in _manifestRoots)
+            foreach (var manifestFile in _below(root))
             {
                 var name = DisplayName(root, manifestFile);
                 if (!seen.Contains(name) && TryParseManifest(name, manifestFile) is { } m && seen.Add(name)) result.Add(m);
@@ -94,7 +106,7 @@ public sealed class OllamaModelStore
     {
         try
         {
-            var manifest = File.ReadAllBytes(manifestFile);
+            var manifest = _read(manifestFile);
             using var doc = JsonDocument.Parse(manifest);
             var choices = doc.RootElement.TryGetProperty("manifests", out var list) && list.ValueKind == JsonValueKind.Array ? list.EnumerateArray().ToArray() : [doc.RootElement];
             foreach (var choice in choices)
@@ -115,8 +127,8 @@ public sealed class OllamaModelStore
         {
             if (!element.TryGetProperty("layers", out var layers))
             {
-                if (!element.TryGetProperty("digest", out var reference) || reference.GetString() is not { } digest || !File.Exists(BlobPath(digest))) return null;
-                referenced = JsonDocument.Parse(File.ReadAllBytes(BlobPath(digest)));
+                if (!element.TryGetProperty("digest", out var reference) || reference.GetString() is not { } digest || !_exists(BlobPath(digest))) return null;
+                referenced = JsonDocument.Parse(_read(BlobPath(digest)));
                 if (!referenced.RootElement.TryGetProperty("layers", out layers)) return null;
             }
 
@@ -141,35 +153,36 @@ public sealed class OllamaModelStore
             if (modelDigest == null) return null;
 
             string ggufPath = BlobPath(modelDigest);
-            if (!File.Exists(ggufPath)) return null; // manifest references a blob we don't have
+            if (!_exists(ggufPath)) return null; // manifest references a blob we don't have
 
             string? projPath = projDigest != null ? BlobPath(projDigest) : null;
-            if (projPath != null && !File.Exists(projPath)) projPath = null;
+            if (projPath != null && !_exists(projPath)) projPath = null;
 
             string? paramsJson = null;
             if (paramsDigest != null)
             {
                 var pp = BlobPath(paramsDigest);
-                if (File.Exists(pp)) paramsJson = File.ReadAllText(pp);
+                if (_exists(pp)) paramsJson = System.Text.Encoding.UTF8.GetString(_read(pp));
             }
 
             return new OllamaModel(name, ggufPath, modelSize, projPath, paramsJson,
                 hasTemplate, hasSystem)
             {
                 ManifestDigest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(manifest)),
-                ModifiedUtc = File.GetLastWriteTimeUtc(manifestFile),
+                ModifiedUtc = _modified(manifestFile),
             };
         }
         finally { referenced?.Dispose(); }
     }
 
     // Manifest digests are "sha256:<hex>"; on disk the blob file is "sha256-<hex>".
-    private string BlobPath(string digest) => Path.Combine(_root, "blobs", digest.Replace(':', '-'));
+    private string BlobPath(string digest) => (_inBlobs ?? Path.Combine(_root, "blobs") + Path.DirectorySeparatorChar) + digest.Replace(':', '-');
+    private readonly string? _inBlobs;
 
     // <host>/<ns>/<model>/<tag> → "<model>:<tag>", with the host unless it is Ollama's own, and the namespace unless it is "library": what Ollama shows.
     private static string DisplayName(string root, string manifestFile)
     {
-        var rel = Path.GetRelativePath(root, manifestFile).Replace('\\', '/');
+        var rel = manifestFile[root.Length..].Replace('\\', '/').TrimStart('/');
         var parts = rel.Split('/');
         if (parts.Length < 4) return rel; // unexpected shape — surface raw rather than guess
         var ns = parts[1];
