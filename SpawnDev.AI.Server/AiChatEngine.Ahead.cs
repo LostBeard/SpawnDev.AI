@@ -47,7 +47,7 @@ public sealed partial class AiChatEngine
             stop.Token.ThrowIfCancellationRequested();     // (what was seen stays)
             (lease, pictures, var whole, _) = await GrowForAsync(lease, request, messages, tools, think, pictures, load.Token).ConfigureAwait(false);
             stop.Token.ThrowIfCancellationRequested();
-            var lm = lease.Model;
+            var lm = lease.Model; if (seen > 0) await lm.MakeRoomForExpertsAsync(stop.Token, whole.Length).ConfigureAwait(false);       // (a part that is loaded and not needed goes before the answer)
 
             var prompt = FitPrompt(lm, request.Options, messages, tools, request.LongPrompt, think, pictures, whole);
             int end;

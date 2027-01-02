@@ -39,13 +39,14 @@ public sealed class LoadedModel : IDisposable, IDeviceSized
     internal bool CanSee => Generator.Vision != null || SeeingPart != null;
 
     /// <summary>The part that sees, loaded now if it was not yet. Only for the holder of the lease, between two answers.</summary>
-    internal async Task<GgufVisionEncoder> SeeingAsync(CancellationToken ct)
+    /// <param name="chatGoes">Called before a long chat has to leave the device for it.</param>
+    internal async Task<GgufVisionEncoder> SeeingAsync(Func<CancellationToken, Task>? chatGoes, CancellationToken ct)
     {
         if (Generator.Vision is { } there) return there;
         try
         {
             await using var file = await SeeingPart!(ct).ConfigureAwait(false) ?? throw new AiPictureException("the file of the part that sees (mmproj) is no longer there. Pull the model again to get it");
-            await Generator.AddVisionAsync(file, ct: ct).ConfigureAwait(false);
+            await Generator.AddVisionAsync(file, ct: ct, contextGoes: chatGoes).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not (OperationCanceledException or AiPictureException)) { throw new AiPictureException($"the part of the model that sees could not be loaded: {ex.Message}"); }     // the model goes on without it
         return Generator.Vision!;
@@ -54,7 +55,8 @@ public sealed class LoadedModel : IDisposable, IDeviceSized
     /// Takes the part that sees off the device where the experts of a mixture of experts need its room: with fewer of them there, every token waits for more (Qwen4 35B-A3B on an RTX 2060 in Chrome, Lore, 2026-12-29). Pictures that were
     /// looked at stay, and a new one loads the part again. Only for the holder of the lease, between two answers.
     /// </summary>
-    internal Task MakeRoomForExpertsAsync(CancellationToken ct) => Generator.Vision != null && SeeingPart != null && Generator.ExpertMemoryBytes != null ? Generator.RemoveVisionAsync(ct) : Task.CompletedTask;
+    /// <param name="tokens">With a new picture, which was just looked at: the length of the chat with its answer. The part stays for the next picture where this chat leaves the experts room beside it.</param>
+    internal Task MakeRoomForExpertsAsync(CancellationToken ct, int? tokens = null) => Generator.Vision != null && (tokens is not { } n || !Generator.VisionFitsBeside(n)) && SeeingPart != null && Generator.ExpertMemoryBytes != null ? Generator.RemoveVisionAsync(ct) : Task.CompletedTask;
     /// <summary>An owned backing resource disposed with the model (a hub model stream in the browser).</summary>
     public IDisposable? OwnedStream { get; init; }
 

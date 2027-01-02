@@ -100,6 +100,16 @@ public sealed class KeptChats(IResumableModelStore store)
         finally { _gate.Release(); }
     }
 
+    /// <summary>For the holder of the lease: writes the chat on the device, which has to go now for something else. The next prompt that goes on with it brings it back.</summary>
+    internal async Task GoesAsync(LoadedModel lm, Action<string>? log, CancellationToken ct)
+    {
+        if (lm.AdapterLabel != null) return;
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try { await EntriesAsync(ct).ConfigureAwait(false); await SaveAsync(lm, lm.Info.Name, 0, null, log, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { log?.Invoke($"kept chats: {ex.GetType().Name}: {ex.Message} (the chat is not kept)"); }
+        finally { _gate.Release(); }
+    }
+
     // After the answer, however it ended: one that was stopped before it began leaves the chat of before on the device
     private void After(LoadedModel lm, string? keepAs, int[] prompt) { if (IsOf(lm.Generator.ContextTokenIds, prompt)) lm.Context = new(keepAs, prompt, _everything); }
 

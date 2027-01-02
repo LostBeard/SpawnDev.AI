@@ -316,7 +316,7 @@ public sealed partial class AiChatEngine : IAiChatService
     }
 
     /// <summary>The pictures of a conversation as the model takes them. Null when it has none.</summary>
-    private static async Task<IReadOnlyDictionary<string, EncodedPicture>?> SeeAsync(LoadedModel lm, string model, IReadOnlyList<AiChatMessage> messages, CancellationToken ct)
+    private async Task<IReadOnlyDictionary<string, EncodedPicture>?> SeeAsync(LoadedModel lm, string model, IReadOnlyList<AiChatMessage> messages, CancellationToken ct)
     {
         if (!messages.Any(m => m.Pictures is { Count: > 0 })) return null;
         if (messages.FirstOrDefault(m => m.Pictures is { Count: > 0 } && !string.Equals(m.Role, "user", StringComparison.OrdinalIgnoreCase)) is { } other)
@@ -324,7 +324,7 @@ public sealed partial class AiChatEngine : IAiChatService
         if (!lm.CanSee) throw new AiPictureException($"\"{model}\" cannot see pictures{(lm.BlindBecause is { } why ? ": " + why : "")}");
         List<AiChatPicture> asked = [.. messages.SelectMany(m => m.Pictures ?? [])];
         lm.Pictures.Check(asked);
-        return await lm.Pictures.GetAsync(asked, lm.SeeingAsync, ct).ConfigureAwait(false);
+        return await lm.Pictures.GetAsync(asked, c => lm.SeeingAsync(KeptChats is { } kept ? g => kept.GoesAsync(lm, PerfLog, g) : null, c), ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -644,7 +644,7 @@ public sealed partial class AiChatEngine : IAiChatService
         if (lease.Model != lm) looked = seen != null;
         lm = lease.Model;
         loadMs += grewMs;
-        if (!looked) await lm.MakeRoomForExpertsAsync(ct).ConfigureAwait(false);
+        await lm.MakeRoomForExpertsAsync(ct, looked ? Math.Min(lm.ContextLength, whole.Length + ThinkBlock + AnswerTokens(request.Options)) : null).ConfigureAwait(false);
         var prompt = FitPrompt(lm, request.Options, promptMessages, toolsJson, longPrompt, think, seen, whole);
         var (promptIds, stopIds) = (prompt.Ids, prompt.Stops);
         if (!think)
