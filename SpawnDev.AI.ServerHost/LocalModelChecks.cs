@@ -126,10 +126,10 @@ static class LocalModelChecks
             var files = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Select(f => new FileInfo(f)).Select(f => (f.FullName, Real: f.LinkTarget != null ? (FileInfo)f.ResolveLinkTarget(true)! : f))
                 .Select(f => new ChosenFile(Path.GetRelativePath(folder, f.FullName).Replace('\\', '/'), f.Real.Length, f.Real.LastWriteTimeUtc)).ToList();
             long read = 0;
-            async Task<byte[]> Read(ChosenFile f, CancellationToken ct) { read += f.SizeBytes; return await File.ReadAllBytesAsync(Path.Combine(folder, f.Path), ct); }
+            Func<ChosenFile, CancellationToken, Task<byte[]>> From(string chosen) => async (f, ct) => { read += f.SizeBytes; return await File.ReadAllBytesAsync(Path.Combine(chosen, f.Path), ct); };
             // chosen from above, and the folder itself
-            var above = await LocalModels.FindInAsync("somewhere", files, Read); long readAbove = read;
-            var itself = await LocalModels.FindInAsync(name, [.. files.Select(f => f with { Path = f.Path[(name.Length + 1)..] })], Read);
+            var above = await LocalModels.FindInAsync("somewhere", files, From(folder)); long readAbove = read;
+            var itself = await LocalModels.FindInAsync(name, [.. files.Select(f => f with { Path = f.Path[(name.Length + 1)..] })], From(root));
             string Say(LocalModel m, string before) => $"{m.Name} {m.SizeBytes} {m.ModifiedUtc.Ticks} {m.Digest} {m.DefaultOptionsJson} {m.Repo} {m.Parts.Count} {m.VisionFiles.Count} {m.DraftFiles.Count} {string.Join('|', linked && name == "hf" ? [] : m.Parts.Concat(m.VisionFiles).Concat(m.DraftFiles).Select(p => Path.GetRelativePath(before, Path.Combine(before, p)).Replace('\\', '/')))}";
             var wanted = want.Select(m => Say(m, root)).ToList();
             Check(want.Count > 0 && itself.Select(m => Say(m, root)).SequenceEqual(wanted), $"{name} as a chosen folder: {string.Join(", ", itself.Select(m => m.Name))}");
